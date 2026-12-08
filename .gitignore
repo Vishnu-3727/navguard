@@ -1,0 +1,12 @@
+# Build outputs
+build/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Object files
+*.o
+
+# Demo recordings (kept out of the repo)
+artifacts/demo/*.mp4
