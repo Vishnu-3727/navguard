@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NavGuard — Ground Control</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">navguard</div>
+    <div class="topbar-meta">
+      <span class="meta-item"><span class="muted">target:</span> <span id="top-target" class="mono">—</span></span>
+      <span class="meta-item"><span class="muted">link</span> <span id="link-dot" class="link-dot" aria-hidden="true">●</span> <span id="top-link" class="mono">—</span></span>
+      <span class="meta-item"><span class="muted">loop</span> <span id="top-loop" class="mono">—</span></span>
+    </div>
+  </header>
+
+  <div id="dev-banner" class="dev-banner" hidden>
+    DEV STAND-IN (not QNX) — host Python stand-in active, not vehicle safety core
+  </div>
+
+  <main class="grid-shell">
+    <section class="col-left">
+      <section class="panel state-panel" aria-live="polite">
+        <div id="state-word" class="state-word state-init">—</div>
+        <div id="state-meta" class="state-meta mono">—</div>
+        <div id="state-fallback" class="state-fallback mono"><span class="muted">fallback</span> —</div>
+      </section>
+
+      <section class="panel map-panel">
+        <div class="map-head">
+          <span class="panel-title">POSITION</span>
+          <span id="map-coords" class="mono muted">N — · E — · ALT —</span>
+        </div>
+        <div class="map-wrap">
+          <canvas id="map-canvas" width="720" height="360"></canvas>
+        </div>
+      </section>
+
+      <section class="panel faults-panel">
+        <div class="faults-head">
+          <span class="panel-title">FAULTS</span>
+          <div class="pip-headers mono muted" aria-hidden="true">
+            <span>req</span><span>inj</span><span>det</span><span>resp</span><span>rec</span>
+          </div>
+          <button id="btn-reset" class="btn-reset mono" type="button">RESET</button>
+        </div>
+        <div id="fault-list" class="fault-list"></div>
+      </section>
+    </section>
+
+    <section class="col-right">
+      <section class="panel health-panel">
+        <h2 class="panel-title">HEALTH</h2>
+        <div class="kv-grid">
+          <div class="kv-label muted">telemetry age</div>
+          <div id="h-telem" class="kv-val mono">—</div>
+          <div id="h-telem-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+
+          <div class="kv-label muted">heartbeat</div>
+          <div id="h-hb" class="kv-val mono">—</div>
+          <div id="h-hb-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+
+          <div class="kv-label muted">gps quality</div>
+          <div id="h-gps" class="kv-val mono">—</div>
+          <div id="h-gps-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+
+          <div class="kv-label muted">nav confidence</div>
+          <div id="h-conf" class="kv-val mono">—</div>
+          <div class="kv-bar mono"></div>
+
+          <div class="kv-label muted">estimator</div>
+          <div id="h-est" class="kv-val mono">—</div>
+          <div class="kv-bar mono"></div>
+        </div>
+      </section>
+
+      <section class="panel gate-panel">
+        <h2 class="panel-title">COMMAND GATE</h2>
+        <div class="gate-rows mono">
+          <div class="gate-row">
+            <span class="muted">proposed</span>
+            <span id="g-proposed">—</span>
+          </div>
+          <div class="gate-row">
+            <span class="muted">accepted</span>
+            <span id="g-accepted">—</span>
+          </div>
+          <div class="gate-row">
+            <span class="muted">action</span>
+            <span><span id="g-action">—</span> <span class="muted">· reason</span> <span id="g-reason">—</span></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel metrics-panel">
+        <h2 class="panel-title">METRICS</h2>
+        <div class="metrics-table mono">
+          <div class="metrics-head muted">
+            <span></span><span>p50</span><span>p95</span><span>p99</span><span>max</span><span></span>
+          </div>
+          <div class="metrics-row">
+            <span class="muted">loop</span>
+            <span id="m-p50">—</span>
+            <span id="m-p95">—</span>
+            <span id="m-p99">—</span>
+            <span id="m-max">—</span>
+            <span class="muted">µs</span>
+          </div>
+        </div>
+        <div class="metrics-summary mono">
+          <span class="muted">misses</span> <span id="m-misses">—</span>
+          <span class="muted">· restarts</span> <span id="m-restarts">—</span>
+          <span class="muted">· rejects</span> <span id="m-rejects">—</span>
+        </div>
+      </section>
+
+      <section class="panel events-panel">
+        <h2 class="panel-title">EVENTS</h2>
+        <div id="event-log" class="event-log mono"></div>
+      </section>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

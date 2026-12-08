@@ -267,6 +267,8 @@ class FakeTarget:
         self.last_now_us = 0
         self.worker_alive = True
         self.restarts_in_window = 0
+        self._frozen_until_us = None
+        self._crash_until_us = None
 
         self._gps = 0
         self._conf = 0
@@ -303,6 +305,7 @@ class FakeTarget:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(self.bind_addr)
         sock.settimeout(0.2)
+        self.bind_addr = sock.getsockname()
         self._sock = sock
         self._running.set()
         self._thread = threading.Thread(
@@ -396,6 +399,8 @@ class FakeTarget:
                 self._on_telemetry(header, payload, addr)
             elif header.msg_type == ngproto.MSG_PROPOSAL:
                 self._on_proposal(header, payload, addr)
+            elif header.msg_type == ngproto.MSG_FAULT:
+                self._on_fault(header, payload, addr)
 
     def _seq_status(self, kind, seq):
         attr = "_telem_last_seq" if kind == "telemetry" else "_prop_last_seq"
@@ -438,7 +443,18 @@ class FakeTarget:
         self.last_now_us = header.t_us
         self._gps = telemetry.gps_quality
         self._conf = telemetry.nav_confidence
-        self._est = telemetry.estimator_health
+        if self._frozen_until_us is not None:
+            if header.t_us < self._frozen_until_us:
+                self._est = EST_FAILED
+            else:
+                self._frozen_until_us = None
+                self._est = telemetry.estimator_health
+        else:
+            self._est = telemetry.estimator_health
+        if self._crash_until_us is not None and header.t_us >= self._crash_until_us:
+            self._crash_until_us = None
+            self.worker_alive = True
+            self.restarts_in_window += 1
 
         self._advance_state(header.t_us, addr)
 
@@ -466,6 +482,44 @@ class FakeTarget:
 
         action, reason, clamped = gate_check(proposal, self.sm.state)
         self._emit_decision(header.t_us, action, reason, clamped, addr)
+
+    def _on_fault(self, header, payload, addr):
+        cmd = payload.decode("utf-8", "replace").strip().lower()
+        t_us = max(self.last_now_us, header.t_us)
+        self.last_now_us = t_us
+        self._counters["accepted_frames"] += 1
+        if cmd == "estimator_freeze":
+            self._frozen_until_us = t_us + 1_500_000
+            self._est = EST_FAILED
+            self._advance_state(t_us, addr)
+            self._send_status(t_us, addr)
+            self._emit_decision(t_us, ACT_HOLD, R_EST_FAILED, None, addr)
+        elif cmd == "estimator_crash":
+            self.worker_alive = False
+            self._crash_until_us = t_us + 1_500_000
+            self._advance_state(t_us, addr)
+            self._send_status(t_us, addr)
+            self._emit_decision(t_us, ACT_HOLD, R_WORKER_CRASH, None, addr)
+        elif cmd == "worker_restart":
+            self.worker_alive = False
+            self._crash_until_us = t_us + 250_000
+            self.restarts_in_window += 1
+            self._advance_state(t_us, addr)
+            self._send_status(t_us, addr)
+            reason = R_LOCKOUT if self.sm.state == ST_LOCKOUT else R_WORKER_CRASH
+            self._emit_decision(t_us, ACT_HOLD, reason, None, addr)
+        elif cmd == "operator_reset":
+            self._frozen_until_us = None
+            self._crash_until_us = None
+            self.worker_alive = True
+            self._est = EST_OK
+            self.restarts_in_window = 0
+            health = self._health(t_us)
+            transition = self.sm.operator_reset(health, t_us * 1000)
+            if transition is not None:
+                self._record_transition(transition)
+            self._send_status(t_us, addr)
+            self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
 
     # ------------------------------------------------------------------
     # State, decisions, status

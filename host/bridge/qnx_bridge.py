@@ -11,6 +11,7 @@ logic lives on the QNX side (or in the clearly-labelled dev stand-in).
 """
 
 import socket
+import struct
 import threading
 import time
 from dataclasses import asdict
@@ -40,6 +41,7 @@ class QnxBridge:
         self.t_us = 0
         self._telem_seq = 1
         self._prop_seq = 1
+        self._fault_seq = 1
         self._bridge_seq = 1
 
         self.last_telemetry_frame = None
@@ -63,6 +65,7 @@ class QnxBridge:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.bind(self.bind_addr)
         sock.settimeout(self.timeout)
+        self.bind_addr = sock.getsockname()
         self._sock = sock
         self._running.set()
         self._thread = threading.Thread(
@@ -151,6 +154,29 @@ class QnxBridge:
             self.send_frame(frame)
         return frame
 
+    def send_fault(self, name, t_us=None, seq=None, send=True):
+        """Encode and send a variable-length MSG_FAULT frame to the target."""
+        t_us = self._next_time(t_us)
+        if seq is None:
+            seq = self._fault_seq
+        self._fault_seq = max(self._fault_seq, seq + 1)
+        body = str(name).encode("utf-8")[:ngproto.MAX_PAYLOAD]
+        header = struct.pack(
+            ">HBBIQHH",
+            ngproto.MAGIC,
+            ngproto.VERSION,
+            ngproto.MSG_FAULT,
+            int(seq) & 0xFFFFFFFF,
+            int(t_us) & 0xFFFFFFFFFFFFFFFF,
+            len(body),
+            0,
+        )
+        frame = header + body
+        frame += struct.pack(">I", ngproto.crc32(frame))
+        if send:
+            self.send_frame(frame)
+        return frame
+
     def send_proposal(self, proposal, t_us=None, seq=None, send=True):
         t_us = self._next_time(t_us)
         if seq is None:
@@ -159,6 +185,29 @@ class QnxBridge:
         frame = ngproto.encode_proposal(seq, t_us, proposal)
         self.last_proposal_frame = frame
         self.last_proposals = (self.last_proposals + [frame])[-2:]
+        if send:
+            self.send_frame(frame)
+        return frame
+
+    def send_fault(self, name, t_us=None, seq=None, send=True):
+        """Encode and send a variable-length MSG_FAULT frame to the target."""
+        t_us = self._next_time(t_us)
+        if seq is None:
+            seq = self._fault_seq
+        self._fault_seq = max(self._fault_seq, seq + 1)
+        body = str(name).encode("utf-8")[:ngproto.MAX_PAYLOAD]
+        header = struct.pack(
+            ">HBBIQHH",
+            ngproto.MAGIC,
+            ngproto.VERSION,
+            ngproto.MSG_FAULT,
+            int(seq) & 0xFFFFFFFF,
+            int(t_us) & 0xFFFFFFFFFFFFFFFF,
+            len(body),
+            0,
+        )
+        frame = header + body
+        frame += struct.pack(">I", ngproto.crc32(frame))
         if send:
             self.send_frame(frame)
         return frame

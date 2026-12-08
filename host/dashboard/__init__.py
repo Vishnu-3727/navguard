@@ -1,1 +1,1 @@
-"""Ground-control dashboard (HTTP + SSE)."""
+"""NavGuard ground-control dashboard package."""
