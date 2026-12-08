@@ -10,3 +10,6 @@ __pycache__/
 
 # Demo recordings (kept out of the repo)
 artifacts/demo/*.mp4
+
+# Fault-runner output (generated per run, never evidence)
+artifacts/results/

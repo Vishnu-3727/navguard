@@ -1,0 +1,130 @@
+"""Task 8: bridge, dev stand-in and fault runner on localhost UDP."""
+
+import unittest
+
+from host import ngproto
+from host.ngproto import (
+    ACT_HOLD,
+    ACT_PASS,
+    Proposal,
+    R_NONFINITE,
+    ST_NORMAL,
+    Telemetry,
+)
+from host.bridge.qnx_bridge import QnxBridge
+from host.dev.fake_target import DEV_BANNER, FakeTarget
+from host.tests import fault_runner
+
+HOST = "127.0.0.1"
+TARGET_PORT = 47910
+BRIDGE_PORT = 47911
+TIMEOUT = 2.0
+
+
+class BridgeCase(unittest.TestCase):
+    def setUp(self):
+        self.target = FakeTarget(bind_host=HOST, bind_port=TARGET_PORT)
+        self.target.start()
+        self.bridge = QnxBridge(
+            target_host=HOST,
+            target_port=TARGET_PORT,
+            bind_host=HOST,
+            listen_port=BRIDGE_PORT,
+        )
+        self.bridge.start()
+        self.t_us = 0
+
+    def tearDown(self):
+        self.bridge.stop()
+        self.target.stop()
+        self.assertFalse(self.bridge.is_alive(), "bridge thread still running")
+        self.assertFalse(self.target.is_alive(), "fake target thread still running")
+
+    def warm(self, ticks=15, require_normal=True):
+        start = len(self.bridge.decisions)
+        for _ in range(ticks):
+            self.t_us += 100_000
+            self.bridge.send_telemetry(
+                Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                          flight_mode=ngproto.MODE_MISSION),
+                t_us=self.t_us,
+            )
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+        self.assertTrue(
+            self.bridge.wait_decisions(start + 2 * ticks, timeout=TIMEOUT),
+            "dev stand-in did not drain the warm-up",
+        )
+        if require_normal:
+            self.assertIsNotNone(
+                self.bridge.wait_decision(
+                    lambda d: d.state == ST_NORMAL, timeout=TIMEOUT
+                ),
+                "warm-up did not reach NORMAL",
+            )
+
+    def test_normal_flight_gives_normal_decisions(self):
+        self.warm(15)
+        decision = self.bridge.wait_decision(
+            lambda d: d.state == ST_NORMAL, timeout=TIMEOUT
+        )
+        self.assertIsNotNone(decision, "no NORMAL decision received")
+        self.assertEqual(decision.action, ACT_PASS)
+
+    def test_f05_nan_proposal_holds_nonfinite(self):
+        self.warm(15)
+        start = len(self.bridge.decisions)
+        self.bridge.inject_nonfinite(t_us=self.t_us + 100_000)
+        decision = self.bridge.wait_decision(
+            lambda d: d.action == ACT_HOLD, timeout=TIMEOUT, start=start
+        )
+        self.assertIsNotNone(decision, "no HOLD decision for the NaN proposal")
+        self.assertEqual(decision.state, ST_NORMAL)
+        self.assertEqual(decision.reason, R_NONFINITE)
+
+    def test_f08_duplicate_is_rejected(self):
+        self.warm(15)
+        before = self.target.stats["duplicate_rejected"]
+        base = self.bridge.proposal_seq
+        frame = self.bridge.send_proposal(
+            Proposal(vx=1.0), t_us=self.t_us + 100_000, seq=base
+        )
+        self.bridge.send_frame(frame)
+        self.assertTrue(
+            self.target.wait_until(
+                lambda: self.target.stats["duplicate_rejected"] > before,
+                timeout=TIMEOUT,
+            ),
+            "duplicate was not counted as rejected",
+        )
+
+    def test_status_carries_dev_stand_in_banner(self):
+        self.warm(1, require_normal=False)
+        status = self.bridge.wait_status(
+            lambda s: DEV_BANNER in s, timeout=TIMEOUT
+        )
+        self.assertIsNotNone(status, "no status with the dev banner")
+        self.assertIn("DEV STAND-IN (not QNX)", status)
+
+    def test_fault_runner_marks_dev_stand_in(self):
+        results = fault_runner.run_faults(
+            self.bridge, self.target, label="dev-stand-in"
+        )
+        self.assertEqual(len(results), 15)
+        ids = [r["id"] for r in results]
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 16)])
+        for result in results:
+            self.assertEqual(result["target"], "dev-stand-in")
+            self.assertIn(result["outcome"], ("pass", "fail", "inconclusive"))
+        by_id = {r["id"]: r for r in results}
+        self.assertEqual(by_id["F05"]["outcome"], "pass")
+        self.assertEqual(by_id["F08"]["outcome"], "pass")
+
+    def test_dry_list_prints_f01_to_f15(self):
+        text = fault_runner.format_dry_list()
+        for i in range(1, 16):
+            self.assertIn(f"F{i:02d}", text)
+        self.assertIn("NONFINITE", text)
+
+
+if __name__ == "__main__":
+    unittest.main()
