@@ -64,12 +64,28 @@
   };
 
   const el = {
+    topbar: document.querySelector(".topbar"),
     sourceChip: document.getElementById("source-chip"),
     topTarget: document.getElementById("top-target"),
     streamTelem: document.getElementById("stream-telem"),
     streamDecision: document.getElementById("stream-decision"),
     streamStatus: document.getElementById("stream-status"),
     topUptime: document.getElementById("top-uptime"),
+    btnRec: document.getElementById("btn-rec"),
+    btnReplay: document.getElementById("btn-replay"),
+    btnExport: document.getElementById("btn-export"),
+    replayStrip: document.getElementById("replay-strip"),
+    replayRunName: document.getElementById("replay-run-name"),
+    replayTime: document.getElementById("replay-time"),
+    replayEnded: document.getElementById("replay-ended"),
+    btnReplayExit: document.getElementById("btn-replay-exit"),
+    replayPanel: document.getElementById("replay-panel"),
+    btnReplayClose: document.getElementById("btn-replay-close"),
+    replaySelect: document.getElementById("replay-select"),
+    btnReplayRefresh: document.getElementById("btn-replay-refresh"),
+    btnReplayPlay: document.getElementById("btn-replay-play"),
+    replayPanelTime: document.getElementById("replay-panel-time"),
+    replayScrub: document.getElementById("replay-scrub"),
     btnHelp: document.getElementById("btn-help"),
     btnReset: document.getElementById("btn-reset"),
     helpOverlay: document.getElementById("help-overlay"),
@@ -104,16 +120,21 @@
     gaDecText: document.getElementById("ga-dec-text"),
     gTelemVal: document.getElementById("g-telem-val"),
     gTelemBar: document.getElementById("g-telem-bar"),
+    gTelemSpark: document.getElementById("g-telem-spark"),
     gHbVal: document.getElementById("g-hb-val"),
     gHbBar: document.getElementById("g-hb-bar"),
+    gHbSpark: document.getElementById("g-hb-spark"),
     gGpsVal: document.getElementById("g-gps-val"),
     gGpsBar: document.getElementById("g-gps-bar"),
+    gGpsSpark: document.getElementById("g-gps-spark"),
     gConfVal: document.getElementById("g-conf-val"),
     gConfBar: document.getElementById("g-conf-bar"),
+    gConfSpark: document.getElementById("g-conf-spark"),
     faultList: document.getElementById("fault-list"),
     btnRunSuite: document.getElementById("btn-run-suite"),
     btnStopSuite: document.getElementById("btn-stop-suite"),
     btnLockoutDrill: document.getElementById("btn-lockout-drill"),
+    readinessLine: document.getElementById("readiness-line"),
     suiteWaitNote: document.getElementById("suite-wait-note"),
     suiteSummary: document.getElementById("suite-summary"),
     suiteTotal: document.getElementById("suite-total"),
@@ -154,8 +175,18 @@
   let pinnedBaseline = null;
   let activeEventFilter = "ALL";
   let lastSnap = null;
+  let lastLiveSnap = null;
   let currentStateName = null;
   let lastFocusBeforeModal = null;
+  let isRecording = false;
+  let isReplaying = false;
+  let replayPlaying = false;
+  let replaySpeed = 1;
+  let replayFrames = [];
+  let replayIndex = 0;
+  let replayRun = null;
+  let replayTimer = null;
+  let gaugeHistory = [];
 
   if (typeof ResizeObserver === "function" && el.mapCanvas) {
     const ro = new ResizeObserver((entries) => {
@@ -325,6 +356,7 @@
   }
 
   async function triggerFault(name) {
+    if (isReplaying) return;
     try {
       const resp = await fetch(`/fault/${encodeURIComponent(name)}`, { method: "POST" });
       if (!resp.ok) {
@@ -410,6 +442,7 @@
   }
   if (el.btnResetConfirm) {
     el.btnResetConfirm.addEventListener("click", () => {
+      if (isReplaying) return;
       postAction("/reset");
       closeModal(el.resetConfirmOverlay);
     });
@@ -434,10 +467,90 @@
     });
   }
 
-  el.btnReset.addEventListener("click", () => postAction("/reset"));
-  el.btnRunSuite.addEventListener("click", () => postAction("/suite"));
-  el.btnStopSuite.addEventListener("click", () => postAction("/suite/stop"));
-  el.btnLockoutDrill.addEventListener("click", () => postAction("/lockout-drill"));
+  el.btnReset.addEventListener("click", () => {
+    if (isReplaying) return;
+    postAction("/reset");
+  });
+  el.btnRunSuite.addEventListener("click", () => {
+    if (isReplaying) return;
+    postAction("/suite");
+  });
+  el.btnStopSuite.addEventListener("click", () => {
+    if (isReplaying) return;
+    postAction("/suite/stop");
+  });
+  el.btnLockoutDrill.addEventListener("click", () => {
+    if (isReplaying) return;
+    postAction("/lockout-drill");
+  });
+  if (el.btnRec) {
+    el.btnRec.addEventListener("click", () => {
+      if (isReplaying) return;
+      postAction(isRecording ? "/record/stop" : "/record/start");
+    });
+  }
+  if (el.btnExport) {
+    el.btnExport.addEventListener("click", exportSnapshot);
+  }
+  function positionReplayPanel() {
+    if (!el.replayPanel || el.replayPanel.hidden) return;
+    const anchor = el.replayStrip && !el.replayStrip.hidden ? el.replayStrip : el.topbar;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    el.replayPanel.style.top = `${Math.ceil(rect.bottom + 4)}px`;
+  }
+
+  window.addEventListener("resize", positionReplayPanel);
+
+  if (el.btnReplay) {
+    el.btnReplay.addEventListener("click", () => {
+      const opening = el.replayPanel.hidden;
+      el.replayPanel.hidden = !opening;
+      el.btnReplay.setAttribute("aria-expanded", opening ? "true" : "false");
+      if (opening) {
+        positionReplayPanel();
+        loadRunsList();
+      }
+    });
+  }
+  if (el.btnReplayClose) {
+    el.btnReplayClose.addEventListener("click", () => {
+      el.replayPanel.hidden = true;
+      el.btnReplay.setAttribute("aria-expanded", "false");
+    });
+  }
+  if (el.btnReplayRefresh) {
+    el.btnReplayRefresh.addEventListener("click", loadRunsList);
+  }
+  if (el.replaySelect) {
+    el.replaySelect.addEventListener("change", () => {
+      const name = el.replaySelect.value;
+      if (name) loadReplayRun(name);
+    });
+  }
+  if (el.btnReplayPlay) {
+    el.btnReplayPlay.addEventListener("click", () => {
+      if (replayPlaying) pauseReplay();
+      else playReplay();
+    });
+  }
+  if (el.btnReplayExit) {
+    el.btnReplayExit.addEventListener("click", exitReplay);
+  }
+  if (el.replayScrub) {
+    el.replayScrub.addEventListener("input", () => {
+      const idx = Number(el.replayScrub.value);
+      if (Number.isFinite(idx)) scrubReplayTo(idx);
+    });
+  }
+  document.querySelectorAll(".replay-speed").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      replaySpeed = Number(btn.dataset.speed) || 1;
+      document.querySelectorAll(".replay-speed").forEach((b) => {
+        b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+      });
+    });
+  });
   el.btnCpuStress.addEventListener("click", () => {
     const on = !(lastRealtime && lastRealtime.stress);
     postAction(on ? "/stress/on" : "/stress/off");
@@ -475,18 +588,28 @@
       ev.preventDefault();
       openModal(el.helpOverlay, el.btnHelpClose);
     } else if (ev.key >= "1" && ev.key <= "9") {
+      if (isReplaying) return;
       const idx = Number(ev.key) - 1;
       if (FAULT_ORDER[idx]) triggerFault(FAULT_ORDER[idx]);
     } else if (ev.key === "0") {
+      if (isReplaying) return;
       triggerFault(FAULT_ORDER[9]);
     } else if (ev.key === "r" || ev.key === "R") {
+      if (isReplaying) return;
       if (currentStateName === "RECOVERY_LOCKOUT") {
         ev.preventDefault();
         openModal(el.resetConfirmOverlay, el.btnResetConfirm);
       }
     } else if (ev.key === "s" || ev.key === "S") {
+      if (isReplaying) return;
+      if (!el.btnRunSuite.disabled) {
+        ev.preventDefault();
+        postAction("/suite");
+      }
+    } else if (ev.key === " " && isReplaying) {
       ev.preventDefault();
-      postAction("/suite");
+      if (replayPlaying) pauseReplay();
+      else playReplay();
     }
   });
 
@@ -741,6 +864,317 @@
     }
   }
 
+  function pushGaugeHistory(snap) {
+    const tMs = snap.uptime_ms;
+    if (tMs === null || tMs === undefined) return;
+    if (gaugeHistory.length > 0 && tMs < gaugeHistory[gaugeHistory.length - 1].tMs) {
+      gaugeHistory = [];
+    }
+    const h = snap.health || {};
+    if (gaugeHistory.length === 0 || tMs > gaugeHistory[gaugeHistory.length - 1].tMs) {
+      gaugeHistory.push({
+        tMs,
+        telem: h.telem_age_ms,
+        hb: h.hb_age_ms,
+        gps: h.gps_quality,
+        conf: h.nav_confidence,
+      });
+    }
+    const cutoff = tMs - 10000;
+    while (gaugeHistory.length > 0 && gaugeHistory[0].tMs < cutoff) {
+      gaugeHistory.shift();
+    }
+  }
+
+  function renderSparkline(svgEl, key, limit, isUpperBound, breachColor) {
+    if (!svgEl) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const W = 120;
+    const H = 20;
+    const padY = 2;
+    const pts = gaugeHistory
+      .filter((d) => d[key] !== null && d[key] !== undefined)
+      .map((d) => ({ tMs: d.tMs, v: Number(d[key]) }));
+
+    const yMax = isUpperBound
+      ? Math.max(limit * 1.2, ...pts.map((p) => p.v), 10)
+      : 100;
+    const toY = (v) => {
+      const clamped = Math.max(0, Math.min(yMax, v));
+      return H - padY - (clamped / yMax) * (H - padY * 2);
+    };
+
+    const frag = document.createDocumentFragment();
+    const yLim = toY(limit);
+    const limLine = document.createElementNS(ns, "line");
+    limLine.setAttribute("x1", "0");
+    limLine.setAttribute("x2", String(W));
+    limLine.setAttribute("y1", yLim.toFixed(1));
+    limLine.setAttribute("y2", yLim.toFixed(1));
+    limLine.setAttribute("stroke", COLORS.muted);
+    limLine.setAttribute("stroke-width", "1");
+    limLine.setAttribute("stroke-dasharray", "3,2");
+    limLine.setAttribute("opacity", "0.65");
+    frag.appendChild(limLine);
+
+    if (pts.length >= 2) {
+      const tMax = pts[pts.length - 1].tMs;
+      const tMin = tMax - 10000;
+      const span = Math.max(1, tMax - tMin);
+      const toX = (t) => Math.max(0, Math.min(W, ((t - tMin) / span) * W));
+      const isBreach = (v) => (isUpperBound ? v > limit : v < limit);
+
+      const addSeg = (x1, y1, x2, y2, breach) => {
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", x1.toFixed(1));
+        line.setAttribute("y1", y1.toFixed(1));
+        line.setAttribute("x2", x2.toFixed(1));
+        line.setAttribute("y2", y2.toFixed(1));
+        line.setAttribute("stroke", breach ? breachColor : COLORS.ink);
+        line.setAttribute("stroke-width", "1.4");
+        line.setAttribute("stroke-linecap", "round");
+        frag.appendChild(line);
+      };
+
+      for (let i = 1; i < pts.length; i++) {
+        const p0 = pts[i - 1];
+        const p1 = pts[i];
+        const x0 = toX(p0.tMs);
+        const y0 = toY(p0.v);
+        const x1 = toX(p1.tMs);
+        const y1 = toY(p1.v);
+        const b0 = isBreach(p0.v);
+        const b1 = isBreach(p1.v);
+        if (b0 === b1) {
+          addSeg(x0, y0, x1, y1, b0);
+        } else {
+          const frac = (limit - p0.v) / (p1.v - p0.v);
+          const xm = x0 + frac * (x1 - x0);
+          const ym = yLim;
+          addSeg(x0, y0, xm, ym, b0);
+          addSeg(xm, ym, x1, y1, b1);
+        }
+      }
+    }
+    svgEl.replaceChildren(frag);
+  }
+
+  function evaluateReadiness(snap) {
+    const statusStream = snap.streams && snap.streams.status;
+    const linkUp = Boolean(
+      statusStream &&
+      statusStream.age_ms !== null &&
+      statusStream.age_ms !== undefined &&
+      statusStream.age_ms < 500
+    );
+    const src = snap.source;
+    const targetKnown = typeof src === "string" && src.length > 0 && src !== "unknown-target";
+    const stName = snap.state && snap.state.name;
+    const stateNormal = stName === "NORMAL";
+    const restarts = snap.restarts !== undefined ? snap.restarts : (snap.metrics && snap.metrics.restarts);
+    const restartsZero = restarts === 0;
+    const suiteRunning = Boolean(snap.suite && snap.suite.running);
+
+    const checks = [
+      { ok: linkUp, fail: "STATUS age ≥ 500 ms" },
+      { ok: targetKnown, fail: "target label unknown" },
+      { ok: stateNormal, fail: `state ${stName || "INIT"}` },
+      { ok: restartsZero, fail: `restarts ${restarts ?? EM_DASH} of 3` },
+      { ok: !suiteRunning, fail: "suite running" },
+    ];
+    const firstFail = checks.find((c) => !c.ok);
+    return { ready: !firstFail, reason: firstFail ? firstFail.fail : null };
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportSnapshot() {
+    if (!lastSnap) return;
+    const sec = (lastSnap.uptime_ms ?? 0) / 1000;
+    const mins = String(Math.floor(sec / 60)).padStart(2, "0");
+    const rem = (sec % 60).toFixed(1).padStart(4, "0");
+    const stamp = `${mins}m${rem}s`;
+    const jsonBlob = new Blob([JSON.stringify(lastSnap, null, 2)], { type: "application/json" });
+    downloadBlob(jsonBlob, `navguard_${stamp}.json`);
+    if (el.mapCanvas && typeof el.mapCanvas.toBlob === "function") {
+      el.mapCanvas.toBlob((pngBlob) => {
+        if (pngBlob) downloadBlob(pngBlob, `navguard_${stamp}.png`);
+      }, "image/png");
+    }
+  }
+
+  async function loadRunsList() {
+    try {
+      const resp = await fetch("/runs");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      const runs = Array.isArray(data.runs) ? data.runs : [];
+      const current = el.replaySelect.value;
+      const frag = document.createDocumentFragment();
+      const def = document.createElement("option");
+      def.value = "";
+      def.textContent = runs.length > 0 ? "Select a run…" : "No recorded runs";
+      frag.appendChild(def);
+      runs.forEach((r) => {
+        const opt = document.createElement("option");
+        opt.value = r.name;
+        const kb = Math.max(1, Math.round((r.size || 0) / 1024));
+        opt.textContent = `${r.name} · ${fmtTime(r.duration_s)} · ${kb} KB`;
+        frag.appendChild(opt);
+      });
+      el.replaySelect.replaceChildren(frag);
+      if (current && runs.some((r) => r.name === current)) {
+        el.replaySelect.value = current;
+      }
+    } catch (_) {
+      // ignore network error
+    }
+  }
+
+  async function loadReplayRun(name) {
+    pauseReplay();
+    try {
+      const resp = await fetch(`/runs/${encodeURIComponent(name)}`);
+      if (!resp.ok) return;
+      const text = await resp.text();
+      const frames = [];
+      for (const line of text.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const obj = JSON.parse(trimmed);
+        if (obj && obj.type === "header") continue;
+        frames.push(obj);
+      }
+      if (frames.length === 0) return;
+      closeModal(el.resetConfirmOverlay);
+      isReplaying = true;
+      replayRun = name;
+      replayFrames = frames;
+      replayIndex = 0;
+      gaugeHistory = [];
+      el.replayScrub.min = "0";
+      el.replayScrub.max = String(frames.length - 1);
+      el.replayScrub.value = "0";
+      el.replayScrub.disabled = false;
+      el.btnReplayPlay.disabled = false;
+      if (el.replayEnded) el.replayEnded.hidden = true;
+      el.replayStrip.hidden = false;
+      renderReplayFrame(0);
+      positionReplayPanel();
+    } catch (_) {
+      // ignore malformed run
+    }
+  }
+
+  function renderReplayFrame(idx) {
+    if (replayFrames.length === 0) return;
+    const clamped = Math.max(0, Math.min(replayFrames.length - 1, idx));
+    replayIndex = clamped;
+    el.replayScrub.value = String(clamped);
+    const frame = replayFrames[clamped];
+    const t0 = (replayFrames[0].uptime_ms ?? 0) / 1000;
+    const tEnd = (replayFrames[replayFrames.length - 1].uptime_ms ?? 0) / 1000;
+    const tCur = (frame.uptime_ms ?? 0) / 1000;
+    const timeText = `${fmtTime(Math.max(0, tCur - t0))} / ${fmtTime(Math.max(0, tEnd - t0))}`;
+    el.replayRunName.textContent = replayRun || EM_DASH;
+    el.replayTime.textContent = timeText;
+    el.replayPanelTime.textContent = timeText;
+    if (el.replayEnded) {
+      el.replayEnded.hidden = !(clamped >= replayFrames.length - 1 && !replayPlaying);
+    }
+    render(frame);
+  }
+
+  function scrubReplayTo(idx) {
+    const clamped = Math.max(0, Math.min(replayFrames.length - 1, idx));
+    gaugeHistory = [];
+    const start = Math.max(0, clamped - 120);
+    for (let i = start; i < clamped; i++) {
+      pushGaugeHistory(replayFrames[i]);
+    }
+    renderReplayFrame(clamped);
+  }
+
+  function playReplay() {
+    if (!isReplaying || replayFrames.length === 0) return;
+    if (replayIndex >= replayFrames.length - 1) {
+      scrubReplayTo(0);
+    }
+    if (el.replayEnded) el.replayEnded.hidden = true;
+    replayPlaying = true;
+    el.btnReplayPlay.textContent = "PAUSE";
+    stepReplay();
+  }
+
+  function pauseReplay() {
+    replayPlaying = false;
+    if (replayTimer !== null) {
+      clearTimeout(replayTimer);
+      replayTimer = null;
+    }
+    if (el.btnReplayPlay) el.btnReplayPlay.textContent = "PLAY";
+  }
+
+  function stepReplay() {
+    if (!isReplaying || !replayPlaying || replayFrames.length === 0) return;
+    if (replayIndex >= replayFrames.length - 1) {
+      pauseReplay();
+      if (el.replayEnded) el.replayEnded.hidden = false;
+      return;
+    }
+    const curr = replayFrames[replayIndex];
+    const next = replayFrames[replayIndex + 1];
+    const rawDelta = Math.max(20, Math.min(2000, ((next.uptime_ms ?? 0) - (curr.uptime_ms ?? 0)) || 100));
+    const delayMs = Math.max(10, rawDelta / replaySpeed);
+    replayTimer = setTimeout(() => {
+      replayTimer = null;
+      if (!isReplaying || !replayPlaying) return;
+      renderReplayFrame(replayIndex + 1);
+      stepReplay();
+    }, delayMs);
+  }
+
+  function exitReplay() {
+    pauseReplay();
+    isReplaying = false;
+    replayFrames = [];
+    replayRun = null;
+    replayIndex = 0;
+    gaugeHistory = [];
+    if (el.replayEnded) el.replayEnded.hidden = true;
+    el.replayStrip.hidden = true;
+    el.replayPanel.hidden = true;
+    el.btnReplay.setAttribute("aria-expanded", "false");
+    el.btnReplayPlay.disabled = true;
+    el.replayScrub.disabled = true;
+    el.replaySelect.value = "";
+    if (lastLiveSnap) {
+      render(lastLiveSnap);
+    } else {
+      el.btnReset.disabled = false;
+      el.btnReset.title = "";
+      el.btnLockoutDrill.disabled = false;
+      el.btnLockoutDrill.title = "";
+      el.btnStopSuite.disabled = false;
+      el.btnStopSuite.title = "";
+      el.btnRunSuite.title = "";
+      if (el.btnRec) el.btnRec.disabled = false;
+      faultRows.forEach(({ btn }) => {
+        btn.disabled = false;
+        btn.title = "";
+      });
+    }
+  }
+
   function renderRtBar(valEl, barEl, value, budget) {
     if (value === null || value === undefined) {
       valEl.textContent = EM_DASH;
@@ -893,9 +1327,9 @@
     el.procsGrid.replaceChildren(frag);
   }
 
-  function render(snap) {
-    // Top bar & source chip
-    const src = typeof snap.source === "string" ? snap.source : "";
+  function renderTopBar(liveSnap) {
+    const data = liveSnap || {};
+    const src = typeof data.source === "string" ? data.source : "";
     const isStandIn = src.toLowerCase().includes("stand-in");
     const isQnx = src.startsWith("qnx-");
     if (isStandIn) {
@@ -914,14 +1348,32 @@
       el.sourceChip.hidden = true;
     }
 
-    el.topTarget.textContent = snap.target_addr || snap.source || EM_DASH;
-    const streams = snap.streams || {};
+    el.topTarget.textContent = data.target_addr || data.source || EM_DASH;
+    const streams = data.streams || {};
     renderStreamPill(el.streamTelem, streams.telem);
     renderStreamPill(el.streamDecision, streams.decision);
     renderStreamPill(el.streamStatus, streams.status);
-    el.topUptime.textContent = snap.uptime_ms !== null && snap.uptime_ms !== undefined
-      ? fmtTime(snap.uptime_ms / 1000)
+    el.topUptime.textContent = data.uptime_ms !== null && data.uptime_ms !== undefined
+      ? fmtTime(data.uptime_ms / 1000)
       : EM_DASH;
+
+    const recInfo = data.recording || {};
+    isRecording = Boolean(recInfo.active);
+    if (el.btnRec) {
+      el.btnRec.disabled = isReplaying;
+      el.btnRec.classList.toggle("is-recording", isRecording);
+      el.btnRec.setAttribute("aria-pressed", isRecording ? "true" : "false");
+      el.btnRec.textContent = isRecording ? `● REC ${fmtTime(recInfo.elapsed_s ?? 0)}` : "REC";
+    }
+    el.btnReset.disabled = isReplaying;
+    el.btnReset.title = isReplaying ? "Disabled: replay active" : "";
+    positionReplayPanel();
+  }
+
+  function render(snap) {
+    renderTopBar(isReplaying ? lastLiveSnap : snap);
+    const src = typeof snap.source === "string" ? snap.source : "";
+    const isQnx = src.startsWith("qnx-");
 
     // Row 1 left: Safety state + 3-cell strip
     const stName = (snap.state && snap.state.name) || null;
@@ -1085,16 +1537,40 @@
     el.gaDec.className = `gate-cell gate-dec ${decCls}`;
 
     const h = snap.health || {};
+    pushGaugeHistory(snap);
     renderGauge(el.gTelemVal, el.gTelemBar, h.telem_age_ms, 500, true);
     renderGauge(el.gHbVal, el.gHbBar, h.hb_age_ms, 250, true);
     renderGauge(el.gGpsVal, el.gGpsBar, h.gps_quality, 50, false);
     renderGauge(el.gConfVal, el.gConfBar, h.nav_confidence, 60, false);
+    renderSparkline(el.gTelemSpark, "telem", 500, true, COLORS.state.FAILSAFE);
+    renderSparkline(el.gHbSpark, "hb", 250, true, COLORS.state.FAILSAFE);
+    renderSparkline(el.gGpsSpark, "gps", 50, false, COLORS.state.DEGRADED);
+    renderSparkline(el.gConfSpark, "conf", 60, false, COLORS.state.DEGRADED);
 
     // Row 2 left: Fault bench
     const suiteRunning = Boolean(snap.suite && snap.suite.running);
-    el.btnRunSuite.disabled = suiteRunning;
+    const readiness = evaluateReadiness(snap);
+    if (el.readinessLine) {
+      if (isReplaying) {
+        el.readinessLine.textContent = "DISABLED · replay active";
+        el.readinessLine.className = "readiness-line mono section-note is-not-ready";
+      } else if (readiness.ready) {
+        el.readinessLine.textContent = "READY";
+        el.readinessLine.className = "readiness-line mono section-note";
+      } else {
+        el.readinessLine.textContent = `NOT READY · ${readiness.reason}`;
+        el.readinessLine.className = "readiness-line mono section-note is-not-ready";
+      }
+    }
+    el.btnRunSuite.disabled = isReplaying || !readiness.ready;
+    el.btnRunSuite.title = isReplaying
+      ? "Disabled: replay active"
+      : (readiness.ready ? "Run all bench faults sequentially (S)" : `NOT READY: ${readiness.reason}`);
     el.btnStopSuite.hidden = !suiteRunning;
-    el.btnLockoutDrill.disabled = suiteRunning;
+    el.btnStopSuite.disabled = isReplaying;
+    el.btnStopSuite.title = isReplaying ? "Disabled: replay active" : "";
+    el.btnLockoutDrill.disabled = isReplaying || suiteRunning;
+    el.btnLockoutDrill.title = isReplaying ? "Disabled: replay active" : "";
     const waitMsg = suiteRunning && snap.suite ? snap.suite.wait_message : null;
     if (waitMsg) {
       el.suiteWaitNote.textContent = waitMsg;
@@ -1111,7 +1587,8 @@
         const ui = faultRows.get(name);
         if (!f || !ui) return;
 
-        ui.btn.disabled = anyActive || suiteRunning;
+        ui.btn.disabled = isReplaying || anyActive || suiteRunning;
+        ui.btn.title = isReplaying ? "Disabled: replay active" : "";
         ui.btn.classList.toggle("has-error", Boolean(f.error));
         const hasFailedStage = STAGES.some((s) => f.stages && f.stages[s] === "failed");
         if (f.active) {
@@ -1233,7 +1710,13 @@
   const sse = new EventSource("/events");
   sse.onmessage = (ev) => {
     try {
-      render(JSON.parse(ev.data));
+      const parsed = JSON.parse(ev.data);
+      lastLiveSnap = parsed;
+      if (isReplaying) {
+        renderTopBar(parsed);
+      } else {
+        render(parsed);
+      }
     } catch (_) {
       // ignore malformed frame
     }

@@ -24,9 +24,44 @@
       </div>
       <span><span class="muted">uptime</span> <span id="top-uptime" class="ink">—</span></span>
     </div>
+    <button id="btn-rec" class="btn-rec mono" type="button" aria-pressed="false" title="Toggle run recording">REC</button>
+    <button id="btn-replay" class="btn-tool mono" type="button" aria-expanded="false" title="Open replay panel">REPLAY</button>
+    <button id="btn-export" class="btn-tool mono" type="button" title="Export snapshot JSON and map PNG">EXPORT</button>
     <button id="btn-help" class="btn-help mono" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
     <button id="btn-reset" class="btn-reset" type="button">OPERATOR RESET</button>
   </header>
+
+  <div id="replay-strip" class="replay-strip mono" hidden>
+    <span class="replay-badge">REPLAY</span>
+    <span id="replay-run-name">—</span>
+    <span id="replay-time">00:00.0 / 00:00.0</span>
+    <span id="replay-ended" class="replay-ended" hidden>ENDED</span>
+    <span class="replay-spacer"></span>
+    <button id="btn-replay-exit" class="btn-tool btn-replay-exit mono" type="button">EXIT REPLAY</button>
+  </div>
+
+  <div id="replay-panel" class="replay-panel mono" role="dialog" aria-label="Replay recorded run" hidden>
+    <div class="modal-head">
+      <span class="section-label advisory">RUN REPLAY</span>
+      <button id="btn-replay-close" class="btn-tool mono" type="button" aria-label="Close replay panel">×</button>
+    </div>
+    <div class="replay-row">
+      <select id="replay-select" class="replay-select mono" aria-label="Select recorded run">
+        <option value="">Select a run…</option>
+      </select>
+      <button id="btn-replay-refresh" class="btn-tool mono" type="button" title="Refresh runs list">↻</button>
+    </div>
+    <div class="replay-row">
+      <button id="btn-replay-play" class="btn-tool mono" type="button" disabled>PLAY</button>
+      <div class="replay-speeds" role="group" aria-label="Replay speed">
+        <button type="button" class="filter-chip replay-speed" data-speed="1" aria-pressed="true">1x</button>
+        <button type="button" class="filter-chip replay-speed" data-speed="2" aria-pressed="false">2x</button>
+        <button type="button" class="filter-chip replay-speed" data-speed="4" aria-pressed="false">4x</button>
+      </div>
+      <span id="replay-panel-time" class="muted">00:00.0 / 00:00.0</span>
+    </div>
+    <input id="replay-scrub" class="replay-scrub" type="range" min="0" max="0" value="0" aria-label="Replay scrub slider" disabled>
+  </div>
 
   <main class="grid-shell">
     <section class="panel-state">
@@ -105,21 +140,25 @@
           <div class="gauge-label">telemetry age</div>
           <div class="gauge-val mono"><span id="g-telem-val">—</span> <span class="gauge-limit">/ 500 ms</span></div>
           <div class="gauge-track"><div id="g-telem-bar" class="gauge-fill"></div></div>
+          <svg id="g-telem-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
         </div>
         <div class="gauge-card">
           <div class="gauge-label">heartbeat</div>
           <div class="gauge-val mono"><span id="g-hb-val">—</span> <span class="gauge-limit">/ 250 ms</span></div>
           <div class="gauge-track"><div id="g-hb-bar" class="gauge-fill"></div></div>
+          <svg id="g-hb-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
         </div>
         <div class="gauge-card">
           <div class="gauge-label">gps quality</div>
           <div class="gauge-val mono"><span id="g-gps-val">—</span> <span class="gauge-limit">≥ 50</span></div>
           <div class="gauge-track"><div id="g-gps-bar" class="gauge-fill"></div></div>
+          <svg id="g-gps-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
         </div>
         <div class="gauge-card">
           <div class="gauge-label">nav confidence</div>
           <div class="gauge-val mono"><span id="g-conf-val">—</span> <span class="gauge-limit">≥ 60</span></div>
           <div class="gauge-track"><div id="g-conf-bar" class="gauge-fill"></div></div>
+          <svg id="g-conf-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
         </div>
       </div>
     </section>
@@ -133,6 +172,7 @@
         <button id="btn-run-suite" class="btn-tool mono" type="button">RUN SUITE</button>
         <button id="btn-stop-suite" class="btn-tool btn-tool-stop mono" type="button" hidden>STOP SUITE</button>
         <button id="btn-lockout-drill" class="btn-tool mono" type="button">LOCKOUT DRILL</button>
+        <span id="readiness-line" class="readiness-line mono section-note">NOT READY · awaiting link</span>
         <span id="suite-wait-note" class="mono state-degraded section-note" hidden></span>
       </div>
       <div class="fault-legend mono muted" aria-label="Fault stage legend">
@@ -246,6 +286,7 @@
         <dt>1 – 9, 0</dt><dd>Trigger bench faults (F01 – F14)</dd>
         <dt>R</dt><dd>Operator reset (only in RECOVERY LOCKOUT, with confirm)</dd>
         <dt>S</dt><dd>Run fault suite</dd>
+        <dt>Space</dt><dd>Play / pause during replay</dd>
         <dt>?</dt><dd>Toggle this help overlay</dd>
         <dt>Esc</dt><dd>Close overlay</dd>
       </dl>

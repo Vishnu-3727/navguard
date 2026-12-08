@@ -1,12 +1,14 @@
 """HTTP + Server-Sent Events server for the NavGuard ground-control dashboard."""
 
 import argparse
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
 import threading
+import urllib.parse
 
 from host.bridge.qnx_bridge import QnxBridge
 from host.dashboard.flight_loop import FAULT_NAMES, FlightLoop
@@ -69,6 +71,93 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _list_runs(self):
+        runs_dir = self.server.flight_loop.runs_dir
+        if not runs_dir.is_dir():
+            self._send_json(HTTPStatus.OK, {"runs": []})
+            return
+        files = sorted(
+            (p for p in runs_dir.iterdir() if p.is_file() and p.suffix == ".jsonl"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        runs = []
+        for path in files:
+            stat = path.stat()
+            start_time = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
+            first_uptime = None
+            last_uptime = None
+            try:
+                with path.open("r", encoding="utf-8") as f:
+                    for idx, line in enumerate(f):
+                        line = line.strip()
+                        if not line:
+                            continue
+                        obj = json.loads(line)
+                        if idx == 0 and obj.get("type") == "header":
+                            if obj.get("start_time"):
+                                start_time = obj["start_time"]
+                            continue
+                        up = obj.get("uptime_ms")
+                        if isinstance(up, (int, float)):
+                            if first_uptime is None:
+                                first_uptime = up
+                            last_uptime = up
+            except (OSError, ValueError, TypeError):
+                pass
+            duration_s = (
+                round(max(0.0, (last_uptime - first_uptime) / 1000.0), 1)
+                if first_uptime is not None and last_uptime is not None
+                else 0.0
+            )
+            runs.append(
+                {
+                    "name": path.name,
+                    "start_time": start_time,
+                    "duration_s": duration_s,
+                    "size": stat.st_size,
+                }
+            )
+        self._send_json(HTTPStatus.OK, {"runs": runs})
+
+    def _serve_run(self, raw_name):
+        name = urllib.parse.unquote(raw_name)
+        if (
+            not raw_name
+            or not name
+            or "/" in raw_name
+            or "\\" in raw_name
+            or "/" in name
+            or "\\" in name
+            or ".." in raw_name
+            or ".." in name
+            or name.startswith(".")
+        ):
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid run name"})
+            return
+        runs_dir = self.server.flight_loop.runs_dir.resolve()
+        target = (runs_dir / name).resolve()
+        if target.parent != runs_dir or target.suffix != ".jsonl":
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid run name"})
+            return
+        if not target.is_file():
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "run not found"})
+            return
+        size = target.stat().st_size
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with target.open("rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/":
@@ -76,6 +165,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if path == "/events":
             self._serve_sse()
+            return
+        if path == "/runs":
+            self._list_runs()
+            return
+        if path.startswith("/runs/"):
+            self._serve_run(path[len("/runs/") :])
             return
         rel = path.lstrip("/")
         if rel in ("index.html", "style.css", "app.js"):
@@ -112,6 +207,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/suite/stop":
             suite = self.server.flight_loop.stop_suite()
             self._send_json(HTTPStatus.OK, {"ok": True, "suite": suite})
+            return
+
+        if path == "/record/start":
+            rec = self.server.flight_loop.start_recording()
+            self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec})
+            return
+
+        if path == "/record/stop":
+            rec = self.server.flight_loop.stop_recording()
+            self._send_json(HTTPStatus.OK, {"ok": True, "recording": rec})
             return
 
         if path == "/lockout-drill":

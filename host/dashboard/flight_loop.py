@@ -1,7 +1,9 @@
 """Background 50 Hz flight loop driving the simulator, bridge, and fault state."""
 
 from collections import deque
+from datetime import datetime, timezone
 import json
+from pathlib import Path
 import re
 import threading
 import time
@@ -27,6 +29,7 @@ from host.ngproto import (
     R_WORKER_CRASH,
     ST_DEGRADED,
     ST_FAILSAFE,
+    ST_INIT,
     ST_LOCKOUT,
     ST_NORMAL,
 )
@@ -63,6 +66,7 @@ FAULT_TIMEOUTS = {
 }
 
 _TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
+DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
 _PROCESSES_RE = re.compile(r"(?:^|\s)processes=(\[[^\n]*\])")
 _KV_INT_RE = {
     "gps": re.compile(r"(?:^|\s)gps=(\d+)"),
@@ -163,12 +167,13 @@ def _blank_fault_entry(name, code, label):
 class FlightLoop:
     """50 Hz flight loop feeding telemetry/proposals and tracking fault stages."""
 
-    def __init__(self, bridge, sim, rate_hz=50):
+    def __init__(self, bridge, sim, rate_hz=50, runs_dir=None):
         self.bridge = bridge
         self.sim = sim
         self.rate_hz = float(rate_hz)
         self.dt = 1.0 / self.rate_hz
         self._scenario = SCENARIOS["square_mission"]
+        self.runs_dir = Path(runs_dir) if runs_dir is not None else DEFAULT_RUNS_DIR
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -218,6 +223,13 @@ class FlightLoop:
         self._suite = self._blank_suite()
         self._suite_phase = None
         self._suite_deadline = None
+        self._rec_file = None
+        self._rec_name = None
+        self._rec_path = None
+        self._rec_started_at = None
+        self._rec_start_time = None
+        self._rec_last_write = 0.0
+        self._suite_auto_rec = False
         self._install_bridge_hook()
 
     def _install_bridge_hook(self):
@@ -301,6 +313,7 @@ class FlightLoop:
         if self._thread is not None:
             self._thread.join(timeout=1.0)
             self._thread = None
+        self.stop_recording()
 
     def is_alive(self):
         return self._thread is not None and self._thread.is_alive()
@@ -441,6 +454,70 @@ class FlightLoop:
             self._add_event("fault", "lockout drill: 3x worker_restart sent")
             return True
 
+    def start_recording(self):
+        """Start 10 Hz JSONL snapshot recording to artifacts/runs/<UTC>.jsonl."""
+        with self._lock:
+            if self._rec_file is not None:
+                return self._recording_info(time.monotonic())
+            self.runs_dir.mkdir(parents=True, exist_ok=True)
+            now_utc = datetime.now(timezone.utc)
+            base_stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
+            candidate = self.runs_dir / f"{base_stamp}.jsonl"
+            counter = 1
+            while candidate.exists():
+                candidate = self.runs_dir / f"{base_stamp}_{counter}.jsonl"
+                counter += 1
+            source = read_target_label(self.bridge.latest_status)
+            target_addr = f"{self.bridge.target_addr[0]}:{self.bridge.target_addr[1]}"
+            start_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+            header = {
+                "type": "header",
+                "version": 1,
+                "source": source,
+                "target": target_addr,
+                "target_label": source,
+                "start_time": start_iso,
+            }
+            self._rec_file = candidate.open("w", encoding="utf-8", newline="\n", buffering=1)
+            self._rec_file.write(json.dumps(header) + "\n")
+            self._rec_name = candidate.name
+            self._rec_path = candidate
+            self._rec_started_at = time.monotonic()
+            self._rec_start_time = start_iso
+            self._rec_last_write = 0.0
+            return self._recording_info(self._rec_started_at)
+
+    def stop_recording(self):
+        """Stop active recording and close the JSONL file."""
+        with self._lock:
+            info = self._recording_info(time.monotonic())
+            if self._rec_file is not None:
+                try:
+                    self._rec_file.flush()
+                    self._rec_file.close()
+                finally:
+                    self._rec_file = None
+                    self._rec_name = None
+                    self._rec_path = None
+                    self._rec_started_at = None
+                    self._rec_start_time = None
+                    self._rec_last_write = 0.0
+            info["active"] = False
+            return info
+
+    def _recording_info(self, now):
+        active = self._rec_file is not None
+        return {
+            "active": active,
+            "name": self._rec_name,
+            "start_time": self._rec_start_time,
+            "elapsed_s": (
+                round(max(0.0, now - self._rec_started_at), 1)
+                if active and self._rec_started_at is not None
+                else None
+            ),
+        }
+
     def start_suite(self):
         """Run every bench fault sequentially until completion or stop."""
         with self._lock:
@@ -450,6 +527,11 @@ class FlightLoop:
             self._suite["running"] = True
             self._suite_phase = "wait_normal"
             self._suite_deadline = time.monotonic() + 5.0
+            if self._rec_file is None:
+                self.start_recording()
+                self._suite_auto_rec = True
+            else:
+                self._suite_auto_rec = False
             self._add_event("operator", "fault suite started")
             return self._suite_snapshot()
 
@@ -463,6 +545,9 @@ class FlightLoop:
                 self._suite["wait_message"] = None
                 self._suite_phase = None
                 self._suite_deadline = None
+                if self._suite_auto_rec:
+                    self.stop_recording()
+                    self._suite_auto_rec = False
                 self._add_event("operator", "fault suite stopped")
             return self._suite_snapshot()
 
@@ -592,6 +677,12 @@ class FlightLoop:
 
             self._evaluate_faults(now)
             self._advance_suite(now)
+            if self._rec_file is not None and (
+                self._rec_last_write == 0.0 or (now - self._rec_last_write) >= 0.1
+            ):
+                snap = self.snapshot()
+                self._rec_file.write(json.dumps(snap) + "\n")
+                self._rec_last_write = now
 
     def _advance_suite(self, now):
         if not self._suite["running"]:
@@ -603,6 +694,9 @@ class FlightLoop:
             self._suite["current"] = None
             self._suite_phase = None
             self._suite_deadline = None
+            if self._suite_auto_rec:
+                self.stop_recording()
+                self._suite_auto_rec = False
             self._add_event(
                 "operator",
                 f"suite complete: {self._suite['passed']}/{self._suite['total']} passed",
@@ -686,6 +780,9 @@ class FlightLoop:
                 self._suite["done"] = True
                 self._suite_phase = None
                 self._suite_deadline = None
+                if self._suite_auto_rec:
+                    self.stop_recording()
+                    self._suite_auto_rec = False
                 self._add_event(
                     "operator",
                     f"suite complete: {self._suite['passed']}/{self._suite['total']} passed",
@@ -772,7 +869,7 @@ class FlightLoop:
                 self._rejects += 1
                 reason_code = ngproto.reason_name(dec.reason)
                 dec_state_name = ngproto.state_name(dec.state)
-                if reason_code == "STATE" and dec.state in (ST_FAILSAFE, ST_LOCKOUT):
+                if reason_code == "STATE" and dec.state in (ST_INIT, ST_FAILSAFE, ST_LOCKOUT):
                     base_text = f"gate holding while {dec_state_name}"
                     self._add_gate_event(
                         base_text,
@@ -1264,6 +1361,7 @@ class FlightLoop:
                     "budget_us": 10000,
                 },
                 "suite": self._suite_snapshot(),
+                "recording": self._recording_info(now),
                 "recovery": {
                     "telem_age_ms": telem_age_ms,
                     "telem_ok": (telem_age_ms <= 500) if telem_age_ms is not None else None,

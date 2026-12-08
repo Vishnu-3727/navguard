@@ -13,3 +13,4 @@ artifacts/demo/*.mp4
 
 # Fault-runner output (generated per run, never evidence)
 artifacts/results/
+artifacts/runs/

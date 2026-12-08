@@ -186,6 +186,106 @@ button:focus-visible {
   border-color: var(--color-ink);
 }
 
+.btn-rec {
+  height: 32px;
+  padding: 0 10px;
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  border: 1px solid var(--color-rule);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn-rec:hover {
+  border-color: var(--color-ink);
+}
+
+.btn-rec.is-recording {
+  border-color: var(--color-advisory);
+  color: var(--color-advisory);
+}
+
+.replay-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: 4px var(--space-4);
+  background: var(--color-paper-2);
+  border-bottom: 2px solid var(--color-advisory);
+  color: var(--color-advisory);
+  font-size: 13px;
+}
+
+.replay-badge {
+  background: var(--color-advisory);
+  color: var(--color-paper);
+  padding: 1px 6px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.replay-ended {
+  padding: 1px 6px;
+  border: 1px solid var(--color-advisory);
+  color: var(--color-advisory);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.replay-spacer {
+  flex: 1;
+}
+
+.btn-replay-exit {
+  border-color: var(--color-advisory);
+  color: var(--color-advisory);
+}
+
+.replay-panel {
+  position: fixed;
+  top: 44px;
+  right: var(--space-4);
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  background: var(--color-paper);
+  border: 1px solid var(--color-advisory);
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  z-index: 40;
+  font-size: 13px;
+}
+
+.replay-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.replay-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  background: var(--color-paper-2);
+  color: var(--color-ink);
+  border: 1px solid var(--color-rule);
+  font-size: 13px;
+}
+
+.replay-speeds {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.replay-scrub {
+  width: 100%;
+  accent-color: var(--color-advisory);
+}
+
 .btn-reset {
   min-height: 36px;
   height: 36px;
@@ -215,8 +315,13 @@ button:focus-visible {
   filter: brightness(1.08);
 }
 
-.btn-reset:active {
+.btn-reset:active:not(:disabled) {
   transform: translateY(1px);
+}
+
+.btn-reset:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 /* Main 12-column layout */
@@ -580,6 +685,14 @@ button:focus-visible {
   transition: width var(--dur-fast) var(--ease-out);
 }
 
+.gauge-spark {
+  display: block;
+  width: 100%;
+  height: 20px;
+  margin-top: 3px;
+  overflow: visible;
+}
+
 /* Row 2 left: Fault bench */
 .panel-faults {
   grid-column: span 7;
@@ -642,6 +755,15 @@ button:focus-visible {
 .btn-tool-stop {
   border-color: var(--state-failsafe);
   color: var(--state-failsafe);
+}
+
+.readiness-line {
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.readiness-line.is-not-ready {
+  color: var(--state-degraded);
 }
 
 .fault-table-scroll {
@@ -712,6 +834,11 @@ button:focus-visible {
 .fault-btn:disabled {
   opacity: 0.65;
   cursor: wait;
+}
+
+.fault-btn:disabled[title*="replay"] {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .fault-btn[data-state="running"] {

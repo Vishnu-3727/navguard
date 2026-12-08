@@ -80,10 +80,19 @@ class DashboardTest(unittest.TestCase):
         )
         self.srv.start()
         self.base_url = f"http://127.0.0.1:{self.srv.port}"
+        runs_dir = self.srv.flight_loop.runs_dir
+        self._preexisting_runs = (
+            set(p.name for p in runs_dir.iterdir()) if runs_dir.is_dir() else set()
+        )
 
     def tearDown(self):
+        runs_dir = self.srv.flight_loop.runs_dir
         self.srv.stop()
         self.assertFalse(self.srv.is_alive(), "dashboard threads still running")
+        if runs_dir.is_dir():
+            for p in runs_dir.iterdir():
+                if p.name not in self._preexisting_runs and p.is_file():
+                    p.unlink()
 
     def test_index_returns_200_with_state_element(self):
         with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
@@ -443,6 +452,8 @@ class DashboardTest(unittest.TestCase):
         deadline = time.monotonic() + 60.0
         final_suite = None
         final_snap = None
+        saw_auto_rec = False
+        rec_name = None
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=60.0)
         try:
             conn.request("GET", "/events")
@@ -459,6 +470,10 @@ class DashboardTest(unittest.TestCase):
                 tl = snap.get("timeline", [])
                 for prev_seg, next_seg in zip(tl, tl[1:]):
                     self.assertNotEqual(prev_seg["state"], next_seg["state"])
+                rec = snap.get("recording", {})
+                if rec.get("active") and rec.get("name"):
+                    saw_auto_rec = True
+                    rec_name = rec["name"]
                 suite = snap.get("suite", {})
                 if suite.get("done") and not suite.get("running"):
                     final_suite = suite
@@ -468,6 +483,13 @@ class DashboardTest(unittest.TestCase):
             conn.close()
 
         self.assertIsNotNone(final_suite, "fault suite did not complete within 60 s")
+        self.assertTrue(saw_auto_rec, "fault suite did not auto-record")
+        self.assertFalse(
+            final_snap.get("recording", {}).get("active"),
+            "auto-recording did not stop when suite completed",
+        )
+        rec_path = self.srv.flight_loop.runs_dir / rec_name
+        self.assertTrue(rec_path.is_file(), f"auto-recorded file missing: {rec_path}")
         self.assertNotEqual(
             final_snap.get("state", {}).get("name"),
             "RECOVERY_LOCKOUT",
@@ -565,6 +587,103 @@ class DashboardTest(unittest.TestCase):
 
         self.assertTrue(saw_transition, "expected telemetry stale FAILSAFE transition ALARM event")
         self.assertTrue(saw_gate_info, "expected INFO gate holding while FAILSAFE event")
+
+    def test_recording_writes_jsonl_header_and_snapshots_and_lists_in_runs(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        req = urllib.request.Request(
+            f"{self.base_url}/record/start",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            start_body = json.loads(resp.read().decode("utf-8"))
+        self.assertTrue(start_body["ok"])
+        rec_name = start_body["recording"]["name"]
+        self.assertTrue(rec_name.endswith(".jsonl"))
+
+        time.sleep(0.35)
+
+        stop_req = urllib.request.Request(
+            f"{self.base_url}/record/stop",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(stop_req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            stop_body = json.loads(resp.read().decode("utf-8"))
+        self.assertFalse(stop_body["recording"]["active"])
+
+        rec_path = self.srv.flight_loop.runs_dir / rec_name
+        self.assertTrue(rec_path.is_file())
+        lines = [
+            json.loads(line)
+            for line in rec_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertGreaterEqual(len(lines), 3)
+        header = lines[0]
+        self.assertEqual(header.get("type"), "header")
+        self.assertEqual(header.get("source"), "dev-stand-in")
+        self.assertIn("target_label", header)
+        self.assertIn("start_time", header)
+        for snap_line in lines[1:]:
+            self.assertIn("state", snap_line)
+            self.assertIn("uptime_ms", snap_line)
+
+        with urllib.request.urlopen(f"{self.base_url}/runs", timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            runs_body = json.loads(resp.read().decode("utf-8"))
+        names = [r["name"] for r in runs_body.get("runs", [])]
+        self.assertIn(rec_name, names)
+        entry = next(r for r in runs_body["runs"] if r["name"] == rec_name)
+        self.assertIn("start_time", entry)
+        self.assertIn("duration_s", entry)
+        self.assertGreater(entry["size"], 0)
+
+        with urllib.request.urlopen(f"{self.base_url}/runs/{rec_name}", timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            streamed = resp.read().decode("utf-8")
+        self.assertEqual(streamed, rec_path.read_text(encoding="utf-8"))
+
+    def test_runs_rejects_path_traversal(self):
+        for bad_path in (
+            "/runs/../x",
+            "/runs/..%2Fx",
+            "/runs/sub/file.jsonl",
+            "/runs/..",
+            "/runs/..\\",
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=2.0)
+            try:
+                conn.request("GET", bad_path)
+                resp = conn.getresponse()
+                resp.read()
+                self.assertIn(
+                    resp.status,
+                    (400, 404),
+                    f"expected 400 or 404 for {bad_path}, got {resp.status}",
+                )
+            finally:
+                conn.close()
+
+    def test_batch4_ui_markers_present(self):
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode("utf-8")
+        for marker in (
+            'id="btn-rec"',
+            'id="btn-replay"',
+            'id="btn-export"',
+            'id="replay-strip"',
+            'id="replay-panel"',
+            'id="readiness-line"',
+            'id="g-telem-spark"',
+            'id="g-hb-spark"',
+            'id="g-gps-spark"',
+            'id="g-conf-spark"',
+        ):
+            self.assertIn(marker, body)
 
 
 if __name__ == "__main__":
