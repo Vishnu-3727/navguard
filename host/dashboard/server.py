@@ -15,13 +15,18 @@ from host.dashboard.flight_loop import FAULT_NAMES, FlightLoop
 from host.dev.fake_target import FakeTarget
 from host.simulator.drone_sim import DroneSim
 
-DASHBOARD_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    DASHBOARD_DIR = Path(sys._MEIPASS) / "host" / "dashboard"  # type: ignore[attr-defined]
+else:
+    DASHBOARD_DIR = Path(__file__).resolve().parent
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
 }
 
 
@@ -173,7 +178,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_run(path[len("/runs/") :])
             return
         rel = path.lstrip("/")
-        if rel in ("index.html", "style.css", "app.js"):
+        if rel in ("index.html", "style.css", "app.js", "icon.png", "icon.ico"):
             self._serve_static(rel)
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
@@ -280,6 +285,7 @@ class DashboardServer:
         bridge_port=47911,
         stand_in=False,
         seed=7,
+        runs_dir=None,
     ):
         self.target_host = target_host
         self.target_port = int(target_port)
@@ -287,6 +293,7 @@ class DashboardServer:
         self.http_port = int(http_port)
         self.bridge_port = int(bridge_port)
         self.stand_in = bool(stand_in)
+        self.runs_dir = runs_dir
 
         self.target = None
         self.bridge = None
@@ -319,7 +326,9 @@ class DashboardServer:
         )
         self.bridge.start()
 
-        self.flight_loop = FlightLoop(self.bridge, self.sim, rate_hz=50)
+        self.flight_loop = FlightLoop(
+            self.bridge, self.sim, rate_hz=50, runs_dir=self.runs_dir
+        )
         self.flight_loop.start()
 
         self._httpd = _NavGuardHTTPServer(

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NavGuard — Overview</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='oklch(13%25 0.005 250)'/%3E%3Ccircle cx='8' cy='8' r='5' fill='none' stroke='oklch(92%25 0.004 250)' stroke-width='2'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/png" href="/icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -167,25 +167,25 @@
               <div class="gauge-label">telemetry age</div>
               <div class="gauge-val mono"><span id="g-telem-val">—</span> <span class="gauge-limit">/ 500 ms</span></div>
               <div class="gauge-track"><div id="g-telem-bar" class="gauge-fill"></div></div>
-              <svg id="g-telem-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <svg id="g-telem-spark" class="gauge-spark" viewBox="0 0 200 110" preserveAspectRatio="none" aria-hidden="true"></svg>
             </div>
             <div class="gauge-card">
               <div class="gauge-label">heartbeat</div>
               <div class="gauge-val mono"><span id="g-hb-val">—</span> <span class="gauge-limit">/ 250 ms</span></div>
               <div class="gauge-track"><div id="g-hb-bar" class="gauge-fill"></div></div>
-              <svg id="g-hb-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <svg id="g-hb-spark" class="gauge-spark" viewBox="0 0 200 110" preserveAspectRatio="none" aria-hidden="true"></svg>
             </div>
             <div class="gauge-card">
               <div class="gauge-label">gps quality</div>
               <div class="gauge-val mono"><span id="g-gps-val">—</span> <span class="gauge-limit">≥ 50</span></div>
               <div class="gauge-track"><div id="g-gps-bar" class="gauge-fill"></div></div>
-              <svg id="g-gps-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <svg id="g-gps-spark" class="gauge-spark" viewBox="0 0 200 110" preserveAspectRatio="none" aria-hidden="true"></svg>
             </div>
             <div class="gauge-card">
               <div class="gauge-label">nav confidence</div>
               <div class="gauge-val mono"><span id="g-conf-val">—</span> <span class="gauge-limit">≥ 60</span></div>
               <div class="gauge-track"><div id="g-conf-bar" class="gauge-fill"></div></div>
-              <svg id="g-conf-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <svg id="g-conf-spark" class="gauge-spark" viewBox="0 0 200 110" preserveAspectRatio="none" aria-hidden="true"></svg>
             </div>
           </div>
         </div>
@@ -216,10 +216,10 @@
           </div>
         </div>
 
-        <div id="suite-summary" class="suite-summary" hidden>
+        <div id="suite-summary" class="suite-summary">
           <div class="section-head">
             <span class="section-label">SUITE SUMMARY</span>
-            <span id="suite-total" class="mono section-note">—</span>
+            <span id="suite-total" class="mono section-note muted">run the suite to fill this scorecard</span>
           </div>
           <div id="suite-rows" class="suite-rows mono"></div>
         </div>
@@ -236,23 +236,23 @@
           <div class="rt-bars mono">
             <div class="rt-row">
               <span class="muted">p50</span>
-              <div class="rt-track"><div id="rt-p50-bar" class="rt-fill"></div></div>
               <span id="rt-p50" class="rt-val">—</span>
+              <div class="rt-track"><div id="rt-p50-bar" class="rt-fill"></div></div>
             </div>
             <div class="rt-row">
               <span class="muted">p95</span>
-              <div class="rt-track"><div id="rt-p95-bar" class="rt-fill"></div></div>
               <span id="rt-p95" class="rt-val">—</span>
+              <div class="rt-track"><div id="rt-p95-bar" class="rt-fill"></div></div>
             </div>
             <div class="rt-row">
               <span class="muted">p99</span>
-              <div class="rt-track"><div id="rt-p99-bar" class="rt-fill"></div></div>
               <span id="rt-p99" class="rt-val">—</span>
+              <div class="rt-track"><div id="rt-p99-bar" class="rt-fill"></div></div>
             </div>
             <div class="rt-row">
               <span class="muted">max</span>
-              <div class="rt-track"><div id="rt-max-bar" class="rt-fill"></div></div>
               <span id="rt-max" class="rt-val">—</span>
+              <div class="rt-track"><div id="rt-max-bar" class="rt-fill"></div></div>
             </div>
           </div>
           <div class="rt-meta mono">

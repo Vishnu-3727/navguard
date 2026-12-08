@@ -44,6 +44,19 @@
     worker_restart: "F14",
   };
 
+  const FAULT_LABELS = {
+    gps_degrade: "gps degrade",
+    telemetry_loss: "telem loss",
+    estimator_freeze: "est freeze",
+    estimator_crash: "est crash",
+    invalid_command: "invalid cmd",
+    extreme_command: "extreme cmd",
+    packet_duplicate: "pkt dup",
+    packet_delay: "pkt delay",
+    comm_interrupt: "comm drop",
+    worker_restart: "wkr restart",
+  };
+
   const STATE_CLASS = {
     NORMAL: "state-normal",
     DEGRADED: "state-degraded",
@@ -947,22 +960,20 @@
     }
   }
 
-  function renderSparkline(svgEl, key, limit, isUpperBound, breachColor) {
+  function renderSparkline(svgEl, key, limit, yMax, isUpperBound, breachColor) {
     if (!svgEl) return;
     const ns = "http://www.w3.org/2000/svg";
-    const W = 120;
-    const H = 20;
-    const padY = 2;
+    const W = 200;
+    const H = 110;
+    const padY = 4;
     const pts = gaugeHistory
       .filter((d) => d[key] !== null && d[key] !== undefined)
       .map((d) => ({ tMs: d.tMs, v: Number(d[key]) }));
 
-    const yMax = isUpperBound
-      ? Math.max(limit * 1.2, ...pts.map((p) => p.v), 10)
-      : 100;
+    const scaleMax = Math.max(1, yMax || limit);
     const toY = (v) => {
-      const clamped = Math.max(0, Math.min(yMax, v));
-      return H - padY - (clamped / yMax) * (H - padY * 2);
+      const clamped = Math.max(0, Math.min(scaleMax, v));
+      return H - padY - (clamped / scaleMax) * (H - padY * 2);
     };
 
     const frag = document.createDocumentFragment();
@@ -974,13 +985,15 @@
     limLine.setAttribute("y2", yLim.toFixed(1));
     limLine.setAttribute("stroke", COLORS.muted);
     limLine.setAttribute("stroke-width", "1");
-    limLine.setAttribute("stroke-dasharray", "3,2");
-    limLine.setAttribute("opacity", "0.65");
+    limLine.setAttribute("stroke-dasharray", "4,3");
+    limLine.setAttribute("vector-effect", "non-scaling-stroke");
+    limLine.setAttribute("opacity", "0.7");
     frag.appendChild(limLine);
 
     if (pts.length >= 2) {
       const tMax = pts[pts.length - 1].tMs;
-      const tMin = tMax - 10000;
+      const actualSpan = tMax - pts[0].tMs;
+      const tMin = actualSpan >= 10000 ? tMax - 10000 : pts[0].tMs;
       const span = Math.max(1, tMax - tMin);
       const toX = (t) => Math.max(0, Math.min(W, ((t - tMin) / span) * W));
       const isBreach = (v) => (isUpperBound ? v > limit : v < limit);
@@ -992,8 +1005,9 @@
         line.setAttribute("x2", x2.toFixed(1));
         line.setAttribute("y2", y2.toFixed(1));
         line.setAttribute("stroke", breach ? breachColor : COLORS.ink);
-        line.setAttribute("stroke-width", "1.4");
+        line.setAttribute("stroke-width", "1.6");
         line.setAttribute("stroke-linecap", "round");
+        line.setAttribute("vector-effect", "non-scaling-stroke");
         frag.appendChild(line);
       };
 
@@ -1328,28 +1342,41 @@
     if (key === lastSuiteKey) return;
     lastSuiteKey = key;
 
+    el.suiteSummary.hidden = false;
     const results = suite && Array.isArray(suite.results) ? suite.results : [];
-    const show = Boolean(suite && (suite.done || results.length > 0));
-    el.suiteSummary.hidden = !show;
-    if (!show) return;
+    const hasRun = Boolean(suite && (suite.running || suite.done || results.length > 0));
 
-    el.suiteTotal.textContent = `${suite.passed} of ${suite.total} passed`;
-    el.suiteTotal.className = `mono section-note ${
-      suite.done && suite.passed === suite.total ? "ink" : "state-degraded"
-    }`;
+    if (!hasRun) {
+      el.suiteTotal.textContent = "run the suite to fill this scorecard";
+      el.suiteTotal.className = "mono section-note muted";
+    } else {
+      el.suiteTotal.textContent = `${suite.passed} of ${suite.total} passed`;
+      el.suiteTotal.className = `mono section-note ${
+        suite.done && suite.passed === suite.total ? "ink" : "state-degraded"
+      }`;
+    }
 
+    const byName = new Map(results.map((r) => [r.name, r]));
     const frag = document.createDocumentFragment();
-    results.forEach((r) => {
+    FAULT_ORDER.forEach((name) => {
+      const r = byName.get(name);
+      const code = (r && r.code) || FAULT_CODES[name] || "";
+      const label = (r && r.label) || FAULT_LABELS[name] || name;
       const row = document.createElement("div");
       row.className = "suite-row";
       const nameSpan = document.createElement("span");
-      nameSpan.textContent = `${r.code} ${r.label}`;
+      nameSpan.textContent = `${code} ${label}`;
       const statSpan = document.createElement("span");
-      statSpan.className = r.passed ? "muted" : "state-failsafe";
-      const det = r.detect_ms ?? EM_DASH;
-      const resp = r.respond_ms ?? EM_DASH;
-      const rec = r.recover_ms ?? EM_DASH;
-      statSpan.textContent = `${det}/${resp}/${rec} ms · ${r.passed ? "PASS" : "FAIL"}`;
+      if (r) {
+        statSpan.className = r.passed ? "muted" : "state-failsafe";
+        const det = r.detect_ms ?? EM_DASH;
+        const resp = r.respond_ms ?? EM_DASH;
+        const rec = r.recover_ms ?? EM_DASH;
+        statSpan.textContent = `${det}/${resp}/${rec} ms · ${r.passed ? "PASS" : "FAIL"}`;
+      } else {
+        statSpan.className = "muted";
+        statSpan.textContent = `${EM_DASH}/${EM_DASH}/${EM_DASH} ms · ${EM_DASH}`;
+      }
       row.appendChild(nameSpan);
       row.appendChild(statSpan);
       frag.appendChild(row);
@@ -1607,10 +1634,10 @@
     renderGauge(el.gHbVal, el.gHbBar, h.hb_age_ms, 250, true);
     renderGauge(el.gGpsVal, el.gGpsBar, h.gps_quality, 50, false);
     renderGauge(el.gConfVal, el.gConfBar, h.nav_confidence, 60, false);
-    renderSparkline(el.gTelemSpark, "telem", 500, true, COLORS.state.FAILSAFE);
-    renderSparkline(el.gHbSpark, "hb", 250, true, COLORS.state.FAILSAFE);
-    renderSparkline(el.gGpsSpark, "gps", 50, false, COLORS.state.DEGRADED);
-    renderSparkline(el.gConfSpark, "conf", 60, false, COLORS.state.DEGRADED);
+    renderSparkline(el.gTelemSpark, "telem", 500, 650, true, COLORS.state.FAILSAFE);
+    renderSparkline(el.gHbSpark, "hb", 250, 350, true, COLORS.state.FAILSAFE);
+    renderSparkline(el.gGpsSpark, "gps", 50, 100, false, COLORS.state.DEGRADED);
+    renderSparkline(el.gConfSpark, "conf", 60, 100, false, COLORS.state.DEGRADED);
   }
 
   function renderFaultsView(snap) {
@@ -1839,10 +1866,32 @@
     }
   }
 
+  function wirePywebviewPopouts() {
+    if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api.open_view !== "function") {
+      return;
+    }
+    document.querySelectorAll(".nav-popout").forEach((anchor) => {
+      if (anchor.dataset.pywebviewWired === "1") return;
+      anchor.dataset.pywebviewWired = "1";
+      anchor.removeAttribute("target");
+      anchor.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const view = (anchor.getAttribute("href") || "#overview").replace(/^#/, "");
+        window.pywebview.api.open_view(view);
+      });
+    });
+  }
+
+  if (window.pywebview) {
+    wirePywebviewPopouts();
+  }
+  window.addEventListener("pywebviewready", wirePywebviewPopouts);
+
   window.addEventListener("hashchange", () => {
     setActiveView(parseHashView(), false);
   });
   setActiveView(parseHashView(), false);
+  renderSuiteSummary(null);
 
   const sse = new EventSource("/events");
   sse.onmessage = (ev) => {

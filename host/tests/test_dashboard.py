@@ -101,7 +101,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('id="state-word"', body)
         self.assertIn('id="source-chip"', body)
         self.assertIn('id="btn-reset"', body)
-        self.assertIn("data:image/svg+xml", body)
+        self.assertIn('href="/icon.png"', body)
 
     def test_sse_snapshots_have_required_keys(self):
         snaps = _read_sse_events("127.0.0.1", self.srv.port, count=3, timeout=3.0)
