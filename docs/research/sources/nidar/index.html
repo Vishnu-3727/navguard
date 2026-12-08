@@ -1,0 +1,448 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NIDAR AirMouse GCS</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><use href="#quad"/></svg>
+    <div><b>NIDAR AirMouse GCS</b><span>Ground control station</span></div>
+  </div>
+
+  <nav class="modes" role="tablist">
+    <button id="tabLive" class="on" role="tab">Live</button>
+    <button id="tabDrone" role="tab">Drone</button>
+    <button id="tabVehicle" role="tab">Autopilot</button>
+    <button id="tabFlights" role="tab">Flights</button>
+  </nav>
+
+  <div class="bar-right">
+    <div id="mavPill" class="pill idle" role="button" tabindex="0" title="Autopilot MAVLink status"><i></i><span id="mavText">Autopilot: No link</span></div>
+    <div id="linkPill" class="pill idle"><i></i><span id="linkText">Waiting for drone</span></div>
+    <div id="recPill" class="pill rec" hidden><i></i>REC <span id="recTime">0:00</span></div>
+    <button id="btnConnect" class="ghost" title="Connection and setup">Setup</button>
+  </div>
+</header>
+
+<main id="main">
+  <!-- replay bar (Flights tab player) -->
+  <div id="replayBanner" class="banner" hidden>
+    <span class="tag">REPLAY</span>
+    <b id="replayName"></b>
+    <span class="muted sm" id="replayMeta"></span>
+    <div class="player">
+      <button id="btnPlay" class="icon" title="Play / pause (Space)" aria-label="Play or pause">
+        <svg viewBox="0 0 24 24" id="icoPlay"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+      <div class="seg" id="speedSeg"></div>
+      <span class="mono sm" id="playTime">0:00</span>
+      <input type="range" id="scrub" min="0" max="0" step="1" value="0" aria-label="Replay position">
+    </div>
+    <button id="btnBackLive" class="ghost sm">Back to live</button>
+  </div>
+
+  <!-- progress tiles + safety strip -->
+  <section class="band">
+    <div class="tiles">
+      <div class="tile tile-time">
+        <label>Mission time</label>
+        <div class="tile-val"><b id="tTime">0:00</b><small id="tLimit">/ 30:00</small></div>
+        <div class="mbar"><i id="timeFill"></i><span class="mbar-mark"></span></div>
+        <div class="mbar-cap">15:00 fast-completion bonus</div>
+      </div>
+      <div class="tile">
+        <label>Explored</label>
+        <div class="tile-val"><b id="tExplored">0</b><small>/ 225 cells</small></div>
+      </div>
+      <div class="tile">
+        <label>Altitude</label>
+        <div class="tile-val"><b id="tAlt">--</b><small>m</small></div>
+      </div>
+    </div>
+
+    <div class="safety" id="safety">
+      <div class="s-chip" id="sLink"><label>Link</label><b>--</b></div>
+      <div class="s-chip" id="sBatt"><label>Battery</label><b>--</b></div>
+      <div class="s-chip" id="sFence"><label>Geofence</label><b>--</b></div>
+      <button id="btnAbort" class="action-btn abort" disabled title="Abort mission: switch to LAND (two-step confirm)">Abort</button>
+      <button id="btnKill" class="action-btn kill" disabled title="Emergency kill (two-step confirm)">Kill</button>
+    </div>
+  </section>
+
+  <section class="grid">
+    <div class="card map-card">
+      <div class="card-h">
+        <h2>Arena map</h2>
+        <button id="btnToggleLidar" class="chip toggle on" role="switch" aria-checked="true" title="Toggle lidar points on map">Lidar</button>
+        <div class="legend" id="legend">
+          <span><i class="sw sw-unknown"></i>Unknown</span>
+          <span><i class="sw sw-free"></i>Free</span>
+          <span><i class="sw sw-wall"></i>Occupied</span>
+          <span><i class="sw sw-lidar"></i>Lidar</span>
+          <span><i class="sw sw-surv"></i>Survivor</span>
+          <span><i class="sw sw-drone"></i>Drone</span>
+          <span><i class="sw sw-fence"></i>Geofence</span>
+        </div>
+      </div>
+      <div class="health-strip" id="healthStrip" role="region" aria-label="Topic rates and health">
+        <div class="h-chip idle" id="hScan"><span class="h-lbl">scan</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hMap"><span class="h-lbl">map</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hOdom"><span class="h-lbl">odom</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hCam"><span class="h-lbl">camera</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hFlow"><span class="h-lbl">flow</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hRange"><span class="h-lbl">range</span><b class="h-val">--</b></div>
+        <div class="h-chip idle" id="hPiTemp"><span class="h-lbl">Pi temp</span><b class="h-val">--</b></div>
+      </div>
+      <canvas id="map" aria-label="Arena occupancy map"></canvas>
+      <div class="map-foot">
+        <span id="mapFoot" class="muted sm">Wheel to zoom · drag to pan</span>
+        <span id="mapPos" class="mono sm"></span>
+      </div>
+
+      <div id="waiting" class="waiting">
+        <h3>Waiting for the drone</h3>
+        <p class="muted">Start the bridge on the drone:</p>
+        <code class="cmd">ros2 run nidar_explore gcs_bridge</code>
+        <ol>
+          <li>Connect this laptop to the same Wi-Fi or cable as the drone.</li>
+          <li>Telemetry, map and camera packets start once the bridge is running.</li>
+          <li>Every flight is recorded automatically as an .amgs file.</li>
+        </ol>
+        <div class="row">
+          <button id="btnDemo" class="primary">Play demo flight</button>
+          <button id="btnSetup2" class="ghost">Check connection</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card events-card">
+      <div class="card-h"><h2>Events</h2><span class="muted sm" id="eventCount">0 events</span></div>
+      <ul id="events" class="evlist"></ul>
+    </div>
+
+    <div class="side">
+      <div class="card cam-card">
+        <div class="card-h">
+          <h2>Camera</h2>
+          <div class="cam-tools">
+            <button id="btnCamSnap" class="ghost sm" title="Save snapshot JPEG">Snapshot</button>
+            <button id="btnCamEnlarge" class="ghost sm" title="Enlarge camera view (Esc closes)">Enlarge</button>
+          </div>
+          <span class="muted sm" id="camInfo">No video</span>
+        </div>
+        <div class="cam-wrap">
+          <img id="cam" alt="Drone camera frame" hidden>
+          <div class="cam-empty" id="camEmpty">No video</div>
+        </div>
+      </div>
+
+      <div class="card lidar-card">
+        <div class="card-h">
+          <h2>Lidar</h2>
+          <span class="muted sm" id="lidarMeta">No lidar</span>
+        </div>
+        <div class="lidar-wrap">
+          <canvas id="lidarCanvas" width="220" height="220" aria-label="Lidar polar scan"></canvas>
+          <div class="lidar-empty" id="lidarEmpty">No lidar</div>
+        </div>
+        <div class="lidar-foot">
+          <span id="lidarNearest" class="lidar-nearest">Nearest obstacle --</span>
+        </div>
+      </div>
+
+      <div class="card mission-card">
+        <div class="card-h"><h2>Mission</h2><span class="muted sm" id="missionMeta"></span></div>
+        <div class="mission-body">
+          <div class="state-chip" id="stateChip" data-kind="idle">WAIT_SLAM</div>
+          <div class="stepper" id="stepper">
+            <div class="step" data-step="0"><b>Take-off / SLAM</b></div>
+            <div class="step" data-step="1"><b>Explore</b></div>
+            <div class="step" data-step="2"><b>Complete</b></div>
+            <div class="step" data-step="3"><b>Return</b></div>
+            <div class="step" data-step="4"><b>Exited</b></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card surv-card">
+        <div class="card-h"><h2>Survivors</h2><span class="muted sm" id="survCount">0 of 6 found</span></div>
+        <div class="surv-wrap">
+          <table class="surv-table">
+            <thead><tr><th>#</th><th>Cell</th><th>x, y</th><th>Conf</th><th>Found</th></tr></thead>
+            <tbody id="survBody"><tr><td colspan="5" class="empty">No survivors detected yet</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Flights page -->
+<section id="flights" class="page" hidden>
+  <div class="page-h">
+    <div>
+      <h1>Flights</h1>
+      <p class="muted">Recorded .amgs flights from the drone. Click one to replay it with Space, the arrow keys and the scrub bar.</p>
+    </div>
+    <button id="btnFolder" class="ghost">Open flights folder</button>
+  </div>
+  <div class="flist" id="listRec"></div>
+</section>
+
+<!-- Drone page -->
+<section id="drone" class="page" hidden>
+  <div class="page-h">
+    <div>
+      <h1>Drone</h1>
+      <p class="muted">Companion computer health, ROS topics, active nodes, code deployment and runtime stack control.</p>
+    </div>
+  </div>
+
+  <div class="drone-grid">
+    <!-- Health Column -->
+    <div class="drone-col">
+      <div class="card d-card">
+        <div class="card-h"><h2>Companion Computer (Pi)</h2></div>
+        <div class="d-stats-grid">
+          <div class="d-stat"><label>CPU Usage</label><b id="dCpu">-- %</b></div>
+          <div class="d-stat"><label>Temperature</label><b id="dTemp">-- °C</b></div>
+          <div class="d-stat"><label>Memory</label><b id="dMem">-- %</b></div>
+          <div class="d-stat"><label>Disk Free</label><b id="dDisk">-- GB</b></div>
+          <div class="d-stat"><label>Uptime</label><b id="dUptime">--</b></div>
+          <div class="d-stat"><label>Rangefinder</label><b id="dRange">-- m</b></div>
+          <div class="d-stat"><label>Roll / Pitch</label><b id="dAtt">--° / --°</b></div>
+          <div class="d-stat"><label>Velocity (vx, vy)</label><b id="dVel">-- m/s</b></div>
+        </div>
+      </div>
+
+      <div class="card d-card">
+        <div class="card-h">
+          <h2>Code Version</h2>
+          <span id="dVersionBadge" class="chip idle">--</span>
+        </div>
+        <div class="d-version-box">
+          <div class="d-ver-row"><label>Deployed (Pi):</label><span class="mono" id="dDeployedVer">--</span></div>
+          <div class="d-ver-row"><label>Local (GCS):</label><span class="mono" id="dLocalVer">--</span></div>
+        </div>
+      </div>
+
+      <div class="card d-card">
+        <div class="card-h"><h2>ROS Topic Rates</h2><span class="muted sm">Hz</span></div>
+        <div class="d-table-wrap">
+          <table class="d-table">
+            <thead><tr><th>Topic</th><th>Rate</th><th>Expected</th><th>Status</th></tr></thead>
+            <tbody id="dTopicTbody"><tr><td colspan="4" class="none">Waiting for telemetry</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card d-card">
+        <div class="card-h"><h2>Active ROS Nodes</h2><span class="muted sm" id="dNodeCount">0 nodes</span></div>
+        <div class="d-nodes-wrap" id="dNodeList"><span class="muted sm none">Waiting for telemetry</span></div>
+      </div>
+    </div>
+
+    <!-- Code Upload & Console Column -->
+    <div class="drone-col">
+      <div class="card d-card">
+        <div class="card-h">
+          <h2>Code Deployment</h2>
+          <span id="dDeployBusy" class="chip idle">Idle</span>
+        </div>
+        <div class="d-settings-form">
+          <div class="field">
+            <label for="dTarget">Target SSH</label>
+            <input id="dTarget" placeholder="user@target-pi.local" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="dRemoteWs">Remote workspace</label>
+            <input id="dRemoteWs" placeholder="~/nidar_ws" spellcheck="false">
+          </div>
+          <button id="btnSaveDeploySettings" class="ghost sm">Save settings</button>
+        </div>
+
+        <div id="dLockReason" class="deploy-lock-msg" hidden></div>
+
+        <div class="d-actions">
+          <button id="btnDeployTest" class="ghost">Test connection</button>
+          <button id="btnDeployUpload" class="ghost">Upload code</button>
+          <button id="btnDeployBuild" class="ghost">Build</button>
+          <button id="btnDeployStart" class="primary">Start stack</button>
+          <button id="btnDeployStop" class="action-btn abort">Stop stack</button>
+          <button id="btnDeployLog" class="ghost">Show log</button>
+        </div>
+      </div>
+
+      <div class="card d-card d-console-card">
+        <div class="card-h">
+          <h2>Deploy Console</h2>
+          <button id="btnClearConsole" class="ghost sm">Clear</button>
+        </div>
+        <div class="d-console-wrap" id="dConsoleWrap">
+          <pre id="dConsole" class="d-console">Ready.</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Autopilot page -->
+<section id="vehicle" class="page" hidden>
+  <div class="page-h">
+    <div><h1>Autopilot (MAVLink)</h1><p class="muted">MAVLink telemetry, health, commands and parameters via SiK radio or UDP.</p></div>
+  </div>
+
+  <div class="card v-link-card">
+    <div class="v-link-row">
+      <div class="v-link-status"><span id="vLinkDot" class="dot-sm idle"></span><b id="vLinkState">No link</b></div>
+      <div class="v-link-controls">
+        <label for="vPort">Port</label>
+        <input id="vPort" list="vPortList" placeholder="Auto-detect" spellcheck="false" autocomplete="off">
+        <datalist id="vPortList">
+          <option value="">Auto-detect</option>
+          <option value="udpin:0.0.0.0:14550">udpin:0.0.0.0:14550</option>
+          <option value="tcp:127.0.0.1:5760">tcp:127.0.0.1:5760</option>
+        </datalist>
+        <label for="vBaud">Baud</label>
+        <select id="vBaud"><option value="57600">57600</option><option value="115200">115200</option></select>
+        <button id="btnVConnect" class="ghost sm">Connect</button>
+      </div>
+      <div class="v-link-meta muted sm">
+        <span id="vHbAge">Heartbeat: --</span> · <span id="vMsgRate">0.0 Hz</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card v-overview-card">
+    <div class="v-primary-row">
+      <div id="vArmBadge" class="arm-badge no-link">NO LINK</div>
+      <div class="v-mode-box"><label>Mode</label><b id="vFlightMode">--</b></div>
+      <div class="v-batt-box"><label>Battery</label><b id="vBattery">-- V</b><small id="vBatteryPct"></small></div>
+      <div class="v-actions">
+        <button id="btnArm" class="action-btn arm" disabled>Arm</button>
+        <button id="btnDisarm" class="action-btn disarm" disabled>Disarm</button>
+        <button id="btnKill2" class="action-btn kill" disabled>Kill</button>
+        <span id="vAckResult" class="ack-tag" hidden></span>
+      </div>
+    </div>
+    <div class="v-details-row">
+      <div class="v-tile"><label>Heading (attitude)</label>
+        <div class="hdg-compare"><span id="vYaw">--°</span></div>
+      </div>
+      <div class="v-tile"><label>RC Channel 7</label>
+        <div class="rc-row"><b id="vRcCh7">--</b> <span id="vCh7Warn" class="chip warn sm" hidden>&gt; 1600 µs (HIGH)</span></div>
+      </div>
+      <div class="v-tile v-tile-chips"><label>EKF Flags</label>
+        <div class="chips" id="vEkfChips">
+          <span class="chip" id="vEkfAtt">Attitude</span>
+          <span class="chip" id="vEkfVelH">Horiz Vel</span>
+          <span class="chip" id="vEkfPosH">Horiz Pos</span>
+          <span class="chip" id="vEkfPosV">Vert Pos</span>
+        </div>
+      </div>
+      <div class="v-tile v-tile-chips"><label>Unhealthy Sensors</label>
+        <div class="chips" id="vSensors"><span class="chip ok">All healthy</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="v-cols">
+    <div class="card v-msgs-card">
+      <div class="card-h"><h2>Messages (STATUSTEXT)</h2><span class="muted sm" id="vMsgCount">0 msgs</span></div>
+      <ul id="vMsgList" class="v-msg-list"><li class="empty">No MAVLink messages yet.</li></ul>
+    </div>
+
+    <div class="card v-params-card">
+      <div class="card-h">
+        <h2>Parameters</h2>
+        <div class="param-top-actions">
+          <button id="btnFetchParams" class="ghost sm">Fetch Parameters</button>
+          <span id="paramProgress" class="muted sm"></span>
+        </div>
+      </div>
+      <div class="param-controls">
+        <input id="paramSearch" type="search" placeholder="Search parameters (e.g. MPC_XY_VEL_MAX)..." spellcheck="false">
+        <div id="paramArmedNotice" class="armed-notice" hidden>Editing disabled while armed</div>
+      </div>
+      <div class="param-table-wrap">
+        <table class="param-table">
+          <thead><tr><th>Name</th><th>Value</th><th>Action</th></tr></thead>
+          <tbody id="paramTbody"><tr><td colspan="3" class="none">Click Fetch Parameters to load from vehicle.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Camera Enlarge Modal -->
+<div id="camModal" class="sheet" hidden>
+  <div class="sheet-card cam-modal-card" role="dialog" aria-labelledby="camModalTitle">
+    <div class="sheet-h">
+      <h1 id="camModalTitle">Camera View</h1>
+      <button class="icon" id="btnCamModalClose" title="Close (Esc)">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+      </button>
+    </div>
+    <div class="cam-modal-body">
+      <img id="camModalImg" alt="Enlarged drone camera view">
+      <div id="camModalEmpty" class="cam-empty" hidden>No video</div>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm Dialog -->
+<div id="confirmModal" class="sheet" hidden>
+  <div class="sheet-card confirm-card" role="dialog" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle">Confirm Action</h2>
+    <p id="confirmMsg" class="confirm-msg"></p>
+    <div class="row confirm-row">
+      <button id="btnConfirmCancel" class="ghost">Cancel</button>
+      <button id="btnConfirmOk" class="primary">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- Setup sheet -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-labelledby="sheetTitle">
+    <div class="sheet-h"><h1 id="sheetTitle">Connection</h1><button class="icon" id="btnClose" title="Close">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" fill="none"/></svg></button></div>
+    <ul class="checks" id="checks"></ul>
+    <div class="field">
+      <label for="piHost">Drone address (optional)</label>
+      <div class="row"><input id="piHost" placeholder="auto: from the drone" spellcheck="false">
+        <button id="btnSaveHost" class="ghost">Save</button></div>
+    </div>
+    <details class="howto">
+      <summary>Drone setup</summary>
+      <ol>
+        <li>On the drone: <code>ros2 run nidar_explore gcs_bridge</code>.</li>
+        <li>Same network as this laptop. The bridge broadcasts UDP on port 47800, so no IP address is configured here.</li>
+        <li>Packets start once the bridge has a map and mission state.</li>
+        <li>Nothing arriving? Click <b>Allow</b> on the firewall row above.</li>
+      </ol>
+    </details>
+    <div class="sheet-f muted sm" id="sheetFoot"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<svg width="0" height="0" class="sprite">
+  <symbol id="quad" viewBox="0 0 32 32">
+    <g fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+      <path d="M9 9l14 14M23 9 9 23"/>
+      <circle cx="7" cy="7" r="4.2"/><circle cx="25" cy="7" r="4.2"/>
+      <circle cx="7" cy="25" r="4.2"/><circle cx="25" cy="25" r="4.2"/>
+    </g>
+    <rect x="12.5" y="12.5" width="7" height="7" rx="2" fill="currentColor"/>
+  </symbol>
+</svg>
+<script src="app.js"></script>
+</body>
+</html>
