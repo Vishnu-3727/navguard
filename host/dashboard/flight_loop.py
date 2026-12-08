@@ -2,7 +2,6 @@
 
 from collections import deque
 import json
-import math
 import re
 import threading
 import time
@@ -57,7 +56,38 @@ _KV_INT_RE = {
     "est": re.compile(r"(?:^|\s)est=(\d+)"),
     "worker_alive": re.compile(r"(?:^|\s)worker_alive=(\d+)"),
     "restarts": re.compile(r"(?:^|\s)restarts=(\d+)"),
+    "telem_age_ms": re.compile(r"(?:^|\s)telem_age_ms=(\d+)"),
+    "hb_age_ms": re.compile(r"(?:^|\s)hb_age_ms=(\d+)"),
+    "hold_ms": re.compile(r"(?:^|\s)hold_ms=(\d+)"),
+    "rx_ok": re.compile(r"(?:^|\s)rx_ok=(\d+)"),
+    "dup_rej": re.compile(r"(?:^|\s)dup_rej=(\d+)"),
+    "old_rej": re.compile(r"(?:^|\s)old_rej=(\d+)"),
+    "crc_rej": re.compile(r"(?:^|\s)crc_rej=(\d+)"),
 }
+
+HUMAN_REASONS = {
+    "NONE": "all checks met",
+    "NONFINITE": "invalid number in command",
+    "STATE": "safety state holds motion",
+    "STALE_PROPOSAL": "proposal timestamp stale",
+    "SPEED": "speed over limit",
+    "ATTITUDE": "attitude angle over limit",
+    "YAW": "yaw rate over limit",
+    "TELEM_STALE": "telemetry stale",
+    "HB_STALE": "estimator heartbeat stale",
+    "GPS": "GPS quality low",
+    "CONF": "navigation confidence low",
+    "EST_FAILED": "estimator reported failure",
+    "WORKER_CRASH": "estimator process crashed",
+    "LOCKOUT": "restart limit reached",
+    "OPERATOR": "operator reset",
+}
+
+
+def human_reason(code):
+    if not code:
+        return None
+    return HUMAN_REASONS.get(code, code.lower().replace("_", " "))
 
 
 def _parse_processes(text):
@@ -98,14 +128,6 @@ def _parse_status_fields(text):
     return out
 
 
-def _percentile(sorted_vals, pct):
-    if not sorted_vals:
-        return None
-    idx = int(math.ceil((pct / 100.0) * len(sorted_vals))) - 1
-    idx = max(0, min(len(sorted_vals) - 1, idx))
-    return sorted_vals[idx]
-
-
 def _blank_fault_entry(name, code, label):
     return {
         "name": name,
@@ -135,7 +157,6 @@ class FlightLoop:
         self._t_start = time.monotonic()
         self._path = deque(maxlen=400)
         self._events = deque(maxlen=80)
-        self._loop_us = deque(maxlen=250)
         self._timeline = deque(maxlen=200)
         self._timeline.append({"state": "INIT", "t_start_ms": 0})
 
@@ -143,15 +164,12 @@ class FlightLoop:
         self._seen_statuses = 0
         self._last_state = None
         self._state_since = None
-        self._healthy_since = None
         self._last_gate_sig = None
         self._last_rx_time = None
         self._last_proposed = None
         self._last_telemetry = None
-        self._last_telem_tx = None
-        self._last_prop_tx = None
+        self._delayed_frame = None
 
-        self._misses = 0
         self._rejects = 0
         self._restarts = None
         self._processes = None
@@ -214,6 +232,7 @@ class FlightLoop:
             with self.bridge._cv:
                 d_start = len(self.bridge.decisions)
                 s_start = len(self.bridge.statuses)
+                latest_fields = _parse_status_fields(self.bridge.latest_status)
 
             self._fault_ctx[name] = {
                 "started_at": now,
@@ -222,6 +241,10 @@ class FlightLoop:
                 "resp_idx": None,
                 "detect_deadline": now + 2.5,
                 "recovery_deadline": now + 6.5,
+                "dup_rej_start": latest_fields.get("dup_rej", 0),
+                "old_rej_start": latest_fields.get("old_rej", 0),
+                "rx_ok_start": latest_fields.get("rx_ok", 0),
+                "state_start": self._last_state,
             }
             self._add_event("fault", f"{spec[1]} {name} requested")
 
@@ -250,9 +273,11 @@ class FlightLoop:
             self._comm_drop_until = now + 0.85
             entry["stages"]["injected"] = "reached"
         elif name == "packet_delay":
-            frame = self.bridge.inject_delay(delay_s=0.15)
+            frame = self.bridge.last_proposal_frame
             if frame is None:
                 raise RuntimeError("no proposal frame to delay")
+            self._delayed_frame = (now + 0.15, frame)
+            self.bridge.injected["delayed"] += 1
             entry["stages"]["injected"] = "reached"
         elif name == "packet_duplicate":
             frame = self.bridge.inject_duplicate()
@@ -264,14 +289,12 @@ class FlightLoop:
             frame = self.bridge.inject_nonfinite()
             if not frame:
                 raise RuntimeError("failed to send NaN proposal")
-            self._last_prop_tx = now
             entry["stages"]["injected"] = "reached"
         elif name == "extreme_command":
             self._extreme_cmd_until = now + 0.30
             frame = self.bridge.inject_extreme()
             if not frame:
                 raise RuntimeError("failed to send extreme proposal")
-            self._last_prop_tx = now
             entry["stages"]["injected"] = "reached"
         elif name in ("estimator_freeze", "estimator_crash", "worker_restart"):
             frame = self.bridge.send_fault(name)
@@ -286,6 +309,7 @@ class FlightLoop:
             self._comm_drop_until = None
             self._invalid_cmd_until = None
             self._extreme_cmd_until = None
+            self._delayed_frame = None
             self.bridge.send_fault("operator_reset")
             self._add_event("operator", "operator reset sent")
 
@@ -295,16 +319,8 @@ class FlightLoop:
 
     def _run(self):
         next_tick = time.monotonic()
-        prev_start = next_tick
         while not self._stop_event.is_set():
             tick_start = time.monotonic()
-            loop_dt_us = int((tick_start - prev_start) * 1_000_000)
-            prev_start = tick_start
-            if self.sim.tick > 0:
-                self._loop_us.append(loop_dt_us)
-                if loop_dt_us > int(self.dt * 1_500_000):
-                    self._misses += 1
-
             self._step_once(tick_start)
 
             next_tick += self.dt
@@ -319,14 +335,6 @@ class FlightLoop:
         with self._lock:
             self._consume_target_updates(now)
             latest_decision = self.bridge.latest_decision
-
-            if latest_decision is not None and latest_decision.action in (
-                ACT_HOLD,
-                ACT_LAND,
-                ACT_RTL,
-                ACT_DISARM,
-            ):
-                self.sim.apply_fallback(latest_decision.action)
 
             telemetry = self.sim.step(latest_decision)
             if self._gps_override_until is not None:
@@ -366,7 +374,6 @@ class FlightLoop:
                 self.bridge.inject_drop()
             else:
                 self.bridge.send_telemetry(telemetry)
-                self._last_telem_tx = now
 
             if not comm_dropped:
                 if self._invalid_cmd_until is not None and now < self._invalid_cmd_until:
@@ -377,7 +384,6 @@ class FlightLoop:
                         "vz": None,
                         "yaw_rate": 0.0,
                     }
-                    self._last_prop_tx = now
                 elif (
                     self._extreme_cmd_until is not None
                     and now < self._extreme_cmd_until
@@ -390,7 +396,6 @@ class FlightLoop:
                         "vz": 0.0,
                         "yaw_rate": 0.0,
                     }
-                    self._last_prop_tx = now
                 else:
                     self._invalid_cmd_until = None
                     self._extreme_cmd_until = None
@@ -405,59 +410,13 @@ class FlightLoop:
                         "vz": round(proposal.vz, 2),
                         "yaw_rate": round(proposal.yaw_rate, 2),
                     }
-                    self._last_prop_tx = now
+
+            if self._delayed_frame is not None and now >= self._delayed_frame[0]:
+                _, delayed = self._delayed_frame
+                self._delayed_frame = None
+                self.bridge.send_frame(delayed)
 
             self._evaluate_faults(now)
-            self._update_recovery_hold(now)
-
-    def _update_recovery_hold(self, now):
-        if self._last_state not in (ST_FAILSAFE, ST_DEGRADED):
-            self._healthy_since = None
-            return
-
-        status_fields = _parse_status_fields(self.bridge.latest_status)
-        telem = self._last_telemetry
-        telem_age_ms = (
-            int((now - self._last_telem_tx) * 1000)
-            if self._last_telem_tx is not None
-            else None
-        )
-        hb_age_ms = (
-            int((now - self._last_prop_tx) * 1000)
-            if self._last_prop_tx is not None
-            else None
-        )
-        worker_alive = (
-            bool(status_fields["worker_alive"])
-            if "worker_alive" in status_fields
-            else None
-        )
-        est_val = status_fields.get(
-            "est", telem.estimator_health if telem is not None else None
-        )
-        gps = status_fields.get(
-            "gps", telem.gps_quality if telem is not None else None
-        )
-        conf = status_fields.get(
-            "conf", telem.nav_confidence if telem is not None else None
-        )
-
-        telem_ok = telem_age_ms is not None and telem_age_ms <= 500
-        hb_ok = hb_age_ms is not None and hb_age_ms <= 250
-        worker_ok = worker_alive is True
-        est_ok = est_val is None or est_val != EST_FAILED
-        healthy = telem_ok and hb_ok and worker_ok and est_ok
-
-        if self._last_state == ST_DEGRADED:
-            gps_ok = gps is None or gps >= 50
-            conf_ok = conf is None or conf >= 60
-            healthy = healthy and gps_ok and conf_ok
-
-        if healthy:
-            if self._healthy_since is None:
-                self._healthy_since = now
-        else:
-            self._healthy_since = None
 
     def _consume_target_updates(self, now):
         with self.bridge._cv:
@@ -481,15 +440,16 @@ class FlightLoop:
             if dec.state != self._last_state:
                 state_str = ngproto.state_name(dec.state)
                 if self._last_state is not None:
+                    reason_code = ngproto.reason_name(dec.reason)
+                    reason_txt = human_reason(reason_code)
                     msg = (
-                        f"{ngproto.state_name(self._last_state)}->"
-                        f"{state_str} "
-                        f"{ngproto.reason_name(dec.reason)}"
+                        f"{ngproto.state_name(self._last_state)}->{state_str}"
+                        if reason_code == "NONE"
+                        else f"{ngproto.state_name(self._last_state)}->{state_str} · {reason_txt}"
                     )
                     self._add_event("transition", msg)
                 self._last_state = dec.state
                 self._state_since = now
-                self._healthy_since = None
                 self._timeline.append(
                     {
                         "state": state_str,
@@ -497,32 +457,43 @@ class FlightLoop:
                     }
                 )
 
-            if dec.action in (ACT_HOLD, ACT_CLAMP):
+            if dec.action in (ACT_CLAMP, ACT_HOLD, ACT_LAND, ACT_RTL, ACT_DISARM):
                 self._rejects += 1
+                reason_code = ngproto.reason_name(dec.reason)
+                reason_txt = human_reason(reason_code)
                 base_text = (
-                    f"{ngproto.action_name(dec.action)} "
-                    f"{ngproto.reason_name(dec.reason)}"
+                    f"{ngproto.action_name(dec.action)} · {reason_txt}"
+                    if reason_code != "NONE"
+                    else ngproto.action_name(dec.action)
                 )
                 self._add_gate_event(base_text)
 
     def _evaluate_faults(self, now):
+        active_items = [
+            (name, entry, self._fault_ctx.get(name))
+            for name, entry in self._faults.items()
+            if entry["active"] and self._fault_ctx.get(name) is not None
+        ]
+        if not active_items:
+            return
+
+        min_d = min(ctx["d_start"] for _, _, ctx in active_items)
+        min_s = min(ctx["s_start"] for _, _, ctx in active_items)
         with self.bridge._cv:
-            decisions = list(self.bridge.decisions)
-            statuses = list(self.bridge.statuses)
+            d_base = max(min_d, self.bridge.decisions.base)
+            s_base = max(min_s, self.bridge.statuses.base)
+            decisions = self.bridge.decisions[d_base:]
+            statuses = self.bridge.statuses[s_base:]
 
-        for name, entry in self._faults.items():
-            if not entry["active"]:
-                continue
-            ctx = self._fault_ctx.get(name)
-            if ctx is None:
-                continue
-
+        for name, entry, ctx in active_items:
             stages = entry["stages"]
-            new_decs = decisions[ctx["d_start"] :]
-            new_stats = statuses[ctx["s_start"] :]
+            d_off = max(0, ctx["d_start"] - d_base)
+            s_off = max(0, ctx["s_start"] - s_base)
+            new_decs = decisions[d_off:]
+            new_stats = statuses[s_off:]
 
             if stages["detected"] == "pending":
-                if self._has_detected(name, new_decs, new_stats):
+                if self._has_detected(name, new_decs, new_stats, ctx):
                     stages["detected"] = "reached"
                     entry["reached_ms"]["detected"] = max(
                         0, int(round((now - ctx["started_at"]) * 1000))
@@ -532,7 +503,7 @@ class FlightLoop:
                     continue
 
             if stages["detected"] == "reached" and stages["response"] == "pending":
-                resp_offset = self._find_response(name, new_decs)
+                resp_offset = self._find_response(name, new_decs, new_stats, ctx)
                 if resp_offset is not None:
                     stages["response"] = "reached"
                     entry["reached_ms"]["response"] = max(
@@ -544,7 +515,8 @@ class FlightLoop:
                     continue
 
             if stages["response"] == "reached" and stages["recovery"] == "pending":
-                after_resp = decisions[(ctx["resp_idx"] or ctx["d_start"]) + 1 :]
+                resp_abs = (ctx["resp_idx"] + 1) if ctx["resp_idx"] is not None else ctx["d_start"]
+                after_resp = decisions[max(0, resp_abs - d_base):]
                 if self._has_recovered(name, after_resp):
                     stages["recovery"] = "reached"
                     entry["reached_ms"]["recovery"] = max(
@@ -561,11 +533,23 @@ class FlightLoop:
         entry["error"] = reason
         self._add_event("error", f"{entry['code']} {entry['name']}: {reason}")
 
-    def _has_detected(self, name, new_decs, new_stats):
+    def _has_detected(self, name, new_decs, new_stats, ctx=None):
         if name == "invalid_command":
             return any(d.reason == R_NONFINITE for d in new_decs)
         if name == "extreme_command":
             return any(d.reason == R_SPEED for d in new_decs)
+        if name == "packet_duplicate":
+            dup_start = (ctx or {}).get("dup_rej_start", 0)
+            return any(
+                _parse_status_fields(s).get("dup_rej", dup_start) > dup_start
+                for s in new_stats
+            )
+        if name == "packet_delay":
+            old_start = (ctx or {}).get("old_rej_start", 0)
+            return any(
+                _parse_status_fields(s).get("old_rej", old_start) > old_start
+                for s in new_stats
+            )
         if name == "gps_degrade":
             if any(d.state == ST_DEGRADED or d.reason == R_GPS for d in new_decs):
                 return True
@@ -603,7 +587,14 @@ class FlightLoop:
             )
         return False
 
-    def _find_response(self, name, new_decs):
+    def _find_response(self, name, new_decs, new_stats=None, ctx=None):
+        if name in ("packet_duplicate", "packet_delay"):
+            state_start = (ctx or {}).get("state_start", ST_NORMAL)
+            if self._has_detected(name, new_decs, new_stats or [], ctx) and all(
+                d.state == state_start for d in new_decs
+            ):
+                return len(new_decs)
+            return None
         for i, d in enumerate(new_decs):
             if name == "invalid_command" and d.action == ACT_HOLD:
                 return i
@@ -675,24 +666,14 @@ class FlightLoop:
                 else None
             )
 
-            telem_age_ms = (
-                int((now - self._last_telem_tx) * 1000)
-                if self._last_telem_tx is not None
-                else None
-            )
-            hb_age_ms = (
-                int((now - self._last_prop_tx) * 1000)
-                if self._last_prop_tx is not None
-                else None
-            )
+            telem_age_ms = status_fields.get("telem_age_ms")
+            hb_age_ms = status_fields.get("hb_age_ms")
+            hold_ms = status_fields.get("hold_ms")
             link_ms = (
                 int((now - self._last_rx_time) * 1000)
                 if self._last_rx_time is not None
                 else None
             )
-
-            sorted_us = sorted(self._loop_us)
-            loop_ms = round(sorted_us[-1] / 1000.0, 1) if sorted_us else None
 
             accepted = (
                 {
@@ -755,16 +736,6 @@ class FlightLoop:
                 if "worker_alive" in status_fields
                 else None
             )
-            if dec is not None and dec.state == ST_NORMAL:
-                hold_ms = 1000
-            elif dec is not None and dec.state in (ST_FAILSAFE, ST_DEGRADED):
-                hold_ms = (
-                    min(1000, max(0, int(round((now - self._healthy_since) * 1000))))
-                    if self._healthy_since is not None
-                    else 0
-                )
-            else:
-                hold_ms = 0
 
             next_state = None
             if dec is not None:
@@ -774,6 +745,14 @@ class FlightLoop:
                     next_state = "NORMAL"
                 elif dec.state == ST_LOCKOUT:
                     next_state = "FAILSAFE"
+
+            fallback_str = None
+            if dec is not None and dec.state in (ST_FAILSAFE, ST_LOCKOUT):
+                fallback_str = (
+                    ngproto.action_name(dec.action)
+                    if dec.action in (ACT_HOLD, ACT_LAND, ACT_RTL, ACT_DISARM)
+                    else ngproto.action_name(self.sim.fallback_action)
+                )
 
             drone = (
                 {
@@ -791,7 +770,8 @@ class FlightLoop:
                 "state": {
                     "name": state_name_str,
                     "reason": reason_str,
-                    "fallback": ngproto.action_name(self.sim.fallback_action),
+                    "reason_text": human_reason(reason_str),
+                    "fallback": fallback_str,
                     "since_s": since_s,
                     "uptime_s": round(now - self._t_start, 1),
                 },
@@ -799,17 +779,16 @@ class FlightLoop:
                 "target_addr": f"{self.bridge.target_addr[0]}:{self.bridge.target_addr[1]}",
                 "uptime_ms": uptime_ms,
                 "link_ms": link_ms,
-                "loop_ms": loop_ms,
                 "next_state": next_state,
                 "restarts": self._restarts,
                 "restart_window_max": 3,
                 "timeline": timeline_out,
                 "recovery": {
                     "telem_age_ms": telem_age_ms,
-                    "telem_ok": telem_age_ms is not None and telem_age_ms <= 500,
+                    "telem_ok": (telem_age_ms <= 500) if telem_age_ms is not None else None,
                     "worker_alive": worker_alive,
                     "hb_age_ms": hb_age_ms,
-                    "hb_ok": hb_age_ms is not None and hb_age_ms <= 250,
+                    "hb_ok": (hb_age_ms <= 250) if hb_age_ms is not None else None,
                     "hold_ms": hold_ms,
                     "hold_target_ms": 1000,
                 },
@@ -837,14 +816,10 @@ class FlightLoop:
                     "accepted": accepted,
                     "action": action_str,
                     "reason": reason_str,
+                    "reason_text": human_reason(reason_str),
                 },
                 "faults": faults_copy,
                 "metrics": {
-                    "p50_us": _percentile(sorted_us, 50),
-                    "p95_us": _percentile(sorted_us, 95),
-                    "p99_us": _percentile(sorted_us, 99),
-                    "max_us": max(sorted_us) if sorted_us else None,
-                    "misses": self._misses,
                     "restarts": self._restarts,
                     "rejects": self._rejects,
                 },

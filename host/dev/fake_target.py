@@ -284,6 +284,7 @@ class FakeTarget:
         self._decision_seq = 0
         self._status_seq = 0
         self._sent_first_status = False
+        self._last_status_us = None
 
         self._counters = {
             "frames_received": 0,
@@ -292,6 +293,7 @@ class FakeTarget:
             "duplicate_rejected": 0,
             "old_rejected": 0,
             "stale_rejected": 0,
+            "crc_rejected": 0,
             "decisions_sent": 0,
             "statuses_sent": 0,
         }
@@ -393,6 +395,9 @@ class FakeTarget:
             except ngproto.NgError as exc:
                 self._counters["rejected_frames"] += 1
                 self.last_reject = exc.code
+                if exc.code == ngproto.E_CRC:
+                    self._counters["crc_rejected"] += 1
+                    self._send_status(self.last_now_us, addr)
                 return
 
             if header.msg_type == ngproto.MSG_TELEMETRY:
@@ -427,14 +432,17 @@ class FakeTarget:
             and self.last_telem_us - header.t_us > STALE_SENDER_US
         ):
             self._counters["stale_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
             return
 
         status = self._seq_status("telemetry", header.seq)
         if status == "duplicate":
             self._counters["duplicate_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
             return
         if status == "old":
             self._counters["old_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
             return
 
         telemetry = ngproto.decode_telemetry(payload)
@@ -468,9 +476,11 @@ class FakeTarget:
         status = self._seq_status("proposal", header.seq)
         if status == "duplicate":
             self._counters["duplicate_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
             return
         if status == "old":
             self._counters["old_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
             return
 
         proposal = ngproto.decode_proposal(payload)
@@ -550,7 +560,11 @@ class FakeTarget:
         health = self._health(t_us)
         transition = self.sm.step(health, t_us * 1000)
         if transition is None:
-            if not self._sent_first_status:
+            if (
+                not self._sent_first_status
+                or self._last_status_us is None
+                or (t_us - self._last_status_us) >= 100_000
+            ):
                 self._send_status(t_us, addr)
             return
         self._record_transition(transition)
@@ -592,12 +606,31 @@ class FakeTarget:
         self.last_decision = decision
 
     def _send_status(self, t_us, addr):
+        health = self._health(t_us)
+        telem_age_ms = health.telem_age_ns // 1_000_000
+        hb_age_ms = health.hb_age_ns // 1_000_000
+        if self.sm.state == ST_NORMAL:
+            hold_ms = RECOVERY_HOLD_NS // 1_000_000
+        elif self.sm.healthy:
+            hold_ms = min(
+                RECOVERY_HOLD_NS // 1_000_000,
+                max(0, (t_us * 1000 - self.sm.healthy_since_ns) // 1_000_000),
+            )
+        else:
+            hold_ms = 0
+
         text = (
             f"{DEV_BANNER} target=dev-stand-in "
             f"state={STATE_NAMES.get(self.sm.state, '?')} "
             f"gps={self._gps} conf={self._conf} est={self._est} "
             f"worker_alive={int(self.worker_alive)} "
-            f"restarts={self.restarts_in_window} t_us={t_us}"
+            f"restarts={self.restarts_in_window} "
+            f"telem_age_ms={telem_age_ms} hb_age_ms={hb_age_ms} hold_ms={hold_ms} "
+            f"rx_ok={self._counters['accepted_frames']} "
+            f"dup_rej={self._counters['duplicate_rejected']} "
+            f"old_rej={self._counters['old_rejected']} "
+            f"crc_rej={self._counters['crc_rejected']} "
+            f"t_us={t_us}"
         )
         self._status_seq += 1
         frame = _encode_variable(MSG_STATUS, self._status_seq, t_us, text.encode())
@@ -605,6 +638,7 @@ class FakeTarget:
         self._counters["statuses_sent"] += 1
         self.last_status = text
         self._sent_first_status = True
+        self._last_status_us = t_us
         print(text, flush=True)
 
     def _sendto(self, frame, addr):

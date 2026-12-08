@@ -10,19 +10,81 @@ The bridge is a thin transport: it does not clamp, gate or judge. All safety
 logic lives on the QNX side (or in the clearly-labelled dev stand-in).
 """
 
+from collections import deque
+from dataclasses import asdict
+from itertools import islice
 import socket
 import struct
 import threading
 import time
-from dataclasses import asdict
 
 from host import ngproto
 from host.ngproto import Proposal
 
 
+class BoundedHistory:
+    """Fixed-capacity ring buffer addressed by monotonically increasing index."""
+
+    def __init__(self, maxlen=2000):
+        if int(maxlen) <= 0:
+            raise ValueError("maxlen must be positive")
+        self.maxlen = int(maxlen)
+        self._buf = deque(maxlen=self.maxlen)
+        self._total = 0
+
+    @property
+    def base(self):
+        return self._total - len(self._buf)
+
+    @property
+    def buffered_count(self):
+        return len(self._buf)
+
+    def append(self, item):
+        self._buf.append(item)
+        self._total += 1
+
+    def slice_from(self, start=0):
+        rel = max(0, int(start) - self.base)
+        return list(islice(self._buf, rel, None))
+
+    def __len__(self):
+        return self._total
+
+    def __bool__(self):
+        return bool(self._buf)
+
+    def __iter__(self):
+        return iter(self._buf)
+
+    def __reversed__(self):
+        return reversed(self._buf)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            start, stop, step = key.indices(self._total)
+            if step == 1:
+                if start >= stop:
+                    return []
+                rel_start = max(0, start - self.base)
+                rel_stop = max(0, stop - self.base)
+                return list(islice(self._buf, rel_start, rel_stop))
+            indices = range(start, stop, step)
+            base = self.base
+            return [self._buf[i - base] for i in indices if i >= base]
+        idx = int(key)
+        if idx < 0:
+            idx += self._total
+        rel = idx - self.base
+        if rel < 0 or rel >= len(self._buf):
+            raise IndexError("history index out of range")
+        return self._buf[rel]
+
+
 class QnxBridge:
     def __init__(self, target_host="127.0.0.1", target_port=47910,
-                 bind_host="0.0.0.0", listen_port=47911, timeout=0.2):
+                 bind_host="0.0.0.0", listen_port=47911, timeout=0.2,
+                 history_limit=2000):
         self.target_addr = (target_host, int(target_port))
         self.bind_addr = (bind_host, int(listen_port))
         self.timeout = float(timeout)
@@ -33,8 +95,8 @@ class QnxBridge:
         self._cv = threading.Condition(threading.RLock())
         self._seq_lock = threading.Lock()
 
-        self.decisions = []
-        self.statuses = []
+        self.decisions = BoundedHistory(history_limit)
+        self.statuses = BoundedHistory(history_limit)
         self.latest_decision = None
         self.latest_status = None
         self.decode_errors = 0
@@ -193,30 +255,6 @@ class QnxBridge:
                 self.send_frame(frame)
             return frame
 
-    def send_fault(self, name, t_us=None, seq=None, send=True):
-        """Encode and send a variable-length MSG_FAULT frame to the target."""
-        with self._seq_lock:
-            t_us = self._next_time(t_us)
-            if seq is None:
-                seq = self._fault_seq
-            self._fault_seq = max(self._fault_seq, seq + 1)
-            body = str(name).encode("utf-8")[:ngproto.MAX_PAYLOAD]
-            header = struct.pack(
-                ">HBBIQHH",
-                ngproto.MAGIC,
-                ngproto.VERSION,
-                ngproto.MSG_FAULT,
-                int(seq) & 0xFFFFFFFF,
-                int(t_us) & 0xFFFFFFFFFFFFFFFF,
-                len(body),
-                0,
-            )
-            frame = header + body
-            frame += struct.pack(">I", ngproto.crc32(frame))
-            if send:
-                self.send_frame(frame)
-            return frame
-
     # ------------------------------------------------------------------
     # Receiving helpers
     # ------------------------------------------------------------------
@@ -237,8 +275,10 @@ class QnxBridge:
         predicate = predicate or (lambda d: True)
         deadline = time.monotonic() + float(timeout)
         with self._cv:
-            index = start
+            index = max(int(start), self.decisions.base)
             while True:
+                if index < self.decisions.base:
+                    index = self.decisions.base
                 while index < len(self.decisions):
                     decision = self.decisions[index]
                     index += 1
@@ -253,8 +293,10 @@ class QnxBridge:
         predicate = predicate or (lambda s: True)
         deadline = time.monotonic() + float(timeout)
         with self._cv:
-            index = start
+            index = max(int(start), self.statuses.base)
             while True:
+                if index < self.statuses.base:
+                    index = self.statuses.base
                 while index < len(self.statuses):
                     status = self.statuses[index]
                     index += 1
@@ -322,6 +364,8 @@ class QnxBridge:
     def inject_bad_version(self, frame=None):
         if frame is None:
             frame = self.last_proposal_frame
+        if frame is None:
+            return None
         bad = bytearray(frame)
         bad[2] = (ngproto.VERSION + 1) & 0xFF
         self.send_frame(bytes(bad))
@@ -331,6 +375,8 @@ class QnxBridge:
     def inject_bad_crc(self, frame=None):
         if frame is None:
             frame = self.last_proposal_frame
+        if frame is None:
+            return None
         bad = bytearray(frame)
         bad[-1] ^= 0x01
         self.send_frame(bytes(bad))

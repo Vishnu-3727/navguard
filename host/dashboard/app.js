@@ -106,6 +106,24 @@
   };
 
   const faultRows = new Map();
+  let mapWidth = 0;
+  let mapHeight = 0;
+  let lastTimelineKey = null;
+  let lastProcsKey = null;
+  let lastEventsKey = null;
+
+  if (typeof ResizeObserver === "function" && el.mapCanvas) {
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const cr = entry.contentRect;
+        if (cr.width > 0 && cr.height > 0) {
+          mapWidth = Math.max(200, Math.floor(cr.width));
+          mapHeight = Math.max(150, Math.floor(cr.height));
+        }
+      }
+    });
+    ro.observe(el.mapCanvas);
+  }
 
   function fmtTime(sec) {
     if (sec === null || sec === undefined) return EM_DASH;
@@ -144,7 +162,13 @@
       btn.type = "button";
       btn.className = "fault-btn";
       btn.dataset.fault = name;
-      btn.innerHTML = `<span>${spec.code} ${spec.label}</span><span class="muted">[${shortcut}]</span>`;
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = `${spec.code} ${spec.label}`;
+      const keySpan = document.createElement("span");
+      keySpan.className = "muted";
+      keySpan.textContent = `[${shortcut}]`;
+      btn.appendChild(nameSpan);
+      btn.appendChild(keySpan);
       btn.addEventListener("click", () => triggerFault(name));
       el.faultList.appendChild(btn);
 
@@ -213,9 +237,17 @@
     const canvas = el.mapCanvas;
     const ctx = canvas.getContext("2d");
     const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(200, Math.floor(rect.width * dpr));
-    const h = Math.max(150, Math.floor(rect.height * dpr));
+    let cssW = mapWidth;
+    let cssH = mapHeight;
+    if (cssW <= 0 || cssH <= 0) {
+      const rect = canvas.getBoundingClientRect();
+      cssW = Math.max(200, Math.floor(rect.width));
+      cssH = Math.max(150, Math.floor(rect.height));
+      mapWidth = cssW;
+      mapHeight = cssH;
+    }
+    const w = Math.max(200, Math.floor(cssW * dpr));
+    const h = Math.max(150, Math.floor(cssH * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -322,9 +354,18 @@
   }
 
   function renderTimeline(timeline, uptimeMs) {
+    const nowLabel = Array.isArray(timeline) && timeline.length > 0
+      ? fmtTime((uptimeMs ?? timeline[timeline.length - 1].t_start_ms) / 1000)
+      : EM_DASH;
+    const key = JSON.stringify([timeline || null, nowLabel]);
+    if (key === lastTimelineKey) return;
+    lastTimelineKey = key;
+
     if (!Array.isArray(timeline) || timeline.length === 0) {
-      el.timelineBar.innerHTML = "";
-      el.timelineLabels.innerHTML = `<span>${EM_DASH}</span>`;
+      el.timelineBar.replaceChildren();
+      const empty = document.createElement("span");
+      empty.textContent = EM_DASH;
+      el.timelineLabels.replaceChildren(empty);
       return;
     }
 
@@ -332,28 +373,37 @@
     const startMs = timeline[0].t_start_ms;
     const span = Math.max(1, nowMs - startMs);
 
-    el.timelineBar.innerHTML = timeline
-      .map((seg, idx) => {
-        const segEnd = idx + 1 < timeline.length ? timeline[idx + 1].t_start_ms : nowMs;
-        const pct = Math.max(0.5, ((segEnd - seg.t_start_ms) / span) * 100);
-        const color = getStateColor(seg.state);
-        return `<div class="timeline-seg" style="width:${pct.toFixed(2)}%;background:${color}" title="${seg.state} ${fmtTime(seg.t_start_ms / 1000)}"></div>`;
-      })
-      .join("");
+    const barFrag = document.createDocumentFragment();
+    timeline.forEach((seg, idx) => {
+      const segEnd = idx + 1 < timeline.length ? timeline[idx + 1].t_start_ms : nowMs;
+      const pct = Math.max(0.5, ((segEnd - seg.t_start_ms) / span) * 100);
+      const div = document.createElement("div");
+      div.className = "timeline-seg";
+      div.style.width = `${pct.toFixed(2)}%`;
+      div.style.background = getStateColor(seg.state);
+      div.title = `${seg.state} ${fmtTime(seg.t_start_ms / 1000)}`;
+      barFrag.appendChild(div);
+    });
+    el.timelineBar.replaceChildren(barFrag);
 
     // Show up to 4 transition labels + "now" on the right
     const sample = timeline.length <= 4
       ? timeline
       : [timeline[0], timeline[Math.floor(timeline.length / 2)], timeline[timeline.length - 1]];
-    const labelHtml = sample
-      .map((seg) => {
-        const cls = seg.state === "FAILSAFE" || seg.state === "DEGRADED" || seg.state === "RECOVERY_LOCKOUT"
-          ? STATE_CLASS[seg.state]
-          : "";
-        return `<span class="${cls}">${seg.state} ${fmtTime(seg.t_start_ms / 1000)}</span>`;
-      })
-      .join("");
-    el.timelineLabels.innerHTML = `${labelHtml}<span>now ${fmtTime(nowMs / 1000)}</span>`;
+    const labelFrag = document.createDocumentFragment();
+    sample.forEach((seg) => {
+      const spanEl = document.createElement("span");
+      const cls = seg.state === "FAILSAFE" || seg.state === "DEGRADED" || seg.state === "RECOVERY_LOCKOUT"
+        ? STATE_CLASS[seg.state]
+        : "";
+      if (cls) spanEl.className = cls;
+      spanEl.textContent = `${seg.state} ${fmtTime(seg.t_start_ms / 1000)}`;
+      labelFrag.appendChild(spanEl);
+    });
+    const nowSpan = document.createElement("span");
+    nowSpan.textContent = `now ${fmtTime(nowMs / 1000)}`;
+    labelFrag.appendChild(nowSpan);
+    el.timelineLabels.replaceChildren(labelFrag);
   }
 
   function renderGauge(valEl, barEl, value, limit, isUpperBound) {
@@ -376,6 +426,10 @@
   }
 
   function renderProcesses(processes) {
+    const key = JSON.stringify(processes ?? null);
+    if (key === lastProcsKey) return;
+    lastProcsKey = key;
+
     const hasProcs = Array.isArray(processes) && processes.length > 0;
     el.procsNote.hidden = hasProcs;
 
@@ -388,31 +442,39 @@
         }))
       : DEFAULT_PROCS;
 
-    const header = [
-      '<span class="muted">process</span>',
-      '<span class="muted">pid</span>',
-      '<span class="muted">prio</span>',
-      '<span class="muted">loop p99</span>',
-    ];
-    const body = rows.flatMap((r) => [
-      `<span>${r.name}</span>`,
-      `<span>${r.pid}</span>`,
-      `<span>${r.prio}</span>`,
-      `<span>${r.p99}</span>`,
-    ]);
-    el.procsGrid.innerHTML = header.concat(body).join("");
+    const frag = document.createDocumentFragment();
+    ["process", "pid", "prio", "loop p99"].forEach((col) => {
+      const h = document.createElement("span");
+      h.className = "muted";
+      h.textContent = col;
+      frag.appendChild(h);
+    });
+    rows.forEach((r) => {
+      [r.name, r.pid, r.prio, r.p99].forEach((val) => {
+        const cell = document.createElement("span");
+        cell.textContent = String(val);
+        frag.appendChild(cell);
+      });
+    });
+    el.procsGrid.replaceChildren(frag);
   }
 
   function render(snap) {
     // Top bar & source chip
-    const isStandIn = typeof snap.source === "string" && snap.source.toLowerCase().includes("stand-in");
+    const src = typeof snap.source === "string" ? snap.source : "";
+    const isStandIn = src.toLowerCase().includes("stand-in");
+    const isQnx = src.startsWith("qnx-");
     if (isStandIn) {
       el.sourceChip.textContent = "DEV STAND-IN · not QNX";
       el.sourceChip.className = "source-chip mono is-dev";
       el.sourceChip.hidden = false;
-    } else if (snap.source) {
-      el.sourceChip.textContent = `QNX 8.0 · ${snap.source}`;
+    } else if (isQnx) {
+      el.sourceChip.textContent = `QNX 8.0 · ${src}`;
       el.sourceChip.className = "source-chip mono is-qnx";
+      el.sourceChip.hidden = false;
+    } else if (src) {
+      el.sourceChip.textContent = "unknown target";
+      el.sourceChip.className = "source-chip mono";
       el.sourceChip.hidden = false;
     } else {
       el.sourceChip.hidden = true;
@@ -431,7 +493,8 @@
     el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
 
     const rawReason = snap.state && snap.state.reason;
-    const reason = !rawReason || rawReason === "NONE" ? "all checks met" : rawReason;
+    const reasonText = snap.state && snap.state.reason_text;
+    const reason = !rawReason || rawReason === "NONE" ? "all checks met" : (reasonText || rawReason);
     const since = snap.state ? fmtTime(snap.state.since_s) : EM_DASH;
     el.stateReason.textContent = `${reason} · since ${since}`;
 
@@ -474,18 +537,33 @@
     }
 
     const holdTarget = rec.hold_target_ms || 1000;
+    const hasHold = rec.hold_ms !== null && rec.hold_ms !== undefined;
     if (stName === "NORMAL") {
-      el.recHold.textContent = `met · ${holdTarget} / ${holdTarget} ms`;
-      el.recHold.className = "state-normal";
-      el.recHoldBar.style.width = "100%";
-      el.recHoldBar.style.background = COLORS.state.NORMAL;
+      if (!hasHold) {
+        el.recHold.textContent = EM_DASH;
+        el.recHold.className = "muted";
+        el.recHoldBar.style.width = "0%";
+        el.recHoldBar.style.background = COLORS.state.INIT;
+      } else {
+        el.recHold.textContent = `met · ${rec.hold_ms} / ${holdTarget} ms`;
+        el.recHold.className = "state-normal";
+        el.recHoldBar.style.width = "100%";
+        el.recHoldBar.style.background = COLORS.state.NORMAL;
+      }
     } else if (stName === "FAILSAFE" || stName === "DEGRADED") {
-      const holdMs = rec.hold_ms ?? 0;
-      const pct = Math.max(0, Math.min(100, (holdMs / holdTarget) * 100));
-      el.recHold.textContent = `${holdMs} / ${holdTarget} ms`;
-      el.recHold.className = "state-degraded";
-      el.recHoldBar.style.width = `${pct.toFixed(0)}%`;
-      el.recHoldBar.style.background = COLORS.state.DEGRADED;
+      if (!hasHold) {
+        el.recHold.textContent = EM_DASH;
+        el.recHold.className = "muted";
+        el.recHoldBar.style.width = "0%";
+        el.recHoldBar.style.background = COLORS.state.INIT;
+      } else {
+        const holdMs = rec.hold_ms;
+        const pct = Math.max(0, Math.min(100, (holdMs / holdTarget) * 100));
+        el.recHold.textContent = `${holdMs} / ${holdTarget} ms`;
+        el.recHold.className = "state-degraded";
+        el.recHoldBar.style.width = `${pct.toFixed(0)}%`;
+        el.recHoldBar.style.background = COLORS.state.DEGRADED;
+      }
     } else {
       el.recHold.textContent = stName === "RECOVERY_LOCKOUT" ? "operator reset required" : EM_DASH;
       el.recHold.className = stName === "RECOVERY_LOCKOUT" ? "state-lockout" : "muted";
@@ -522,7 +600,7 @@
     setAccCell(el.gaVz, acc && acc.vz, prop && prop.vz);
     setAccCell(el.gaYaw, acc && acc.yaw_rate, prop && prop.yaw_rate);
 
-    const gReason = g.reason && g.reason !== "NONE" ? g.reason : null;
+    const gReason = g.reason && g.reason !== "NONE" ? (g.reason_text || g.reason) : null;
     el.gaDec.textContent = g.action ? (gReason ? `${g.action} · ${gReason}` : g.action) : EM_DASH;
     el.gaDec.className = `gate-cell gate-dec ${decCls}`;
 
@@ -597,13 +675,24 @@
     renderProcesses(snap.processes);
 
     if (Array.isArray(snap.events)) {
-      el.eventLog.innerHTML = snap.events
-        .slice(0, 30)
-        .map((ev) => {
+      const visible = snap.events.slice(0, 30);
+      const evKey = JSON.stringify(visible);
+      if (evKey !== lastEventsKey) {
+        lastEventsKey = evKey;
+        const frag = document.createDocumentFragment();
+        visible.forEach((ev) => {
+          const row = document.createElement("div");
+          row.className = "event-item";
+          const timeSpan = document.createElement("span");
+          timeSpan.className = "muted";
+          timeSpan.textContent = fmtTime(ev.t_s);
           const text = (ev.text || "").replace(/\s+NONE$/, "");
-          return `<div class="event-item"><span class="muted">${fmtTime(ev.t_s)}</span> ${text}</div>`;
-        })
-        .join("");
+          row.appendChild(timeSpan);
+          row.appendChild(document.createTextNode(` ${text}`));
+          frag.appendChild(row);
+        });
+        el.eventLog.replaceChildren(frag);
+      }
     }
   }
 

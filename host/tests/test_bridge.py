@@ -194,6 +194,31 @@ class BridgeCase(unittest.TestCase):
         self.assertEqual(len(all_seqs), 400)
         self.assertEqual(len(set(all_seqs)), 400)
 
+    def test_history_bounded_after_10000_decisions_and_saved_index_slices(self):
+        bridge = QnxBridge(history_limit=2000)
+        saved_idx = None
+        for i in range(10_000):
+            dec = ngproto.Decision(
+                state=ST_NORMAL,
+                action=ACT_PASS,
+                reason=ngproto.R_NONE,
+                loop_seq=i,
+            )
+            frame = ngproto.encode_decision(i + 1, (i + 1) * 1000, dec)
+            bridge._dispatch(frame)
+            if i == 9949:
+                saved_idx = len(bridge.decisions)
+
+        self.assertEqual(len(bridge.decisions), 10_000)
+        self.assertEqual(bridge.decisions.buffered_count, 2000)
+        tail = bridge.decisions[saved_idx:]
+        self.assertEqual(len(tail), 50)
+        self.assertEqual([d.loop_seq for d in tail], list(range(9950, 10_000)))
+
+        # None guards when no proposal frame has been sent yet
+        self.assertIsNone(bridge.inject_bad_version())
+        self.assertIsNone(bridge.inject_bad_crc())
+
 
 if __name__ == "__main__":
     unittest.main()

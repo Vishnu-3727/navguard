@@ -196,10 +196,10 @@ class DashboardTest(unittest.TestCase):
                 snap = json.loads(text[6:])
                 clamp_events = [
                     ev for ev in snap.get("events", [])
-                    if ev.get("text", "").startswith("CLAMP SPEED")
+                    if ev.get("text", "").startswith("CLAMP · speed over limit")
                 ]
                 if clamp_events:
-                    m = re.search(r"CLAMP SPEED x(\d+)$", clamp_events[0]["text"])
+                    m = re.search(r"CLAMP · speed over limit x(\d+)$", clamp_events[0]["text"])
                     if m and int(m.group(1)) >= 5:
                         break
         finally:
@@ -208,9 +208,9 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(
             len(clamp_events),
             1,
-            f"expected exactly one CLAMP SPEED event line, got {clamp_events}",
+            f"expected exactly one CLAMP · speed over limit event line, got {clamp_events}",
         )
-        match = re.search(r"CLAMP SPEED x(\d+)$", clamp_events[0]["text"])
+        match = re.search(r"CLAMP · speed over limit x(\d+)$", clamp_events[0]["text"])
         self.assertIsNotNone(match, f"expected repeat count in {clamp_events[0]['text']}")
         self.assertGreaterEqual(int(match.group(1)), 5)
 
@@ -271,6 +271,96 @@ class DashboardTest(unittest.TestCase):
             urllib.request.urlopen(req, timeout=2.0)
         self.assertEqual(ctx.exception.code, 404)
         ctx.exception.close()
+
+    def _wait_normal_snapshot(self, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=timeout)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                if snap.get("state", {}).get("name") == "NORMAL":
+                    return snap
+        finally:
+            conn.close()
+        self.fail("target did not reach NORMAL within timeout")
+
+    def test_f08_and_f10_reach_response_on_stand_in(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        for fault_name in ("packet_duplicate", "packet_delay"):
+            req = urllib.request.Request(
+                f"{self.base_url}/fault/{fault_name}",
+                data=b"",
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+
+            deadline = time.monotonic() + 3.0
+            reached = False
+            conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+            try:
+                conn.request("GET", "/events")
+                resp = conn.getresponse()
+                self.assertEqual(resp.status, 200)
+                while time.monotonic() < deadline:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", "replace").strip()
+                    if not text.startswith("data: "):
+                        continue
+                    snap = json.loads(text[6:])
+                    stages = snap.get("faults", {}).get(fault_name, {}).get("stages", {})
+                    if (
+                        stages.get("detected") == "reached"
+                        and stages.get("response") == "reached"
+                        and stages.get("recovery") == "reached"
+                    ):
+                        reached = True
+                        break
+            finally:
+                conn.close()
+            self.assertTrue(reached, f"{fault_name} did not reach response/recovery")
+
+    def test_snapshot_recovery_ages_and_fallback_none_in_normal(self):
+        snap = self._wait_normal_snapshot(timeout=3.0)
+        self.assertIsNone(snap["state"]["fallback"])
+        self.assertNotIn("loop_ms", snap)
+        self.assertNotIn("p50_us", snap["metrics"])
+        self.assertEqual(snap["state"]["reason"], "NONE")
+        self.assertEqual(snap["state"]["reason_text"], "all checks met")
+        self.assertIsInstance(snap["recovery"]["telem_age_ms"], int)
+        self.assertIsInstance(snap["recovery"]["hb_age_ms"], int)
+        self.assertEqual(snap["recovery"]["hold_ms"], 1000)
+
+        # Verify snapshot reads recovery ages directly from STATUS (and None when absent)
+        loop = self.srv.flight_loop
+        with loop._lock:
+            loop.bridge.latest_status = (
+                "DEV STAND-IN (not QNX) target=dev-stand-in state=DEGRADED "
+                "telem_age_ms=42 hb_age_ms=17 hold_ms=350"
+            )
+            custom_snap = loop.snapshot()
+            self.assertEqual(custom_snap["recovery"]["telem_age_ms"], 42)
+            self.assertEqual(custom_snap["recovery"]["hb_age_ms"], 17)
+            self.assertEqual(custom_snap["recovery"]["hold_ms"], 350)
+            self.assertEqual(custom_snap["health"]["telem_age_ms"], 42)
+            self.assertEqual(custom_snap["health"]["hb_age_ms"], 17)
+
+            loop.bridge.latest_status = "target=qnx-rpi4 state=NORMAL"
+            absent_snap = loop.snapshot()
+            self.assertIsNone(absent_snap["recovery"]["telem_age_ms"])
+            self.assertIsNone(absent_snap["recovery"]["hb_age_ms"])
+            self.assertIsNone(absent_snap["recovery"]["hold_ms"])
 
 
 if __name__ == "__main__":
