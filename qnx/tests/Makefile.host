@@ -22,12 +22,17 @@ ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC) $
 TESTS     := test_protocol test_validation test_gate test_state_machine
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
-.PHONY: all test clean
+# Golden vectors for the cross-language check in host/tests/test_ngproto.py.
+GOLDEN := $(BUILD)/golden
 
-all: $(TEST_BINS)
+.PHONY: all test clean golden
+
+all: $(TEST_BINS) $(GOLDEN)
 
 test: $(TEST_BINS)
 	@set -e; for t in $(TEST_BINS); do echo "== $$t"; ./$$t; done
+
+golden: $(GOLDEN)
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -45,6 +50,9 @@ $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(TEST_BINS): $(BUILD)/%: $(BUILD)/%.o $(ALL_OBJ) | $(BUILD)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+
+$(GOLDEN): $(BUILD)/golden.o $(ALL_OBJ) | $(BUILD)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 clean:
