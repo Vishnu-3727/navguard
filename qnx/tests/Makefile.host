@@ -4,16 +4,21 @@
 # (from the repository root; requires gcc, e.g. WSL Ubuntu 22.04).
 #
 # Only the host build is defined here. Target builds use qcc (Task 12).
+# The test target runs every test binary and fails when any of them fails.
 
 CC       := gcc
 CFLAGS   := -std=c11 -Wall -Wextra -Werror -Wconversion -O2
-CPPFLAGS := -I../common
+CPPFLAGS := -I../common -I../telemetry
+LDLIBS   := -lm
 
-BUILD      := build
-COMMON_SRC := ../common/ng_protocol.c ../common/ng_crc32.c
-COMMON_OBJ := $(patsubst ../common/%.c,$(BUILD)/%.o,$(COMMON_SRC))
+BUILD := build
 
-TESTS     := test_protocol
+COMMON_SRC    := ../common/ng_protocol.c ../common/ng_crc32.c
+TELEMETRY_SRC := ../telemetry/packet_validation.c
+
+ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC)))
+
+TESTS     := test_protocol test_validation
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
 .PHONY: all test clean
@@ -29,11 +34,14 @@ $(BUILD):
 $(BUILD)/%.o: ../common/%.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
+$(BUILD)/%.o: ../telemetry/%.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(TEST_BINS): $(BUILD)/%: $(BUILD)/%.o $(COMMON_OBJ) | $(BUILD)
-	$(CC) $(CFLAGS) $^ -o $@
+$(TEST_BINS): $(BUILD)/%: $(BUILD)/%.o $(ALL_OBJ) | $(BUILD)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 clean:
 	rm -rf $(BUILD)
