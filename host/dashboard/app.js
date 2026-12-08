@@ -70,6 +70,8 @@
     btnReset: document.getElementById("btn-reset"),
     stateWord: document.getElementById("state-word"),
     stateReason: document.getElementById("state-reason"),
+    activeFaultPill: document.getElementById("active-fault-pill"),
+    lockoutPrompt: document.getElementById("lockout-prompt"),
     stateFallback: document.getElementById("state-fallback"),
     stateNext: document.getElementById("state-next"),
     stateRestarts: document.getElementById("state-restarts"),
@@ -89,6 +91,8 @@
     gaVz: document.getElementById("ga-vz"),
     gaYaw: document.getElementById("ga-yaw"),
     gaDec: document.getElementById("ga-dec"),
+    gaDecBadge: document.getElementById("ga-dec-badge"),
+    gaDecText: document.getElementById("ga-dec-text"),
     gTelemVal: document.getElementById("g-telem-val"),
     gTelemBar: document.getElementById("g-telem-bar"),
     gHbVal: document.getElementById("g-hb-val"),
@@ -98,8 +102,32 @@
     gConfVal: document.getElementById("g-conf-val"),
     gConfBar: document.getElementById("g-conf-bar"),
     faultList: document.getElementById("fault-list"),
+    btnRunSuite: document.getElementById("btn-run-suite"),
+    btnStopSuite: document.getElementById("btn-stop-suite"),
+    btnLockoutDrill: document.getElementById("btn-lockout-drill"),
+    suiteWaitNote: document.getElementById("suite-wait-note"),
+    suiteSummary: document.getElementById("suite-summary"),
+    suiteTotal: document.getElementById("suite-total"),
+    suiteRows: document.getElementById("suite-rows"),
     mapCoords: document.getElementById("map-coords"),
     mapCanvas: document.getElementById("map-canvas"),
+    rtP50: document.getElementById("rt-p50"),
+    rtP50Bar: document.getElementById("rt-p50-bar"),
+    rtP95: document.getElementById("rt-p95"),
+    rtP95Bar: document.getElementById("rt-p95-bar"),
+    rtP99: document.getElementById("rt-p99"),
+    rtP99Bar: document.getElementById("rt-p99-bar"),
+    rtMax: document.getElementById("rt-max"),
+    rtMaxBar: document.getElementById("rt-max-bar"),
+    rtMisses: document.getElementById("rt-misses"),
+    rtStress: document.getElementById("rt-stress"),
+    rtBaselineRow: document.getElementById("rt-baseline-row"),
+    rtDp99: document.getElementById("rt-dp99"),
+    rtDmax: document.getElementById("rt-dmax"),
+    btnCpuStress: document.getElementById("btn-cpu-stress"),
+    btnPinBaseline: document.getElementById("btn-pin-baseline"),
+    rtControlsNote: document.getElementById("rt-controls-note"),
+    rtUnavailable: document.getElementById("rt-unavailable"),
     procsNote: document.getElementById("procs-note"),
     procsGrid: document.getElementById("procs-grid"),
     eventLog: document.getElementById("event-log"),
@@ -111,6 +139,9 @@
   let lastTimelineKey = null;
   let lastProcsKey = null;
   let lastEventsKey = null;
+  let lastSuiteKey = null;
+  let lastRealtime = null;
+  let pinnedBaseline = null;
 
   if (typeof ResizeObserver === "function" && el.mapCanvas) {
     const ro = new ResizeObserver((entries) => {
@@ -158,6 +189,9 @@
       };
       const shortcut = idx === 9 ? "0" : String(idx + 1);
 
+      const row = document.createElement("div");
+      row.className = "fault-row";
+
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "fault-btn";
@@ -170,22 +204,23 @@
       btn.appendChild(nameSpan);
       btn.appendChild(keySpan);
       btn.addEventListener("click", () => triggerFault(name));
-      el.faultList.appendChild(btn);
+      row.appendChild(btn);
 
       const stageEls = {};
       STAGES.forEach((stage) => {
         const cell = document.createElement("span");
         cell.className = "fault-stage muted";
         cell.textContent = EM_DASH;
-        el.faultList.appendChild(cell);
+        row.appendChild(cell);
         stageEls[stage] = cell;
       });
 
       const err = document.createElement("div");
       err.className = "fault-err";
       err.hidden = true;
-      el.faultList.appendChild(err);
+      row.appendChild(err);
 
+      el.faultList.appendChild(row);
       faultRows.set(name, { btn, stageEls, err });
     });
   }
@@ -211,15 +246,32 @@
     }
   }
 
-  async function triggerReset() {
+  async function postAction(path) {
     try {
-      await fetch("/reset", { method: "POST" });
+      await fetch(path, { method: "POST" });
     } catch (_) {
       // SSE will reflect target state
     }
   }
 
-  el.btnReset.addEventListener("click", triggerReset);
+  el.btnReset.addEventListener("click", () => postAction("/reset"));
+  el.btnRunSuite.addEventListener("click", () => postAction("/suite"));
+  el.btnStopSuite.addEventListener("click", () => postAction("/suite/stop"));
+  el.btnLockoutDrill.addEventListener("click", () => postAction("/lockout-drill"));
+  el.btnCpuStress.addEventListener("click", () => {
+    const on = !(lastRealtime && lastRealtime.stress);
+    postAction(on ? "/stress/on" : "/stress/off");
+  });
+  el.btnPinBaseline.addEventListener("click", () => {
+    if (!lastRealtime || lastRealtime.loop_p99_us == null || lastRealtime.loop_max_us == null) {
+      return;
+    }
+    pinnedBaseline = {
+      p99: lastRealtime.loop_p99_us,
+      max: lastRealtime.loop_max_us,
+    };
+    renderRealtime(lastRealtime, true);
+  });
 
   document.addEventListener("keydown", (ev) => {
     const tag = (document.activeElement && document.activeElement.tagName) || "";
@@ -353,11 +405,11 @@
     }
   }
 
-  function renderTimeline(timeline, uptimeMs) {
+  function renderTimeline(timeline, uptimeMs, faultTicks) {
     const nowLabel = Array.isArray(timeline) && timeline.length > 0
       ? fmtTime((uptimeMs ?? timeline[timeline.length - 1].t_start_ms) / 1000)
       : EM_DASH;
-    const key = JSON.stringify([timeline || null, nowLabel]);
+    const key = JSON.stringify([timeline || null, faultTicks || null, nowLabel]);
     if (key === lastTimelineKey) return;
     lastTimelineKey = key;
 
@@ -384,6 +436,18 @@
       div.title = `${seg.state} ${fmtTime(seg.t_start_ms / 1000)}`;
       barFrag.appendChild(div);
     });
+    if (Array.isArray(faultTicks)) {
+      faultTicks.forEach((tick) => {
+        if (tick.t_ms < startMs) return;
+        const leftPct = Math.max(0, Math.min(95, ((tick.t_ms - startMs) / span) * 100));
+        const mark = document.createElement("span");
+        mark.className = "timeline-tick";
+        mark.style.left = `${leftPct.toFixed(2)}%`;
+        mark.textContent = tick.code;
+        mark.title = `${tick.code} ${tick.name} at ${fmtTime(tick.t_ms / 1000)}`;
+        barFrag.appendChild(mark);
+      });
+    }
     el.timelineBar.replaceChildren(barFrag);
 
     // Show up to 4 transition labels + "now" on the right
@@ -423,6 +487,124 @@
       barEl.style.width = `${pct.toFixed(0)}%`;
       barEl.style.background = value >= limit ? COLORS.state.NORMAL : COLORS.state.DEGRADED;
     }
+  }
+
+  function renderRtBar(valEl, barEl, value, budget) {
+    if (value === null || value === undefined) {
+      valEl.textContent = EM_DASH;
+      valEl.className = "rt-val muted";
+      barEl.style.width = "0%";
+      barEl.style.background = COLORS.state.INIT;
+      return;
+    }
+    valEl.textContent = `${value} µs`;
+    const pct = Math.max(0, Math.min(100, (value / budget) * 100));
+    barEl.style.width = `${pct.toFixed(1)}%`;
+    if (value > budget) {
+      valEl.className = "rt-val state-failsafe";
+      barEl.style.background = COLORS.state.FAILSAFE;
+    } else if (value > budget * 0.5) {
+      valEl.className = "rt-val state-degraded";
+      barEl.style.background = COLORS.state.DEGRADED;
+    } else {
+      valEl.className = "rt-val";
+      barEl.style.background = COLORS.state.NORMAL;
+    }
+  }
+
+  function renderRealtime(rt, isQnx) {
+    const data = rt || {};
+    lastRealtime = data;
+    const budget = data.budget_us || 10000;
+    renderRtBar(el.rtP50, el.rtP50Bar, data.loop_p50_us, budget);
+    renderRtBar(el.rtP95, el.rtP95Bar, data.loop_p95_us, budget);
+    renderRtBar(el.rtP99, el.rtP99Bar, data.loop_p99_us, budget);
+    renderRtBar(el.rtMax, el.rtMaxBar, data.loop_max_us, budget);
+
+    const hasTiming = [
+      data.loop_p50_us,
+      data.loop_p95_us,
+      data.loop_p99_us,
+      data.loop_max_us,
+      data.loop_miss,
+    ].some((v) => v !== null && v !== undefined);
+    el.rtUnavailable.hidden = hasTiming;
+
+    if (data.loop_miss === null || data.loop_miss === undefined) {
+      el.rtMisses.textContent = EM_DASH;
+      el.rtMisses.className = "muted";
+    } else if (data.loop_miss === 0) {
+      el.rtMisses.textContent = "0";
+      el.rtMisses.className = "ink";
+    } else {
+      el.rtMisses.textContent = `${data.loop_miss} DEADLINE MISS`;
+      el.rtMisses.className = "state-failsafe";
+    }
+
+    if (data.stress === null || data.stress === undefined) {
+      el.rtStress.textContent = EM_DASH;
+      el.rtStress.className = "muted";
+    } else if (data.stress) {
+      el.rtStress.textContent = "ON";
+      el.rtStress.className = "state-degraded";
+    } else {
+      el.rtStress.textContent = "OFF";
+      el.rtStress.className = "ink";
+    }
+
+    el.btnCpuStress.disabled = !isQnx;
+    el.btnCpuStress.classList.toggle("is-active", Boolean(isQnx && data.stress));
+    el.btnPinBaseline.disabled = !isQnx || data.loop_p99_us == null || data.loop_max_us == null;
+    el.rtControlsNote.hidden = isQnx;
+
+    if (
+      isQnx &&
+      pinnedBaseline &&
+      data.loop_p99_us != null &&
+      data.loop_max_us != null
+    ) {
+      const dp99 = data.loop_p99_us - pinnedBaseline.p99;
+      const dmax = data.loop_max_us - pinnedBaseline.max;
+      el.rtDp99.textContent = `${dp99 >= 0 ? "+" : ""}${dp99} µs`;
+      el.rtDmax.textContent = `${dmax >= 0 ? "+" : ""}${dmax} µs`;
+      el.rtBaselineRow.hidden = false;
+    } else {
+      el.rtBaselineRow.hidden = true;
+    }
+  }
+
+  function renderSuiteSummary(suite) {
+    const key = JSON.stringify(suite || null);
+    if (key === lastSuiteKey) return;
+    lastSuiteKey = key;
+
+    const results = suite && Array.isArray(suite.results) ? suite.results : [];
+    const show = Boolean(suite && (suite.done || results.length > 0));
+    el.suiteSummary.hidden = !show;
+    if (!show) return;
+
+    el.suiteTotal.textContent = `${suite.passed} of ${suite.total} passed`;
+    el.suiteTotal.className = `mono section-note ${
+      suite.done && suite.passed === suite.total ? "state-normal" : "state-degraded"
+    }`;
+
+    const frag = document.createDocumentFragment();
+    results.forEach((r) => {
+      const row = document.createElement("div");
+      row.className = "suite-row";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = `${r.code} ${r.label}`;
+      const statSpan = document.createElement("span");
+      statSpan.className = r.passed ? "state-normal" : "state-failsafe";
+      const det = r.detect_ms ?? EM_DASH;
+      const resp = r.respond_ms ?? EM_DASH;
+      const rec = r.recover_ms ?? EM_DASH;
+      statSpan.textContent = `${det}/${resp}/${rec} ms · ${r.passed ? "PASS" : "FAIL"}`;
+      row.appendChild(nameSpan);
+      row.appendChild(statSpan);
+      frag.appendChild(row);
+    });
+    el.suiteRows.replaceChildren(frag);
   }
 
   function renderProcesses(processes) {
@@ -489,18 +671,39 @@
 
     // Row 1 left: Safety state + 3-cell strip
     const stName = (snap.state && snap.state.name) || null;
-    el.stateWord.textContent = stName || EM_DASH;
+    el.stateWord.textContent = stName ? stName.replace(/_/g, " ") : EM_DASH;
     el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
 
     const rawReason = snap.state && snap.state.reason;
     const reasonText = snap.state && snap.state.reason_text;
     const reason = !rawReason || rawReason === "NONE" ? "all checks met" : (reasonText || rawReason);
-    const since = snap.state ? fmtTime(snap.state.since_s) : EM_DASH;
-    el.stateReason.textContent = `${reason} · since ${since}`;
+    const sinceVal = snap.state && snap.state.since_s !== null && snap.state.since_s !== undefined
+      ? `${Number(snap.state.since_s).toFixed(1)} s`
+      : EM_DASH;
+    el.stateReason.textContent = `${reason} · for ${sinceVal}`;
+
+    const activeFault = snap.faults
+      ? Object.values(snap.faults).find((f) => f && f.active)
+      : null;
+    if (activeFault) {
+      const elapsedStr = activeFault.elapsed_s !== null && activeFault.elapsed_s !== undefined
+        ? `${Number(activeFault.elapsed_s).toFixed(1)} s`
+        : EM_DASH;
+      const detMs = activeFault.reached_ms ? activeFault.reached_ms.detected : null;
+      const detStr = detMs !== null && detMs !== undefined ? `${detMs} ms` : "pending";
+      el.activeFaultPill.textContent = `${activeFault.code} ${activeFault.label} · ${elapsedStr} · detect ${detStr}`;
+      el.activeFaultPill.hidden = false;
+    } else {
+      el.activeFaultPill.hidden = true;
+    }
+
+    const isLockout = stName === "RECOVERY_LOCKOUT";
+    el.lockoutPrompt.hidden = !isLockout;
+    el.btnReset.classList.toggle("is-lockout", isLockout);
 
     el.stateFallback.textContent = (snap.state && snap.state.fallback) || EM_DASH;
     const nextState = snap.next_state || null;
-    el.stateNext.textContent = nextState || EM_DASH;
+    el.stateNext.textContent = nextState ? nextState.replace(/_/g, " ") : EM_DASH;
     el.stateNext.className = `strip-val mono ${nextState ? (STATE_CLASS[nextState] || "") : "muted"}`;
 
     const restarts = snap.restarts !== undefined ? snap.restarts : (snap.metrics && snap.metrics.restarts);
@@ -572,7 +775,7 @@
     }
 
     // Row 1 right: Timeline + Command gate + Threshold gauges
-    renderTimeline(snap.timeline, snap.uptime_ms);
+    renderTimeline(snap.timeline, snap.uptime_ms, snap.fault_ticks);
 
     const g = snap.gate || {};
     const prop = g.proposed || null;
@@ -601,7 +804,24 @@
     setAccCell(el.gaYaw, acc && acc.yaw_rate, prop && prop.yaw_rate);
 
     const gReason = g.reason && g.reason !== "NONE" ? (g.reason_text || g.reason) : null;
-    el.gaDec.textContent = g.action ? (gReason ? `${g.action} · ${gReason}` : g.action) : EM_DASH;
+    if (g.action) {
+      let badgeLabel = "BLOCKED";
+      let badgeCls = "is-blocked";
+      if (g.action === "PASS") {
+        badgeLabel = "PASSED";
+        badgeCls = "is-passed";
+      } else if (g.action === "CLAMP") {
+        badgeLabel = "CLAMPED";
+        badgeCls = "is-clamped";
+      }
+      el.gaDecBadge.textContent = badgeLabel;
+      el.gaDecBadge.className = `gate-badge ${badgeCls}`;
+      el.gaDecBadge.hidden = false;
+      el.gaDecText.textContent = gReason ? `${g.action} · ${gReason}` : g.action;
+    } else {
+      el.gaDecBadge.hidden = true;
+      el.gaDecText.textContent = EM_DASH;
+    }
     el.gaDec.className = `gate-cell gate-dec ${decCls}`;
 
     const h = snap.health || {};
@@ -611,6 +831,18 @@
     renderGauge(el.gConfVal, el.gConfBar, h.nav_confidence, 60, false);
 
     // Row 2 left: Fault bench
+    const suiteRunning = Boolean(snap.suite && snap.suite.running);
+    el.btnRunSuite.disabled = suiteRunning;
+    el.btnStopSuite.hidden = !suiteRunning;
+    el.btnLockoutDrill.disabled = suiteRunning;
+    const waitMsg = suiteRunning && snap.suite ? snap.suite.wait_message : null;
+    if (waitMsg) {
+      el.suiteWaitNote.textContent = waitMsg;
+      el.suiteWaitNote.hidden = false;
+    } else {
+      el.suiteWaitNote.hidden = true;
+    }
+
     if (snap.faults) {
       buildFaultRows(snap.faults);
       const anyActive = Object.values(snap.faults).some((f) => f.active);
@@ -619,7 +851,7 @@
         const ui = faultRows.get(name);
         if (!f || !ui) return;
 
-        ui.btn.disabled = anyActive;
+        ui.btn.disabled = anyActive || suiteRunning;
         ui.btn.classList.toggle("has-error", Boolean(f.error));
         const hasFailedStage = STAGES.some((s) => f.stages && f.stages[s] === "failed");
         if (f.active) {
@@ -663,8 +895,9 @@
         }
       });
     }
+    renderSuiteSummary(snap.suite);
 
-    // Row 2 right: Map + QNX processes + Events
+    // Row 2 right: Map + Real-time + QNX processes + Events
     if (snap.drone) {
       el.mapCoords.textContent = `N ${snap.drone.n.toFixed(1)} · E ${snap.drone.e.toFixed(1)} · ALT ${snap.drone.alt.toFixed(1)} m`;
     } else {
@@ -672,6 +905,7 @@
     }
     drawMap(snap.path, snap.drone);
 
+    renderRealtime(snap.realtime, isQnx);
     renderProcesses(snap.processes);
 
     if (Array.isArray(snap.events)) {

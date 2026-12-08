@@ -32,6 +32,9 @@ REQUIRED_KEYS = (
     "restarts",
     "restart_window_max",
     "timeline",
+    "fault_ticks",
+    "realtime",
+    "suite",
     "recovery",
     "processes",
     "health",
@@ -103,6 +106,18 @@ class DashboardTest(unittest.TestCase):
         self.assertIsInstance(last["uptime_ms"], int)
         self.assertIsInstance(last["timeline"], list)
         self.assertGreaterEqual(len(last["timeline"]), 1)
+        for prev_seg, next_seg in zip(last["timeline"], last["timeline"][1:]):
+            self.assertNotEqual(prev_seg["state"], next_seg["state"])
+        rt = last["realtime"]
+        for key in (
+            "loop_p50_us",
+            "loop_p95_us",
+            "loop_p99_us",
+            "loop_max_us",
+            "loop_miss",
+            "stress",
+        ):
+            self.assertIsNone(rt[key], f"expected realtime.{key} to be None on stand-in")
         self.assertIsInstance(last["recovery"], dict)
         self.assertEqual(last["recovery"]["hold_target_ms"], 1000)
         self.assertIsNone(last["processes"])
@@ -361,6 +376,108 @@ class DashboardTest(unittest.TestCase):
             self.assertIsNone(absent_snap["recovery"]["telem_age_ms"])
             self.assertIsNone(absent_snap["recovery"]["hb_age_ms"])
             self.assertIsNone(absent_snap["recovery"]["hold_ms"])
+
+    def test_stress_on_stand_in_returns_error_and_changes_nothing(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        before_faults = self.srv.flight_loop.bridge._fault_seq
+        req = urllib.request.Request(
+            f"{self.base_url}/stress/on",
+            data=b"",
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req, timeout=2.0)
+        self.assertGreaterEqual(ctx.exception.code, 400)
+        ctx.exception.close()
+
+        self.assertEqual(self.srv.flight_loop.bridge._fault_seq, before_faults)
+        snap = self.srv.flight_loop.snapshot()
+        self.assertIsNone(snap["realtime"]["stress"])
+        self.assertIsNone(snap["realtime"]["loop_p99_us"])
+
+    def test_lockout_drill_reaches_recovery_lockout(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        req = urllib.request.Request(
+            f"{self.base_url}/lockout-drill",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+
+        deadline = time.monotonic() + 3.0
+        saw_lockout = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                tl = snap.get("timeline", [])
+                for prev_seg, next_seg in zip(tl, tl[1:]):
+                    self.assertNotEqual(prev_seg["state"], next_seg["state"])
+                if snap.get("state", {}).get("name") == "RECOVERY_LOCKOUT":
+                    saw_lockout = True
+                    break
+        finally:
+            conn.close()
+        self.assertTrue(saw_lockout, "lockout drill did not reach RECOVERY_LOCKOUT within 3 s")
+
+    def test_suite_runs_to_completion_on_stand_in(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        req = urllib.request.Request(
+            f"{self.base_url}/suite",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+
+        deadline = time.monotonic() + 60.0
+        final_suite = None
+        final_snap = None
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=60.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                tl = snap.get("timeline", [])
+                for prev_seg, next_seg in zip(tl, tl[1:]):
+                    self.assertNotEqual(prev_seg["state"], next_seg["state"])
+                suite = snap.get("suite", {})
+                if suite.get("done") and not suite.get("running"):
+                    final_suite = suite
+                    final_snap = snap
+                    break
+        finally:
+            conn.close()
+
+        self.assertIsNotNone(final_suite, "fault suite did not complete within 60 s")
+        self.assertNotEqual(
+            final_snap.get("state", {}).get("name"),
+            "RECOVERY_LOCKOUT",
+            "fault suite must not end in RECOVERY_LOCKOUT",
+        )
+        self.assertEqual(final_suite["total"], len(EXPECTED_FAULT_CODES))
+        self.assertEqual(final_suite["passed"], len(EXPECTED_FAULT_CODES))
+        self.assertEqual(len(final_suite["results"]), len(EXPECTED_FAULT_CODES))
+        for res in final_suite["results"]:
+            self.assertTrue(res["passed"], f"suite fault {res['name']} failed: {res.get('error')}")
 
 
 if __name__ == "__main__":

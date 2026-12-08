@@ -94,6 +94,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
 
+        if path in ("/stress/on", "/stress/off"):
+            enabled = path == "/stress/on"
+            try:
+                self.server.flight_loop.set_stress(enabled)
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "stress": enabled})
+            return
+
+        if path == "/suite":
+            suite = self.server.flight_loop.start_suite()
+            self._send_json(HTTPStatus.OK, {"ok": True, "suite": suite})
+            return
+
+        if path == "/suite/stop":
+            suite = self.server.flight_loop.stop_suite()
+            self._send_json(HTTPStatus.OK, {"ok": True, "suite": suite})
+            return
+
+        if path == "/lockout-drill":
+            try:
+                self.server.flight_loop.lockout_drill()
+            except RuntimeError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
         if path.startswith("/fault/"):
             name = path[len("/fault/") :]
             if name not in FAULT_NAMES:

@@ -242,6 +242,10 @@ class QnxBridge:
                 self.send_frame(frame)
             return frame
 
+    def send_stress(self, enabled):
+        """Send cpu_stress_on or cpu_stress_off fault frame to the target."""
+        return self.send_fault("cpu_stress_on" if enabled else "cpu_stress_off")
+
     def send_proposal(self, proposal, t_us=None, seq=None, send=True):
         with self._seq_lock:
             t_us = self._next_time(t_us)

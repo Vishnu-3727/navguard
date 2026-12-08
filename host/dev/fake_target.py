@@ -530,6 +530,8 @@ class FakeTarget:
                 self._record_transition(transition)
             self._send_status(t_us, addr)
             self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
+        elif cmd in ("cpu_stress_on", "cpu_stress_off"):
+            pass
 
     # ------------------------------------------------------------------
     # State, decisions, status

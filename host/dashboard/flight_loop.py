@@ -47,6 +47,20 @@ FAULT_SPECS = (
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
 STAGES = ("requested", "injected", "detected", "response", "recovery")
+RESTART_FAULTS = frozenset(("estimator_crash", "worker_restart"))
+# Per-fault (detect_timeout_s, recovery_timeout_s) exceeding expected times with margin.
+FAULT_TIMEOUTS = {
+    "gps_degrade": (2.5, 6.5),
+    "telemetry_loss": (3.0, 7.0),
+    "estimator_freeze": (2.5, 7.0),
+    "estimator_crash": (2.5, 7.0),
+    "invalid_command": (2.5, 5.0),
+    "extreme_command": (2.5, 5.0),
+    "packet_duplicate": (2.5, 5.0),
+    "packet_delay": (2.5, 5.0),
+    "comm_interrupt": (3.0, 7.0),
+    "worker_restart": (2.5, 6.5),
+}
 
 _TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
 _PROCESSES_RE = re.compile(r"(?:^|\s)processes=(\[[^\n]*\])")
@@ -63,6 +77,12 @@ _KV_INT_RE = {
     "dup_rej": re.compile(r"(?:^|\s)dup_rej=(\d+)"),
     "old_rej": re.compile(r"(?:^|\s)old_rej=(\d+)"),
     "crc_rej": re.compile(r"(?:^|\s)crc_rej=(\d+)"),
+    "loop_p50_us": re.compile(r"(?:^|\s)loop_p50_us=(\d+)"),
+    "loop_p95_us": re.compile(r"(?:^|\s)loop_p95_us=(\d+)"),
+    "loop_p99_us": re.compile(r"(?:^|\s)loop_p99_us=(\d+)"),
+    "loop_max_us": re.compile(r"(?:^|\s)loop_max_us=(\d+)"),
+    "loop_miss": re.compile(r"(?:^|\s)loop_miss=(\d+)"),
+    "stress": re.compile(r"(?:^|\s)stress=(\d+)"),
 }
 
 HUMAN_REASONS = {
@@ -185,6 +205,24 @@ class FlightLoop:
             for name, code, label in FAULT_SPECS
         }
         self._fault_ctx = {}
+        self._fault_ticks = deque(maxlen=40)
+        self._suite = self._blank_suite()
+        self._suite_phase = None
+        self._suite_deadline = None
+
+    @staticmethod
+    def _blank_suite():
+        return {
+            "running": False,
+            "stopped": False,
+            "done": False,
+            "index": 0,
+            "total": len(FAULT_SPECS),
+            "current": None,
+            "passed": 0,
+            "wait_message": None,
+            "results": [],
+        }
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -198,6 +236,11 @@ class FlightLoop:
         with self._lock:
             self._timeline.clear()
             self._timeline.append({"state": "INIT", "t_start_ms": 0})
+            self._last_state = None
+            self._fault_ticks.clear()
+            self._suite = self._blank_suite()
+            self._suite_phase = None
+            self._suite_deadline = None
         self._thread = threading.Thread(
             target=self._run, name="flight-loop", daemon=True
         )
@@ -234,18 +277,26 @@ class FlightLoop:
                 s_start = len(self.bridge.statuses)
                 latest_fields = _parse_status_fields(self.bridge.latest_status)
 
+            detect_timeout, recovery_timeout = FAULT_TIMEOUTS.get(name, (2.5, 6.5))
             self._fault_ctx[name] = {
                 "started_at": now,
                 "d_start": d_start,
                 "s_start": s_start,
                 "resp_idx": None,
-                "detect_deadline": now + 2.5,
-                "recovery_deadline": now + 6.5,
+                "detect_deadline": now + detect_timeout,
+                "recovery_deadline": now + recovery_timeout,
                 "dup_rej_start": latest_fields.get("dup_rej", 0),
                 "old_rej_start": latest_fields.get("old_rej", 0),
                 "rx_ok_start": latest_fields.get("rx_ok", 0),
                 "state_start": self._last_state,
             }
+            self._fault_ticks.append(
+                {
+                    "code": spec[1],
+                    "name": name,
+                    "t_ms": max(0, int(round((now - self._t_start) * 1000))),
+                }
+            )
             self._add_event("fault", f"{spec[1]} {name} requested")
 
             try:
@@ -313,6 +364,71 @@ class FlightLoop:
             self.bridge.send_fault("operator_reset")
             self._add_event("operator", "operator reset sent")
 
+    def set_stress(self, enabled):
+        """Toggle CPU stress on a QNX target; raises RuntimeError on stand-in."""
+        with self._lock:
+            source = read_target_label(self.bridge.latest_status)
+            if not source or not source.startswith("qnx-"):
+                raise RuntimeError("CPU stress requires a QNX target")
+            frame = self.bridge.send_stress(bool(enabled))
+            if not frame:
+                raise RuntimeError("failed to send CPU stress command")
+            self._add_event("operator", f"cpu stress {'on' if enabled else 'off'} sent")
+            return True
+
+    def lockout_drill(self):
+        """Trigger three worker restarts inside 60 s to reach RECOVERY_LOCKOUT."""
+        with self._lock:
+            now = time.monotonic()
+            t_ms = max(0, int(round((now - self._t_start) * 1000)))
+            for _ in range(3):
+                frame = self.bridge.send_fault("worker_restart")
+                if not frame:
+                    raise RuntimeError("failed to send worker_restart frame")
+            self._fault_ticks.append(
+                {"code": "F14", "name": "worker_restart", "t_ms": t_ms}
+            )
+            self._add_event("fault", "lockout drill: 3x worker_restart sent")
+            return True
+
+    def start_suite(self):
+        """Run every bench fault sequentially until completion or stop."""
+        with self._lock:
+            if self._suite["running"]:
+                return self._suite_snapshot()
+            self._suite = self._blank_suite()
+            self._suite["running"] = True
+            self._suite_phase = "wait_normal"
+            self._suite_deadline = time.monotonic() + 5.0
+            self._add_event("operator", "fault suite started")
+            return self._suite_snapshot()
+
+    def stop_suite(self):
+        """Stop an in-progress fault suite."""
+        with self._lock:
+            if self._suite["running"]:
+                self._suite["running"] = False
+                self._suite["stopped"] = True
+                self._suite["current"] = None
+                self._suite["wait_message"] = None
+                self._suite_phase = None
+                self._suite_deadline = None
+                self._add_event("operator", "fault suite stopped")
+            return self._suite_snapshot()
+
+    def _suite_snapshot(self):
+        return {
+            "running": self._suite["running"],
+            "stopped": self._suite["stopped"],
+            "done": self._suite["done"],
+            "index": self._suite["index"],
+            "total": self._suite["total"],
+            "current": self._suite["current"],
+            "passed": self._suite["passed"],
+            "wait_message": self._suite["wait_message"],
+            "results": [dict(r) for r in self._suite["results"]],
+        }
+
     # ------------------------------------------------------------------
     # Main loop
     # ------------------------------------------------------------------
@@ -372,6 +488,10 @@ class FlightLoop:
 
             if comm_dropped or telem_dropped:
                 self.bridge.inject_drop()
+                if comm_dropped:
+                    # Advance bridge sender clock during full comm drops so the
+                    # stand-in target observes the elapsed gap on resume.
+                    self.bridge.t_us += int(round(self.dt * 1_000_000))
             else:
                 self.bridge.send_telemetry(telemetry)
 
@@ -417,6 +537,108 @@ class FlightLoop:
                 self.bridge.send_frame(delayed)
 
             self._evaluate_faults(now)
+            self._advance_suite(now)
+
+    def _advance_suite(self, now):
+        if not self._suite["running"]:
+            return
+        idx = self._suite["index"]
+        if idx >= len(FAULT_SPECS):
+            self._suite["running"] = False
+            self._suite["done"] = True
+            self._suite["current"] = None
+            self._suite_phase = None
+            self._suite_deadline = None
+            self._add_event(
+                "operator",
+                f"suite complete: {self._suite['passed']}/{self._suite['total']} passed",
+            )
+            return
+
+        name, code, label = FAULT_SPECS[idx]
+        if self._suite_phase == "wait_restart_clear":
+            if (self._restarts is None or self._restarts < 1) and (
+                self._last_state == ST_NORMAL
+            ) or (self._suite_deadline is not None and now >= self._suite_deadline):
+                self._suite_phase = "wait_normal"
+                self._suite_deadline = now + 5.0
+            else:
+                return
+
+        if self._suite_phase == "wait_restart_window":
+            if self._restarts is None or self._restarts < 2 or (
+                self._suite_deadline is not None and now >= self._suite_deadline
+            ):
+                self._suite["wait_message"] = None
+                self._suite_phase = "wait_normal"
+                self._suite_deadline = now + 5.0
+            else:
+                rem = max(1, int(round(self._suite_deadline - now))) if self._suite_deadline else 60
+                self._suite["wait_message"] = f"waiting for restart window, {rem} s"
+                return
+
+        if self._suite_phase == "wait_normal":
+            if self._last_state == ST_NORMAL or (
+                self._suite_deadline is not None and now >= self._suite_deadline
+            ):
+                if name in RESTART_FAULTS and self._restarts is not None:
+                    is_stand_in = (
+                        read_target_label(self.bridge.latest_status) == "dev-stand-in"
+                    )
+                    if is_stand_in and self._restarts >= 1:
+                        # Stand-in does not age out restarts on a 60 s timer and
+                        # counts worker_restart twice; clear before restarting.
+                        self.bridge.send_fault("operator_reset")
+                        self._suite_phase = "wait_restart_clear"
+                        self._suite_deadline = now + 2.0
+                        return
+                    if not is_stand_in and self._restarts >= 2:
+                        self._suite_phase = "wait_restart_window"
+                        self._suite_deadline = now + 65.0
+                        self._suite["wait_message"] = "waiting for restart window, 65 s"
+                        return
+                self._suite["wait_message"] = None
+                self._suite["current"] = name
+                self._suite_phase = "wait_fault"
+                self.trigger_fault(name)
+            return
+
+        if self._suite_phase == "wait_fault":
+            entry = self._faults[name]
+            if entry["active"]:
+                return
+            passed = (
+                all(entry["stages"][s] == "reached" for s in STAGES)
+                and not entry["error"]
+            )
+            self._suite["results"].append(
+                {
+                    "name": name,
+                    "code": code,
+                    "label": label,
+                    "detect_ms": entry["reached_ms"]["detected"],
+                    "respond_ms": entry["reached_ms"]["response"],
+                    "recover_ms": entry["reached_ms"]["recovery"],
+                    "passed": passed,
+                    "error": entry["error"],
+                }
+            )
+            if passed:
+                self._suite["passed"] += 1
+            self._suite["index"] = idx + 1
+            self._suite["current"] = None
+            if self._suite["index"] >= len(FAULT_SPECS):
+                self._suite["running"] = False
+                self._suite["done"] = True
+                self._suite_phase = None
+                self._suite_deadline = None
+                self._add_event(
+                    "operator",
+                    f"suite complete: {self._suite['passed']}/{self._suite['total']} passed",
+                )
+            else:
+                self._suite_phase = "wait_normal"
+                self._suite_deadline = now + 5.0
 
     def _consume_target_updates(self, now):
         with self.bridge._cv:
@@ -450,12 +672,13 @@ class FlightLoop:
                     self._add_event("transition", msg)
                 self._last_state = dec.state
                 self._state_since = now
-                self._timeline.append(
-                    {
-                        "state": state_str,
-                        "t_start_ms": max(0, int(round((now - self._t_start) * 1000))),
-                    }
-                )
+                if not self._timeline or self._timeline[-1]["state"] != state_str:
+                    self._timeline.append(
+                        {
+                            "state": state_str,
+                            "t_start_ms": max(0, int(round((now - self._t_start) * 1000))),
+                        }
+                    )
 
             if dec.action in (ACT_CLAMP, ACT_HOLD, ACT_LAND, ACT_RTL, ACT_DISARM):
                 self._rejects += 1
@@ -702,6 +925,11 @@ class FlightLoop:
                     "label": v["label"],
                     "active": v["active"],
                     "error": v["error"],
+                    "elapsed_s": (
+                        round(max(0.0, now - self._fault_ctx[k]["started_at"]), 1)
+                        if v["active"] and k in self._fault_ctx
+                        else None
+                    ),
                     "stages": dict(v["stages"]),
                     "reached_ms": dict(v["reached_ms"]),
                 }
@@ -783,6 +1011,23 @@ class FlightLoop:
                 "restarts": self._restarts,
                 "restart_window_max": 3,
                 "timeline": timeline_out,
+                "fault_ticks": [
+                    dict(t) for t in self._fault_ticks if t["t_ms"] >= window_start
+                ],
+                "realtime": {
+                    "loop_p50_us": status_fields.get("loop_p50_us"),
+                    "loop_p95_us": status_fields.get("loop_p95_us"),
+                    "loop_p99_us": status_fields.get("loop_p99_us"),
+                    "loop_max_us": status_fields.get("loop_max_us"),
+                    "loop_miss": status_fields.get("loop_miss"),
+                    "stress": (
+                        bool(status_fields["stress"])
+                        if "stress" in status_fields
+                        else None
+                    ),
+                    "budget_us": 10000,
+                },
+                "suite": self._suite_snapshot(),
                 "recovery": {
                     "telem_age_ms": telem_age_ms,
                     "telem_ok": (telem_age_ms <= 500) if telem_age_ms is not None else None,

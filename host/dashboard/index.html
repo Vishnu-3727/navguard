@@ -29,6 +29,8 @@
       <div class="state-live" aria-live="polite" aria-atomic="true">
         <h1 id="state-word" class="state-word state-init">—</h1>
         <div id="state-reason" class="state-reason mono">—</div>
+        <div id="active-fault-pill" class="active-fault-pill mono" hidden></div>
+        <div id="lockout-prompt" class="lockout-prompt mono" hidden>RECOVERY LOCKOUT reached — press OPERATOR RESET</div>
       </div>
 
       <div class="state-strip">
@@ -48,10 +50,10 @@
 
       <div class="section-label recovery-head">RECOVERY CONDITIONS</div>
       <div class="recovery-list mono">
-        <div class="recovery-row"><span>telemetry fresh ≤ 500 ms</span><span id="rec-telem" class="muted">—</span></div>
+        <div class="recovery-row"><span>telemetry ≤ 500 ms</span><span id="rec-telem" class="muted">—</span></div>
         <div class="recovery-row"><span>worker alive</span><span id="rec-worker" class="muted">—</span></div>
         <div class="recovery-row"><span>heartbeat ≤ 250 ms</span><span id="rec-hb" class="muted">—</span></div>
-        <div class="recovery-row"><span>healthy hold 1000 ms</span><span id="rec-hold" class="muted">—</span></div>
+        <div class="recovery-row"><span>hold 1000 ms</span><span id="rec-hold" class="muted">—</span></div>
         <div class="hold-track"><div id="rec-hold-bar" class="hold-fill"></div></div>
       </div>
     </section>
@@ -64,7 +66,10 @@
       <div id="timeline-bar" class="timeline-bar" role="img" aria-label="State timeline for the last 10 seconds"></div>
       <div id="timeline-labels" class="timeline-labels mono muted"></div>
 
-      <div class="section-label gate-head">COMMAND GATE</div>
+      <div class="section-head gate-head">
+        <span class="section-label">COMMAND GATE</span>
+        <span class="mono muted section-note">planner (untrusted) → QNX safety island → actuators</span>
+      </div>
       <div class="gate-table-scroll">
         <div class="gate-table mono">
           <div class="gate-cell gate-hdr"></div>
@@ -79,14 +84,14 @@
           <div id="gp-vy" class="gate-cell">—</div>
           <div id="gp-vz" class="gate-cell">—</div>
           <div id="gp-yaw" class="gate-cell">—</div>
-          <div class="gate-cell muted">from estimator</div>
+          <div class="gate-cell gate-dec muted">from planner</div>
 
           <div class="gate-cell gate-row-start muted">accepted</div>
           <div id="ga-vx" class="gate-cell">—</div>
           <div id="ga-vy" class="gate-cell">—</div>
           <div id="ga-vz" class="gate-cell">—</div>
           <div id="ga-yaw" class="gate-cell">—</div>
-          <div id="ga-dec" class="gate-cell gate-dec">—</div>
+          <div id="ga-dec" class="gate-cell gate-dec"><span id="ga-dec-badge" class="gate-badge" hidden></span><span id="ga-dec-text">—</span></div>
         </div>
       </div>
 
@@ -115,20 +120,43 @@
     </section>
 
     <section class="panel-faults">
-      <div class="section-head">
+      <div class="section-head fault-head">
         <span class="section-label">FAULT BENCH</span>
-        <span class="mono muted section-note">stage latency in ms · keys 1–0</span>
+        <span class="mono muted section-note">ms · keys 1–0</span>
+      </div>
+      <div class="fault-actions">
+        <button id="btn-run-suite" class="btn-tool mono" type="button">RUN SUITE</button>
+        <button id="btn-stop-suite" class="btn-tool btn-tool-stop mono" type="button" hidden>STOP SUITE</button>
+        <button id="btn-lockout-drill" class="btn-tool mono" type="button">LOCKOUT DRILL</button>
+        <span id="suite-wait-note" class="mono state-degraded section-note" hidden></span>
       </div>
       <div class="fault-table-scroll">
-        <div class="fault-table-head mono muted">
-          <span></span>
-          <span>request</span>
-          <span>inject</span>
-          <span>detect</span>
-          <span>respond</span>
-          <span>recover</span>
+        <div class="fault-table-heads mono muted">
+          <div class="fault-table-head">
+            <span></span>
+            <span>req</span>
+            <span>inj</span>
+            <span>det</span>
+            <span>resp</span>
+            <span>rec</span>
+          </div>
+          <div class="fault-table-head fault-table-head-2">
+            <span></span>
+            <span>req</span>
+            <span>inj</span>
+            <span>det</span>
+            <span>resp</span>
+            <span>rec</span>
+          </div>
         </div>
         <div id="fault-list" class="fault-table-body mono"></div>
+      </div>
+      <div id="suite-summary" class="suite-summary" hidden>
+        <div class="section-head">
+          <span class="section-label">SUITE SUMMARY</span>
+          <span id="suite-total" class="mono section-note">—</span>
+        </div>
+        <div id="suite-rows" class="suite-rows mono"></div>
       </div>
     </section>
 
@@ -141,19 +169,66 @@
         <canvas id="map-canvas" width="400" height="260"></canvas>
       </div>
 
-      <div class="section-head procs-head">
-        <span class="section-label">QNX PROCESSES</span>
-        <span id="procs-note" class="mono section-note state-degraded">awaiting QNX target</span>
-      </div>
-      <div id="procs-grid" class="procs-grid mono">
-        <span class="muted">process</span>
-        <span class="muted">pid</span>
-        <span class="muted">prio</span>
-        <span class="muted">loop p99</span>
-        <span>safety_rm</span><span>—</span><span>FIFO —</span><span>—</span>
-        <span>telemetry</span><span>—</span><span>—</span><span>—</span>
-        <span>estimator</span><span>—</span><span>—</span><span>—</span>
-        <span>supervisor</span><span>—</span><span>—</span><span>—</span>
+      <div class="ops-mid-row">
+        <div class="panel-realtime">
+          <div class="section-head">
+            <span class="section-label">REAL-TIME</span>
+            <span class="mono muted section-note">10 000 µs budget</span>
+          </div>
+          <div class="rt-bars mono">
+            <div class="rt-row">
+              <span class="muted">p50</span>
+              <div class="rt-track"><div id="rt-p50-bar" class="rt-fill"></div></div>
+              <span id="rt-p50" class="rt-val">—</span>
+            </div>
+            <div class="rt-row">
+              <span class="muted">p95</span>
+              <div class="rt-track"><div id="rt-p95-bar" class="rt-fill"></div></div>
+              <span id="rt-p95" class="rt-val">—</span>
+            </div>
+            <div class="rt-row">
+              <span class="muted">p99</span>
+              <div class="rt-track"><div id="rt-p99-bar" class="rt-fill"></div></div>
+              <span id="rt-p99" class="rt-val">—</span>
+            </div>
+            <div class="rt-row">
+              <span class="muted">max</span>
+              <div class="rt-track"><div id="rt-max-bar" class="rt-fill"></div></div>
+              <span id="rt-max" class="rt-val">—</span>
+            </div>
+          </div>
+          <div class="rt-meta mono">
+            <span class="rt-kv"><span class="muted">misses</span><span id="rt-misses">—</span></span>
+            <span class="rt-kv"><span class="muted">stress</span><span id="rt-stress">—</span></span>
+          </div>
+          <div id="rt-baseline-row" class="rt-meta mono" hidden>
+            <span class="rt-kv"><span class="muted">Δp99</span><span id="rt-dp99">—</span></span>
+            <span class="rt-kv"><span class="muted">Δmax</span><span id="rt-dmax">—</span></span>
+          </div>
+          <div class="rt-controls">
+            <button id="btn-cpu-stress" class="btn-tool mono" type="button">CPU STRESS</button>
+            <button id="btn-pin-baseline" class="btn-tool mono" type="button">PIN BASELINE</button>
+            <span id="rt-controls-note" class="mono muted section-note" hidden>needs QNX target</span>
+          </div>
+          <div id="rt-unavailable" class="mono muted rt-unavail" hidden>QNX loop timing unavailable on stand-in</div>
+        </div>
+
+        <div class="panel-procs">
+          <div class="section-head">
+            <span class="section-label">QNX PROCESSES</span>
+            <span id="procs-note" class="mono section-note state-degraded">awaiting QNX target</span>
+          </div>
+          <div id="procs-grid" class="procs-grid mono">
+            <span class="muted">process</span>
+            <span class="muted">pid</span>
+            <span class="muted">prio</span>
+            <span class="muted">loop p99</span>
+            <span>safety_rm</span><span>—</span><span>FIFO —</span><span>—</span>
+            <span>telemetry</span><span>—</span><span>—</span><span>—</span>
+            <span>estimator</span><span>—</span><span>—</span><span>—</span>
+            <span>supervisor</span><span>—</span><span>—</span><span>—</span>
+          </div>
+        </div>
       </div>
 
       <div class="section-label events-head">EVENTS</div>
