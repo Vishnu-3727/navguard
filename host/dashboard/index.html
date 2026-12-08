@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>NavGuard — Ground Control</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='oklch(74%25 0.16 150)'/%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='oklch(13%25 0.005 250)'/%3E%3Ccircle cx='8' cy='8' r='5' fill='none' stroke='oklch(92%25 0.004 250)' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -131,24 +131,6 @@
         <span id="suite-wait-note" class="mono state-degraded section-note" hidden></span>
       </div>
       <div class="fault-table-scroll">
-        <div class="fault-table-heads mono muted">
-          <div class="fault-table-head">
-            <span></span>
-            <span>req</span>
-            <span>inj</span>
-            <span>det</span>
-            <span>resp</span>
-            <span>rec</span>
-          </div>
-          <div class="fault-table-head fault-table-head-2">
-            <span></span>
-            <span>req</span>
-            <span>inj</span>
-            <span>det</span>
-            <span>resp</span>
-            <span>rec</span>
-          </div>
-        </div>
         <div id="fault-list" class="fault-table-body mono"></div>
       </div>
       <div id="suite-summary" class="suite-summary" hidden>
@@ -208,7 +190,7 @@
           <div class="rt-controls">
             <button id="btn-cpu-stress" class="btn-tool mono" type="button">CPU STRESS</button>
             <button id="btn-pin-baseline" class="btn-tool mono" type="button">PIN BASELINE</button>
-            <span id="rt-controls-note" class="mono muted section-note" hidden>needs QNX target</span>
+            <span id="rt-controls-note" class="mono advisory section-note" hidden>needs QNX target</span>
           </div>
           <div id="rt-unavailable" class="mono muted rt-unavail" hidden>QNX loop timing unavailable on stand-in</div>
         </div>
@@ -216,7 +198,7 @@
         <div class="panel-procs">
           <div class="section-head">
             <span class="section-label">QNX PROCESSES</span>
-            <span id="procs-note" class="mono section-note state-degraded">awaiting QNX target</span>
+            <span id="procs-note" class="mono section-note advisory">awaiting QNX target</span>
           </div>
           <div id="procs-grid" class="procs-grid mono">
             <span class="muted">process</span>

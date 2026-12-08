@@ -50,8 +50,10 @@
   const COLORS = {
     paper2: readToken("--color-paper-2"),
     mapGrid: readToken("--color-map-grid"),
+    rule: readToken("--color-rule"),
     muted: readToken("--color-muted"),
     ink: readToken("--color-ink"),
+    advisory: readToken("--color-advisory"),
     state: {
       NORMAL: readToken("--state-normal"),
       DEGRADED: readToken("--state-degraded"),
@@ -172,8 +174,51 @@
     return COLORS.state[stateName] || COLORS.state.INIT;
   }
 
+  function createStateGlyph(stateName, className = "state-glyph") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", className);
+    let shape;
+    if (stateName === "NORMAL") {
+      shape = document.createElementNS(ns, "circle");
+      shape.setAttribute("cx", "8");
+      shape.setAttribute("cy", "8");
+      shape.setAttribute("r", "5.5");
+      shape.setAttribute("fill", "none");
+      shape.setAttribute("stroke", "currentColor");
+      shape.setAttribute("stroke-width", "2");
+    } else if (stateName === "DEGRADED") {
+      shape = document.createElementNS(ns, "polygon");
+      shape.setAttribute("points", "8,2 14.5,13.5 1.5,13.5");
+      shape.setAttribute("fill", "currentColor");
+    } else if (stateName === "FAILSAFE") {
+      shape = document.createElementNS(ns, "rect");
+      shape.setAttribute("x", "2.5");
+      shape.setAttribute("y", "2.5");
+      shape.setAttribute("width", "11");
+      shape.setAttribute("height", "11");
+      shape.setAttribute("fill", "currentColor");
+    } else if (stateName === "RECOVERY_LOCKOUT") {
+      shape = document.createElementNS(ns, "polygon");
+      shape.setAttribute("points", "8,1.5 14.5,8 8,14.5 1.5,8");
+      shape.setAttribute("fill", "currentColor");
+    } else {
+      shape = document.createElementNS(ns, "line");
+      shape.setAttribute("x1", "3");
+      shape.setAttribute("y1", "8");
+      shape.setAttribute("x2", "13");
+      shape.setAttribute("y2", "8");
+      shape.setAttribute("stroke", "currentColor");
+      shape.setAttribute("stroke-width", "2");
+    }
+    svg.appendChild(shape);
+    return svg;
+  }
+
   function decisionClass(action) {
-    if (action === "PASS") return "state-normal";
+    if (action === "PASS") return "";
     if (action === "CLAMP") return "state-degraded";
     if (action) return "state-failsafe";
     return "";
@@ -181,6 +226,22 @@
 
   function buildFaultRows(faults) {
     if (faultRows.size > 0) return;
+    const mid = Math.ceil(FAULT_ORDER.length / 2);
+    const cols = [0, 1].map((colIdx) => {
+      const col = document.createElement("div");
+      col.className = `fault-col fault-col-${colIdx + 1}`;
+      const head = document.createElement("div");
+      head.className = "fault-table-head";
+      ["", "req", "inj", "det", "resp", "rec"].forEach((title) => {
+        const h = document.createElement("span");
+        h.textContent = title;
+        head.appendChild(h);
+      });
+      col.appendChild(head);
+      el.faultList.appendChild(col);
+      return col;
+    });
+
     FAULT_ORDER.forEach((name, idx) => {
       const spec = faults[name] || {
         name,
@@ -198,11 +259,11 @@
       btn.dataset.fault = name;
       const nameSpan = document.createElement("span");
       nameSpan.textContent = `${spec.code} ${spec.label}`;
-      const keySpan = document.createElement("span");
-      keySpan.className = "muted";
-      keySpan.textContent = `[${shortcut}]`;
+      const keySup = document.createElement("sup");
+      keySup.className = "fault-key muted";
+      keySup.textContent = shortcut;
       btn.appendChild(nameSpan);
-      btn.appendChild(keySpan);
+      btn.appendChild(keySup);
       btn.addEventListener("click", () => triggerFault(name));
       row.appendChild(btn);
 
@@ -220,7 +281,8 @@
       err.hidden = true;
       row.appendChild(err);
 
-      el.faultList.appendChild(row);
+      const targetCol = idx < mid ? cols[0] : cols[1];
+      targetCol.appendChild(row);
       faultRows.set(name, { btn, stageEls, err });
     });
   }
@@ -371,18 +433,21 @@
     ctx.font = `${Math.round(13 * dpr)}px sans-serif`;
     ctx.fillText("⌂", hx - 5 * dpr, hy + 4 * dpr);
 
-    // Path segments coloured by state token at each point
+    // Path segments: NORMAL in neutral ink, others in their state colour
     if (path && path.length > 1) {
       ctx.lineWidth = 2 * dpr;
       for (let i = 1; i < path.length; i++) {
         const prev = path[i - 1];
         const curr = path[i];
-        ctx.strokeStyle = getStateColor(curr.state);
+        const st = curr.state;
+        ctx.strokeStyle = !st || st === "NORMAL" ? COLORS.ink : getStateColor(st);
+        ctx.setLineDash(st === "DEGRADED" ? [6 * dpr, 4 * dpr] : []);
         ctx.beginPath();
         ctx.moveTo(toX(prev.e), toY(prev.n));
         ctx.lineTo(toX(curr.e), toY(curr.n));
         ctx.stroke();
       }
+      ctx.setLineDash([]);
     }
 
     // Drone glyph + heading
@@ -430,21 +495,53 @@
       const segEnd = idx + 1 < timeline.length ? timeline[idx + 1].t_start_ms : nowMs;
       const pct = Math.max(0.5, ((segEnd - seg.t_start_ms) / span) * 100);
       const div = document.createElement("div");
-      div.className = "timeline-seg";
+      const segSlug = String(seg.state || "INIT").toLowerCase();
+      div.className = `timeline-seg timeline-seg-${segSlug}`;
       div.style.width = `${pct.toFixed(2)}%`;
-      div.style.background = getStateColor(seg.state);
       div.title = `${seg.state} ${fmtTime(seg.t_start_ms / 1000)}`;
       barFrag.appendChild(div);
     });
     if (Array.isArray(faultTicks)) {
-      faultTicks.forEach((tick) => {
-        if (tick.t_ms < startMs) return;
-        const leftPct = Math.max(0, Math.min(95, ((tick.t_ms - startMs) / span) * 100));
+      const visibleTicks = faultTicks
+        .filter((tick) => tick.t_ms >= startMs)
+        .map((tick) => {
+          const leftPct = Math.max(0, Math.min(99.5, ((tick.t_ms - startMs) / span) * 100));
+          return { tick, leftPct };
+        });
+
+      // Place labels newest-first on 2 rows; omit label (keep mark) if both rows overlap.
+      const labelWidthPct = 5.5;
+      const placedByRow = [[], []];
+      const placements = new Array(visibleTicks.length);
+      for (let i = visibleTicks.length - 1; i >= 0; i--) {
+        const { leftPct } = visibleTicks[i];
+        const alignLeft = leftPct > 93;
+        const x0 = alignLeft ? leftPct - labelWidthPct : leftPct;
+        const x1 = alignLeft ? leftPct : leftPct + labelWidthPct;
+        let chosenRow = -1;
+        for (let r = 0; r < 2; r++) {
+          const overlaps = placedByRow[r].some(([a, b]) => x0 < b && x1 > a);
+          if (!overlaps) {
+            chosenRow = r;
+            placedByRow[r].push([x0, x1]);
+            break;
+          }
+        }
+        placements[i] = { row: chosenRow, alignLeft };
+      }
+
+      visibleTicks.forEach(({ tick, leftPct }, i) => {
         const mark = document.createElement("span");
         mark.className = "timeline-tick";
         mark.style.left = `${leftPct.toFixed(2)}%`;
-        mark.textContent = tick.code;
         mark.title = `${tick.code} ${tick.name} at ${fmtTime(tick.t_ms / 1000)}`;
+        const { row, alignLeft } = placements[i];
+        if (row !== -1) {
+          const lbl = document.createElement("span");
+          lbl.className = `timeline-tick-label is-row-${row}${alignLeft ? " is-left" : ""}`;
+          lbl.textContent = tick.code;
+          mark.appendChild(lbl);
+        }
         barFrag.appendChild(mark);
       });
     }
@@ -471,21 +568,33 @@
   }
 
   function renderGauge(valEl, barEl, value, limit, isUpperBound) {
+    const card = valEl.closest(".gauge-card");
     if (value === null || value === undefined) {
       valEl.textContent = EM_DASH;
       barEl.style.width = "0%";
       barEl.style.background = COLORS.state.INIT;
+      if (card) card.classList.remove("is-warn", "is-fault");
       return;
     }
     valEl.textContent = String(value);
     if (isUpperBound) {
       const pct = Math.max(0, Math.min(100, (value / limit) * 100));
+      const ok = value <= limit;
       barEl.style.width = `${pct.toFixed(0)}%`;
-      barEl.style.background = value <= limit ? COLORS.state.NORMAL : COLORS.state.FAILSAFE;
+      barEl.style.background = ok ? COLORS.muted : COLORS.state.FAILSAFE;
+      if (card) {
+        card.classList.toggle("is-fault", !ok);
+        card.classList.remove("is-warn");
+      }
     } else {
       const pct = Math.max(0, Math.min(100, value));
+      const ok = value >= limit;
       barEl.style.width = `${pct.toFixed(0)}%`;
-      barEl.style.background = value >= limit ? COLORS.state.NORMAL : COLORS.state.DEGRADED;
+      barEl.style.background = ok ? COLORS.muted : COLORS.state.DEGRADED;
+      if (card) {
+        card.classList.toggle("is-warn", !ok);
+        card.classList.remove("is-fault");
+      }
     }
   }
 
@@ -508,7 +617,7 @@
       barEl.style.background = COLORS.state.DEGRADED;
     } else {
       valEl.className = "rt-val";
-      barEl.style.background = COLORS.state.NORMAL;
+      barEl.style.background = COLORS.muted;
     }
   }
 
@@ -585,7 +694,7 @@
 
     el.suiteTotal.textContent = `${suite.passed} of ${suite.total} passed`;
     el.suiteTotal.className = `mono section-note ${
-      suite.done && suite.passed === suite.total ? "state-normal" : "state-degraded"
+      suite.done && suite.passed === suite.total ? "ink" : "state-degraded"
     }`;
 
     const frag = document.createDocumentFragment();
@@ -595,7 +704,7 @@
       const nameSpan = document.createElement("span");
       nameSpan.textContent = `${r.code} ${r.label}`;
       const statSpan = document.createElement("span");
-      statSpan.className = r.passed ? "state-normal" : "state-failsafe";
+      statSpan.className = r.passed ? "muted" : "state-failsafe";
       const det = r.detect_ms ?? EM_DASH;
       const resp = r.respond_ms ?? EM_DASH;
       const rec = r.recover_ms ?? EM_DASH;
@@ -671,7 +780,9 @@
 
     // Row 1 left: Safety state + 3-cell strip
     const stName = (snap.state && snap.state.name) || null;
-    el.stateWord.textContent = stName ? stName.replace(/_/g, " ") : EM_DASH;
+    const stateLabel = document.createElement("span");
+    stateLabel.textContent = stName ? stName.replace(/_/g, " ") : EM_DASH;
+    el.stateWord.replaceChildren(createStateGlyph(stName, "state-glyph"), stateLabel);
     el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
 
     const rawReason = snap.state && snap.state.reason;
@@ -694,6 +805,7 @@
       el.activeFaultPill.textContent = `${activeFault.code} ${activeFault.label} · ${elapsedStr} · detect ${detStr}`;
       el.activeFaultPill.hidden = false;
     } else {
+      el.activeFaultPill.textContent = "";
       el.activeFaultPill.hidden = true;
     }
 
@@ -704,7 +816,8 @@
     el.stateFallback.textContent = (snap.state && snap.state.fallback) || EM_DASH;
     const nextState = snap.next_state || null;
     el.stateNext.textContent = nextState ? nextState.replace(/_/g, " ") : EM_DASH;
-    el.stateNext.className = `strip-val mono ${nextState ? (STATE_CLASS[nextState] || "") : "muted"}`;
+    const nextCls = nextState ? (nextState === "NORMAL" ? "ink" : (STATE_CLASS[nextState] || "")) : "muted";
+    el.stateNext.className = `strip-val mono ${nextCls}`;
 
     const restarts = snap.restarts !== undefined ? snap.restarts : (snap.metrics && snap.metrics.restarts);
     const restartMax = snap.restart_window_max ?? 3;
@@ -717,7 +830,7 @@
       el.recTelem.className = "muted";
     } else {
       el.recTelem.textContent = `${rec.telem_ok ? "met" : "not met"} · ${rec.telem_age_ms} ms`;
-      el.recTelem.className = rec.telem_ok ? "state-normal" : "state-failsafe";
+      el.recTelem.className = rec.telem_ok ? "muted" : "state-failsafe";
     }
 
     if (rec.worker_alive === null || rec.worker_alive === undefined) {
@@ -725,7 +838,7 @@
       el.recWorker.className = "muted";
     } else if (rec.worker_alive) {
       el.recWorker.textContent = restarts > 0 ? "met · restarted" : "met";
-      el.recWorker.className = "state-normal";
+      el.recWorker.className = "muted";
     } else {
       el.recWorker.textContent = "not met";
       el.recWorker.className = "state-failsafe";
@@ -736,7 +849,7 @@
       el.recHb.className = "muted";
     } else {
       el.recHb.textContent = `${rec.hb_ok ? "met" : "not met"} · ${rec.hb_age_ms} ms`;
-      el.recHb.className = rec.hb_ok ? "state-normal" : "state-failsafe";
+      el.recHb.className = rec.hb_ok ? "muted" : "state-failsafe";
     }
 
     const holdTarget = rec.hold_target_ms || 1000;
@@ -749,9 +862,9 @@
         el.recHoldBar.style.background = COLORS.state.INIT;
       } else {
         el.recHold.textContent = `met · ${rec.hold_ms} / ${holdTarget} ms`;
-        el.recHold.className = "state-normal";
+        el.recHold.className = "muted";
         el.recHoldBar.style.width = "100%";
-        el.recHoldBar.style.background = COLORS.state.NORMAL;
+        el.recHoldBar.style.background = COLORS.muted;
       }
     } else if (stName === "FAILSAFE" || stName === "DEGRADED") {
       if (!hasHold) {
@@ -868,7 +981,7 @@
           const ms = f.reached_ms ? f.reached_ms[s] : null;
           if (st === "reached") {
             cell.textContent = `■ ${ms !== null && ms !== undefined ? ms : 0}`;
-            cell.className = "fault-stage state-normal";
+            cell.className = "fault-stage ink";
           } else if (st === "failed") {
             cell.textContent = "×";
             cell.className = "fault-stage state-failsafe";
@@ -917,12 +1030,27 @@
         visible.forEach((ev) => {
           const row = document.createElement("div");
           row.className = "event-item";
-          const timeSpan = document.createElement("span");
-          timeSpan.className = "muted";
-          timeSpan.textContent = fmtTime(ev.t_s);
           const text = (ev.text || "").replace(/\s+NONE$/, "");
+          const match = text.match(/\b(RECOVERY_LOCKOUT|FAILSAFE|DEGRADED|NORMAL)\b/);
+          const evState = ev.state || (match ? match[1] : "INIT");
+          const glyph = createStateGlyph(evState, "event-glyph");
+          const glyphColorCls =
+            evState === "DEGRADED" || evState === "FAILSAFE" || evState === "RECOVERY_LOCKOUT"
+              ? STATE_CLASS[evState]
+              : "muted";
+          glyph.classList.add(glyphColorCls);
+
+          const timeSpan = document.createElement("span");
+          timeSpan.className = "event-time muted";
+          timeSpan.textContent = fmtTime(ev.t_s);
+
+          const textSpan = document.createElement("span");
+          textSpan.className = "event-text";
+          textSpan.textContent = text;
+
+          row.appendChild(glyph);
           row.appendChild(timeSpan);
-          row.appendChild(document.createTextNode(` ${text}`));
+          row.appendChild(textSpan);
           frag.appendChild(row);
         });
         el.eventLog.replaceChildren(frag);
