@@ -101,23 +101,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def _serve_sse(self):
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.end_headers()
+        self.close_connection = True
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
 
-        stop_event = self.server.stop_event
-        loop = self.server.flight_loop
-        while not stop_event.is_set():
-            try:
+            stop_event = self.server.stop_event
+            loop = self.server.flight_loop
+            while not stop_event.is_set():
                 payload = json.dumps(loop.snapshot())
                 chunk = f"data: {payload}\n\n".encode("utf-8")
                 self.wfile.write(chunk)
                 self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                break
-            stop_event.wait(0.1)
+                stop_event.wait(0.1)
+        except (
+            BrokenPipeError,
+            ConnectionAbortedError,
+            ConnectionResetError,
+            OSError,
+        ):
+            return
 
 
 class DashboardServer:

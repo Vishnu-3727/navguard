@@ -2,12 +2,26 @@
 
 import http.client
 import json
+import re
 import time
 import unittest
 import urllib.error
 import urllib.request
 
 from host.dashboard.server import DashboardServer
+
+EXPECTED_FAULT_CODES = [
+    ("gps_degrade", "F01"),
+    ("telemetry_loss", "F02"),
+    ("estimator_freeze", "F03"),
+    ("estimator_crash", "F04"),
+    ("invalid_command", "F05"),
+    ("extreme_command", "F07"),
+    ("packet_duplicate", "F08"),
+    ("packet_delay", "F10"),
+    ("comm_interrupt", "F11"),
+    ("worker_restart", "F14"),
+]
 
 REQUIRED_KEYS = (
     "state",
@@ -65,6 +79,8 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             body = resp.read().decode("utf-8")
         self.assertIn('id="state-word"', body)
+        self.assertIn('id="m-loop-label"', body)
+        self.assertIn("data:image/svg+xml", body)
         self.assertIn("DEV STAND-IN (not QNX)", body)
 
     def test_sse_snapshots_have_required_keys(self):
@@ -73,7 +89,13 @@ class DashboardTest(unittest.TestCase):
         for snap in snaps:
             for key in REQUIRED_KEYS:
                 self.assertIn(key, snap, f"missing snapshot key: {key}")
-        self.assertEqual(snaps[-1]["source"], "dev-stand-in")
+        last = snaps[-1]
+        self.assertEqual(last["source"], "dev-stand-in")
+        self.assertIsInstance(last["metrics"]["restarts"], int)
+        fault_pairs = [
+            (name, entry["code"]) for name, entry in last["faults"].items()
+        ]
+        self.assertEqual(fault_pairs, EXPECTED_FAULT_CODES)
 
     def test_invalid_command_fault_reaches_response_and_hold(self):
         # Wait briefly for warm-up so bridge has an active link
@@ -115,6 +137,68 @@ class DashboardTest(unittest.TestCase):
             saw_response_and_hold,
             "snapshot did not show invalid_command response=reached and gate action=HOLD within 3 s",
         )
+
+    def test_extreme_command_collapses_gate_events(self):
+        # Wait until target enters NORMAL so extreme proposals are clamped (CLAMP SPEED)
+        deadline = time.monotonic() + 3.0
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        in_normal = False
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                if snap.get("state", {}).get("name") == "NORMAL":
+                    in_normal = True
+                    break
+        finally:
+            conn.close()
+        self.assertTrue(in_normal, "target did not reach NORMAL within 3 s")
+
+        for _ in range(5):
+            self.srv.flight_loop.bridge.inject_extreme()
+
+        deadline = time.monotonic() + 3.0
+        clamp_events = []
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                clamp_events = [
+                    ev for ev in snap.get("events", [])
+                    if ev.get("text", "").startswith("CLAMP SPEED")
+                ]
+                if clamp_events:
+                    m = re.search(r"CLAMP SPEED x(\d+)$", clamp_events[0]["text"])
+                    if m and int(m.group(1)) >= 5:
+                        break
+        finally:
+            conn.close()
+
+        self.assertEqual(
+            len(clamp_events),
+            1,
+            f"expected exactly one CLAMP SPEED event line, got {clamp_events}",
+        )
+        match = re.search(r"CLAMP SPEED x(\d+)$", clamp_events[0]["text"])
+        self.assertIsNotNone(match, f"expected repeat count in {clamp_events[0]['text']}")
+        self.assertGreaterEqual(int(match.group(1)), 5)
 
     def test_unknown_fault_returns_404(self):
         req = urllib.request.Request(

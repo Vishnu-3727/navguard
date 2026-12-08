@@ -596,7 +596,8 @@ class FakeTarget:
             f"{DEV_BANNER} target=dev-stand-in "
             f"state={STATE_NAMES.get(self.sm.state, '?')} "
             f"gps={self._gps} conf={self._conf} est={self._est} "
-            f"worker_alive={int(self.worker_alive)} t_us={t_us}"
+            f"worker_alive={int(self.worker_alive)} "
+            f"restarts={self.restarts_in_window} t_us={t_us}"
         )
         self._status_seq += 1
         frame = _encode_variable(MSG_STATUS, self._status_seq, t_us, text.encode())

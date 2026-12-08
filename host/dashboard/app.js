@@ -6,15 +6,28 @@
   const FAULT_ORDER = [
     "gps_degrade",
     "telemetry_loss",
-    "packet_delay",
-    "packet_duplicate",
     "estimator_freeze",
     "estimator_crash",
     "invalid_command",
     "extreme_command",
-    "worker_restart",
+    "packet_duplicate",
+    "packet_delay",
     "comm_interrupt",
+    "worker_restart",
   ];
+
+  const FAULT_CODES = {
+    gps_degrade: "F01",
+    telemetry_loss: "F02",
+    estimator_freeze: "F03",
+    estimator_crash: "F04",
+    invalid_command: "F05",
+    extreme_command: "F07",
+    packet_duplicate: "F08",
+    packet_delay: "F10",
+    comm_interrupt: "F11",
+    worker_restart: "F14",
+  };
 
   const STATE_CLASS = {
     NORMAL: "state-normal",
@@ -61,6 +74,7 @@
     mP95: document.getElementById("m-p95"),
     mP99: document.getElementById("m-p99"),
     mMax: document.getElementById("m-max"),
+    mLoopLabel: document.getElementById("m-loop-label"),
     mMisses: document.getElementById("m-misses"),
     mRestarts: document.getElementById("m-restarts"),
     mRejects: document.getElementById("m-rejects"),
@@ -96,7 +110,11 @@
   function buildFaultRows(faults) {
     if (faultRows.size > 0) return;
     FAULT_ORDER.forEach((name, idx) => {
-      const spec = faults[name] || { name, code: `F${String(idx + 1).padStart(2, "0")}`, label: name };
+      const spec = faults[name] || {
+        name,
+        code: FAULT_CODES[name] || `F${String(idx + 1).padStart(2, "0")}`,
+        label: name,
+      };
       const shortcut = idx === 9 ? "0" : String(idx + 1);
 
       const row = document.createElement("div");
@@ -174,6 +192,19 @@
     }
   });
 
+  function getStateColor(stateName) {
+    const tokenMap = {
+      NORMAL: "--state-normal",
+      DEGRADED: "--state-degraded",
+      FAILSAFE: "--state-failsafe",
+      RECOVERY_LOCKOUT: "--state-lockout",
+      INIT: "--state-init",
+    };
+    const token = tokenMap[stateName] || "--state-init";
+    const cssVal = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
+    return cssVal || STATE_COLOR[stateName] || STATE_COLOR.INIT;
+  }
+
   function drawMap(path, drone) {
     const canvas = el.mapCanvas;
     const ctx = canvas.getContext("2d");
@@ -190,23 +221,54 @@
     ctx.fillStyle = "oklch(21% 0.012 250)";
     ctx.fillRect(0, 0, w, h);
 
-    // 10 m grid centred around (10, 10) for the 20m square mission
-    const spanM = 40;
-    const scale = Math.min(w, h) / spanM;
-    const cx = w * 0.5 - 10 * scale;
-    const cy = h * 0.5 + 10 * scale;
-    const toX = (east) => cx + east * scale;
-    const toY = (north) => cy - north * scale;
+    // Auto-fit bounds to path + home (0, 0) + drone with margin
+    let minE = 0;
+    let maxE = 0;
+    let minN = 0;
+    let maxN = 0;
+    if (path) {
+      for (const p of path) {
+        if (p.e < minE) minE = p.e;
+        if (p.e > maxE) maxE = p.e;
+        if (p.n < minN) minN = p.n;
+        if (p.n > maxN) maxN = p.n;
+      }
+    }
+    if (drone) {
+      if (drone.e < minE) minE = drone.e;
+      if (drone.e > maxE) maxE = drone.e;
+      if (drone.n < minN) minN = drone.n;
+      if (drone.n > maxN) maxN = drone.n;
+    }
+
+    const rawSpanE = Math.max(10, maxE - minE);
+    const rawSpanN = Math.max(10, maxN - minN);
+    const midE = (minE + maxE) * 0.5;
+    const midN = (minN + maxN) * 0.5;
+    const margin = 1.25;
+    const scale = Math.min(w / (rawSpanE * margin), h / (rawSpanN * margin));
+    const toX = (east) => w * 0.5 + (east - midE) * scale;
+    const toY = (north) => h * 0.5 - (north - midN) * scale;
+
+    const worldLeft = midE - (w * 0.5) / scale;
+    const worldRight = midE + (w * 0.5) / scale;
+    const worldBottom = midN - (h * 0.5) / scale;
+    const worldTop = midN + (h * 0.5) / scale;
+    const startE = Math.floor(worldLeft / 10) * 10;
+    const endE = Math.ceil(worldRight / 10) * 10;
+    const startN = Math.floor(worldBottom / 10) * 10;
+    const endN = Math.ceil(worldTop / 10) * 10;
 
     ctx.strokeStyle = "oklch(26% 0.012 250)";
     ctx.lineWidth = 1;
-    for (let m = -40; m <= 60; m += 10) {
+    for (let m = startE; m <= endE; m += 10) {
       const gx = toX(m);
       ctx.beginPath();
       ctx.moveTo(gx, 0);
       ctx.lineTo(gx, h);
       ctx.stroke();
-
+    }
+    for (let m = startN; m <= endN; m += 10) {
       const gy = toY(m);
       ctx.beginPath();
       ctx.moveTo(0, gy);
@@ -221,13 +283,13 @@
     ctx.font = `${Math.round(13 * dpr)}px sans-serif`;
     ctx.fillText("⌂", hx - 5 * dpr, hy + 4 * dpr);
 
-    // Path segments coloured by state at each point
+    // Path segments coloured by state token at each point
     if (path && path.length > 1) {
       ctx.lineWidth = 2 * dpr;
       for (let i = 1; i < path.length; i++) {
         const prev = path[i - 1];
         const curr = path[i];
-        ctx.strokeStyle = STATE_COLOR[curr.state] || STATE_COLOR.INIT;
+        ctx.strokeStyle = getStateColor(curr.state);
         ctx.beginPath();
         ctx.moveTo(toX(prev.e), toY(prev.n));
         ctx.lineTo(toX(curr.e), toY(curr.n));
@@ -298,6 +360,7 @@
     el.gReason.textContent = g.reason || EM_DASH;
 
     // Metrics
+    el.mLoopLabel.textContent = snap.source === "dev-stand-in" ? "stand-in loop" : "safety loop";
     const m = snap.metrics || {};
     el.mP50.textContent = fmtVal(m.p50_us);
     el.mP95.textContent = fmtVal(m.p95_us);

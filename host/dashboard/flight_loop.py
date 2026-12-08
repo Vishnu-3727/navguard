@@ -35,14 +35,14 @@ from host.simulator.scenarios import SCENARIOS
 FAULT_SPECS = (
     ("gps_degrade", "F01", "gps degrade"),
     ("telemetry_loss", "F02", "telem loss"),
-    ("packet_delay", "F03", "pkt delay"),
-    ("packet_duplicate", "F04", "pkt dup"),
-    ("estimator_freeze", "F05", "est freeze"),
-    ("estimator_crash", "F06", "est crash"),
-    ("invalid_command", "F07", "invalid cmd"),
-    ("extreme_command", "F08", "extreme cmd"),
-    ("worker_restart", "F09", "wkr restart"),
-    ("comm_interrupt", "F10", "comm drop"),
+    ("estimator_freeze", "F03", "est freeze"),
+    ("estimator_crash", "F04", "est crash"),
+    ("invalid_command", "F05", "invalid cmd"),
+    ("extreme_command", "F07", "extreme cmd"),
+    ("packet_duplicate", "F08", "pkt dup"),
+    ("packet_delay", "F10", "pkt delay"),
+    ("comm_interrupt", "F11", "comm drop"),
+    ("worker_restart", "F14", "wkr restart"),
 )
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
@@ -408,16 +408,11 @@ class FlightLoop:
 
             if dec.action in (ACT_HOLD, ACT_CLAMP):
                 self._rejects += 1
-                sig = (dec.action, dec.reason)
-                if sig != self._last_gate_sig:
-                    self._add_event(
-                        "gate",
-                        f"{ngproto.action_name(dec.action)} "
-                        f"{ngproto.reason_name(dec.reason)}",
-                    )
-                    self._last_gate_sig = sig
-            else:
-                self._last_gate_sig = None
+                base_text = (
+                    f"{ngproto.action_name(dec.action)} "
+                    f"{ngproto.reason_name(dec.reason)}"
+                )
+                self._add_gate_event(base_text)
 
     def _evaluate_faults(self, now):
         with self.bridge._cv:
@@ -535,6 +530,28 @@ class FlightLoop:
     def _add_event(self, kind, text):
         t_s = round(time.monotonic() - self._t_start, 1)
         self._events.appendleft({"t_s": t_s, "kind": kind, "text": text})
+
+    def _add_gate_event(self, base_text):
+        t_s = round(time.monotonic() - self._t_start, 1)
+        if (
+            self._events
+            and self._events[0]["kind"] == "gate"
+            and self._events[0].get("base_text") == base_text
+        ):
+            ev = self._events[0]
+            ev["count"] += 1
+            ev["t_s"] = t_s
+            ev["text"] = f"{base_text} x{ev['count']}"
+        else:
+            self._events.appendleft(
+                {
+                    "t_s": t_s,
+                    "kind": "gate",
+                    "base_text": base_text,
+                    "count": 1,
+                    "text": base_text,
+                }
+            )
 
     # ------------------------------------------------------------------
     # Snapshot for SSE
@@ -670,7 +687,10 @@ class FlightLoop:
                     "restarts": self._restarts,
                     "rejects": self._rejects,
                 },
-                "events": list(self._events),
+                "events": [
+                    {"t_s": ev["t_s"], "kind": ev["kind"], "text": ev["text"]}
+                    for ev in self._events
+                ],
                 "path": list(self._path),
                 "drone": drone,
             }
