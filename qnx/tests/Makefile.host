@@ -15,11 +15,11 @@ BUILD := build
 
 COMMON_SRC    := ../common/ng_protocol.c ../common/ng_crc32.c
 TELEMETRY_SRC := ../telemetry/packet_validation.c
-SAFETY_SRC    := ../safety_rm/command_gate.c
+SAFETY_SRC    := ../safety_rm/command_gate.c ../safety_rm/state_machine.c
 
 ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC) $(SAFETY_SRC)))
 
-TESTS     := test_protocol test_validation test_gate
+TESTS     := test_protocol test_validation test_gate test_state_machine
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
 .PHONY: all test clean
