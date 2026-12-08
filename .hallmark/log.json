@@ -1,0 +1,10 @@
+[
+  {
+    "date": "2026-12-08",
+    "macrostructure": "instrument panel (app)",
+    "theme": "custom",
+    "theme_axes": "dark / grotesk-sans / semantic-state",
+    "enrichment": "none",
+    "brief": "NavGuard QNX safety island ground-control dashboard"
+  }
+]

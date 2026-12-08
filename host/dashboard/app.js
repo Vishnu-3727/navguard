@@ -37,12 +37,21 @@
     INIT: "state-init",
   };
 
-  const STATE_COLOR = {
-    NORMAL: "oklch(74% 0.16 150)",
-    DEGRADED: "oklch(80% 0.15 85)",
-    FAILSAFE: "oklch(63% 0.21 28)",
-    RECOVERY_LOCKOUT: "oklch(62% 0.20 330)",
-    INIT: "oklch(68% 0.010 250)",
+  const rootStyle = getComputedStyle(document.documentElement);
+  const readToken = (name) => rootStyle.getPropertyValue(name).trim();
+
+  const COLORS = {
+    paper2: readToken("--color-paper-2"),
+    mapGrid: readToken("--color-map-grid"),
+    muted: readToken("--color-muted"),
+    ink: readToken("--color-ink"),
+    state: {
+      NORMAL: readToken("--state-normal"),
+      DEGRADED: readToken("--state-degraded"),
+      FAILSAFE: readToken("--state-failsafe"),
+      RECOVERY_LOCKOUT: readToken("--state-lockout"),
+      INIT: readToken("--state-init"),
+    },
   };
 
   const el = {
@@ -52,7 +61,8 @@
     linkDot: document.getElementById("link-dot"),
     devBanner: document.getElementById("dev-banner"),
     stateWord: document.getElementById("state-word"),
-    stateMeta: document.getElementById("state-meta"),
+    stateReason: document.getElementById("state-reason"),
+    stateSince: document.getElementById("state-since"),
     stateFallback: document.getElementById("state-fallback"),
     mapCoords: document.getElementById("map-coords"),
     mapCanvas: document.getElementById("map-canvas"),
@@ -157,6 +167,7 @@
       if (!resp.ok) {
         const ui = faultRows.get(name);
         if (ui) {
+          ui.btn.dataset.state = "error";
           ui.err.textContent = `HTTP ${resp.status}`;
           ui.err.hidden = false;
         }
@@ -164,6 +175,7 @@
     } catch (e) {
       const ui = faultRows.get(name);
       if (ui) {
+        ui.btn.dataset.state = "error";
         ui.err.textContent = String(e);
         ui.err.hidden = false;
       }
@@ -193,16 +205,7 @@
   });
 
   function getStateColor(stateName) {
-    const tokenMap = {
-      NORMAL: "--state-normal",
-      DEGRADED: "--state-degraded",
-      FAILSAFE: "--state-failsafe",
-      RECOVERY_LOCKOUT: "--state-lockout",
-      INIT: "--state-init",
-    };
-    const token = tokenMap[stateName] || "--state-init";
-    const cssVal = getComputedStyle(document.documentElement).getPropertyValue(token).trim();
-    return cssVal || STATE_COLOR[stateName] || STATE_COLOR.INIT;
+    return COLORS.state[stateName] || COLORS.state.INIT;
   }
 
   function drawMap(path, drone) {
@@ -218,7 +221,7 @@
     }
 
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = "oklch(21% 0.012 250)";
+    ctx.fillStyle = COLORS.paper2;
     ctx.fillRect(0, 0, w, h);
 
     // Auto-fit bounds to path + home (0, 0) + drone with margin
@@ -259,7 +262,7 @@
     const startN = Math.floor(worldBottom / 10) * 10;
     const endN = Math.ceil(worldTop / 10) * 10;
 
-    ctx.strokeStyle = "oklch(26% 0.012 250)";
+    ctx.strokeStyle = COLORS.mapGrid;
     ctx.lineWidth = 1;
     for (let m = startE; m <= endE; m += 10) {
       const gx = toX(m);
@@ -279,7 +282,7 @@
     // Home marker at (0, 0)
     const hx = toX(0);
     const hy = toY(0);
-    ctx.fillStyle = "oklch(68% 0.010 250)";
+    ctx.fillStyle = COLORS.muted;
     ctx.font = `${Math.round(13 * dpr)}px sans-serif`;
     ctx.fillText("⌂", hx - 5 * dpr, hy + 4 * dpr);
 
@@ -305,7 +308,7 @@
       ctx.save();
       ctx.translate(dx, dy);
       ctx.rotate(heading);
-      ctx.fillStyle = "oklch(93% 0.006 250)";
+      ctx.fillStyle = COLORS.ink;
       const r = 6 * dpr;
       ctx.beginPath();
       ctx.moveTo(0, -r * 1.4);
@@ -334,7 +337,8 @@
 
     const reason = (snap.state && snap.state.reason) || EM_DASH;
     const since = snap.state ? fmtTime(snap.state.since_s) : EM_DASH;
-    el.stateMeta.textContent = `${reason} · since ${since}`;
+    el.stateReason.textContent = reason;
+    el.stateSince.textContent = `since ${since}`;
     el.stateFallback.innerHTML = `<span class="muted">fallback</span> ${(snap.state && snap.state.fallback) || EM_DASH}`;
 
     // Health
@@ -381,6 +385,14 @@
         ui.row.classList.toggle("is-active", Boolean(f.active));
         ui.btn.disabled = anyActive;
         ui.btn.classList.toggle("has-error", Boolean(f.error));
+        const hasFailedStage = STAGES.some((s) => f.stages && f.stages[s] === "failed");
+        if (f.active) {
+          ui.btn.dataset.state = "running";
+        } else if (hasFailedStage || f.error) {
+          ui.btn.dataset.state = "error";
+        } else {
+          delete ui.btn.dataset.state;
+        }
         STAGES.forEach((s) => {
           const st = (f.stages && f.stages[s]) || "pending";
           ui.pipEls[s].className = `pip ${st}`;

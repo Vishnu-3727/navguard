@@ -26,9 +26,12 @@
 
   <main class="grid-shell">
     <section class="col-left">
-      <section class="panel state-panel" aria-live="polite">
-        <div id="state-word" class="state-word state-init">—</div>
-        <div id="state-meta" class="state-meta mono">—</div>
+      <section class="panel state-panel">
+        <div class="state-live" aria-live="polite" aria-atomic="true">
+          <h1 id="state-word" class="state-word state-init">—</h1>
+          <div id="state-reason" class="state-reason mono">—</div>
+        </div>
+        <div id="state-since" class="state-since mono muted">since —</div>
         <div id="state-fallback" class="state-fallback mono"><span class="muted">fallback</span> —</div>
       </section>
 

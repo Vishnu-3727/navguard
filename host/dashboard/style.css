@@ -1,6 +1,8 @@
+/* Hallmark · macrostructure: instrument panel (app, custom) · tone: technical/austere · anchor hue: semantic state colours on oklch(17% 0.010 250) */
 :root {
   --color-paper: oklch(17% 0.010 250);
   --color-paper-2: oklch(21% 0.012 250);
+  --color-map-grid: oklch(26% 0.012 250);
   --color-rule: oklch(32% 0.012 250);
   --color-ink: oklch(93% 0.006 250);
   --color-muted: oklch(68% 0.010 250);
@@ -12,6 +14,9 @@
   --color-dev: oklch(80% 0.15 85);
   --font-display: "Archivo", "Segoe UI Variable Display", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", monospace;
+
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 150ms;
 
   --space-1: 4px;
   --space-2: 8px;
@@ -36,13 +41,13 @@ html, body {
   font-family: var(--font-display);
   font-size: 14px;
   line-height: 1.4;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 body {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  min-height: 100svh;
 }
 
 .mono {
@@ -147,13 +152,20 @@ body {
   padding: var(--space-3) var(--space-4);
 }
 
+.state-live {
+  min-width: 0;
+}
+
 .state-word {
+  margin: 0;
   font-family: var(--font-display);
   font-weight: 800;
   font-style: normal;
   font-size: clamp(44px, 5vw, 76px);
   line-height: 0.95;
   letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .state-normal { color: var(--state-normal); }
@@ -162,13 +174,16 @@ body {
 .state-lockout { color: var(--state-lockout); }
 .state-init { color: var(--state-init); }
 
-.state-meta, .state-fallback {
+.state-reason, .state-since, .state-fallback {
   margin-top: var(--space-1);
   font-size: 13px;
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .map-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
   gap: var(--space-2);
@@ -240,6 +255,7 @@ body {
   gap: var(--space-2);
   padding: 2px 0;
   border-top: 1px solid var(--color-rule);
+  min-width: 0;
 }
 
 .fault-row.is-active {
@@ -262,6 +278,19 @@ body {
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.fault-btn > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.fault-btn > span:last-child {
+  flex-shrink: 0;
 }
 
 .fault-btn:hover:not(:disabled) {
@@ -283,8 +312,14 @@ body {
   cursor: wait;
 }
 
-.fault-btn.has-error {
-  border-color: var(--state-failsafe);
+.fault-btn.has-error,
+.fault-btn[data-state="error"] {
+  border-left: 2px solid var(--state-failsafe);
+}
+
+.fault-btn[data-state="running"] {
+  color: var(--color-muted);
+  border-left: 2px solid var(--state-degraded);
 }
 
 .fault-pips {
@@ -305,7 +340,7 @@ body {
   justify-content: center;
   font-size: 9px;
   line-height: 1;
-  transition: opacity 150ms ease;
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
 
 .pip.reached {
@@ -344,6 +379,7 @@ body {
   padding: var(--space-1) var(--space-2);
   font-size: 11px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .btn-reset:hover {
@@ -460,5 +496,13 @@ body {
   }
   .fault-pips {
     justify-content: start;
+  }
+  .kv-grid {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: var(--space-1) var(--space-2);
+  }
+  .metrics-head, .metrics-row {
+    grid-template-columns: minmax(0, 88px) repeat(4, minmax(0, 1fr)) 18px;
+    gap: var(--space-1);
   }
 }
