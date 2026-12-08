@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NavGuard — Ground Control</title>
+  <title>NavGuard — Overview</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='oklch(13%25 0.005 250)'/%3E%3Ccircle cx='8' cy='8' r='5' fill='none' stroke='oklch(92%25 0.004 250)' stroke-width='2'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -12,23 +12,48 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="topbar-brand">navguard</div>
-    <div id="source-chip" class="source-chip mono" hidden></div>
-    <div class="topbar-spacer"></div>
-    <div class="topbar-meta mono">
-      <span id="top-target" class="ink" title="Target address">—</span>
-      <div id="stream-pills" class="stream-pills" aria-label="Link stream health">
-        <span id="stream-telem" class="stream-pill" title="Telemetry TX stream"><span class="muted">TLM</span> <span class="stream-val">—</span></span>
-        <span id="stream-decision" class="stream-pill" title="Decision RX stream"><span class="muted">DEC</span> <span class="stream-val">—</span></span>
-        <span id="stream-status" class="stream-pill" title="Status RX stream"><span class="muted">STA</span> <span class="stream-val">—</span></span>
+    <div class="topbar-row">
+      <div class="topbar-brand">navguard</div>
+      <div id="source-chip" class="source-chip mono" hidden></div>
+      <div id="top-state-badge" class="top-state-badge mono state-init" aria-live="polite" aria-atomic="true">
+        <span class="top-state-label">—</span>
       </div>
-      <span><span class="muted">uptime</span> <span id="top-uptime" class="ink">—</span></span>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-meta mono">
+        <span id="top-target" class="ink" title="Target address">—</span>
+        <div id="stream-pills" class="stream-pills" aria-label="Link stream health">
+          <span id="stream-telem" class="stream-pill" title="Telemetry TX stream"><span class="muted">TLM</span> <span class="stream-val">—</span></span>
+          <span id="stream-decision" class="stream-pill" title="Decision RX stream"><span class="muted">DEC</span> <span class="stream-val">—</span></span>
+          <span id="stream-status" class="stream-pill" title="Status RX stream"><span class="muted">STA</span> <span class="stream-val">—</span></span>
+        </div>
+        <span><span class="muted">uptime</span> <span id="top-uptime" class="ink">—</span></span>
+      </div>
+      <button id="btn-help" class="btn-help mono" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
+      <button id="btn-reset" class="btn-reset" type="button">OPERATOR RESET</button>
     </div>
-    <button id="btn-rec" class="btn-rec mono" type="button" aria-pressed="false" title="Toggle run recording">REC</button>
-    <button id="btn-replay" class="btn-tool mono" type="button" aria-expanded="false" title="Open replay panel">REPLAY</button>
-    <button id="btn-export" class="btn-tool mono" type="button" title="Export snapshot JSON and map PNG">EXPORT</button>
-    <button id="btn-help" class="btn-help mono" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
-    <button id="btn-reset" class="btn-reset" type="button">OPERATOR RESET</button>
+
+    <nav class="topbar-nav" aria-label="Dashboard views">
+      <div class="nav-tab">
+        <a class="nav-link" href="#overview" data-view="overview" aria-current="page">Overview</a>
+        <a class="nav-popout" href="#overview" target="_blank" rel="noopener" aria-label="Open Overview in new window" title="Open Overview in new window">↗</a>
+      </div>
+      <div class="nav-tab">
+        <a class="nav-link" href="#faults" data-view="faults">Faults</a>
+        <a class="nav-popout" href="#faults" target="_blank" rel="noopener" aria-label="Open Faults in new window" title="Open Faults in new window">↗</a>
+      </div>
+      <div class="nav-tab">
+        <a class="nav-link" href="#realtime" data-view="realtime">Real-time</a>
+        <a class="nav-popout" href="#realtime" target="_blank" rel="noopener" aria-label="Open Real-time in new window" title="Open Real-time in new window">↗</a>
+      </div>
+      <div class="nav-tab">
+        <a class="nav-link" href="#map" data-view="map">Map</a>
+        <a class="nav-popout" href="#map" target="_blank" rel="noopener" aria-label="Open Map in new window" title="Open Map in new window">↗</a>
+      </div>
+      <div class="nav-tab">
+        <a class="nav-link" href="#log" data-view="log">Log</a>
+        <a class="nav-popout" href="#log" target="_blank" rel="noopener" aria-label="Open Log in new window" title="Open Log in new window">↗</a>
+      </div>
+    </nav>
   </header>
 
   <div id="replay-strip" class="replay-strip mono" hidden>
@@ -63,145 +88,146 @@
     <input id="replay-scrub" class="replay-scrub" type="range" min="0" max="0" value="0" aria-label="Replay scrub slider" disabled>
   </div>
 
-  <main class="grid-shell">
-    <section class="panel-state">
-      <div class="section-label">SAFETY STATE</div>
-      <div class="state-live" aria-live="polite" aria-atomic="true">
-        <h1 id="state-word" class="state-word state-init">—</h1>
-        <div id="state-reason" class="state-reason mono">—</div>
-        <div id="active-fault-pill" class="active-fault-pill mono" hidden></div>
-        <div id="lockout-prompt" class="lockout-prompt mono" hidden>RECOVERY LOCKOUT reached — press OPERATOR RESET</div>
-      </div>
+  <main class="views-shell">
+    <section id="view-overview" class="view-section view-overview" data-view="overview" aria-label="Overview">
+      <div class="overview-grid">
+        <div class="panel-state">
+          <div class="section-label">SAFETY STATE</div>
+          <div class="state-live" aria-live="polite" aria-atomic="true">
+            <h1 id="state-word" class="state-word state-init">—</h1>
+            <div id="state-reason" class="state-reason mono">—</div>
+            <div id="active-fault-pill" class="active-fault-pill mono" hidden></div>
+            <div id="lockout-prompt" class="lockout-prompt mono" hidden>RECOVERY LOCKOUT reached — press OPERATOR RESET</div>
+          </div>
 
-      <div class="state-strip">
-        <div class="strip-cell">
-          <div class="strip-label">fallback</div>
-          <div id="state-fallback" class="strip-val mono">—</div>
-        </div>
-        <div class="strip-cell strip-cell-sep">
-          <div class="strip-label">next state</div>
-          <div id="state-next" class="strip-val mono">—</div>
-        </div>
-        <div class="strip-cell strip-cell-sep">
-          <div class="strip-label">restarts / 60 s</div>
-          <div id="state-restarts" class="strip-val mono">— of 3</div>
-        </div>
-      </div>
+          <div class="state-strip">
+            <div class="strip-cell">
+              <div class="strip-label">fallback</div>
+              <div id="state-fallback" class="strip-val mono">—</div>
+            </div>
+            <div class="strip-cell strip-cell-sep">
+              <div class="strip-label">next state</div>
+              <div id="state-next" class="strip-val mono">—</div>
+            </div>
+            <div class="strip-cell strip-cell-sep">
+              <div class="strip-label">restarts / 60 s</div>
+              <div id="state-restarts" class="strip-val mono">— of 3</div>
+            </div>
+          </div>
 
-      <div class="section-label recovery-head">RECOVERY CONDITIONS</div>
-      <div class="recovery-list mono">
-        <div class="recovery-row"><span>telemetry ≤ 500 ms</span><span id="rec-telem" class="muted">—</span></div>
-        <div class="recovery-row"><span>worker alive</span><span id="rec-worker" class="muted">—</span></div>
-        <div class="recovery-row"><span>heartbeat ≤ 250 ms</span><span id="rec-hb" class="muted">—</span></div>
-        <div class="recovery-row"><span>hold 1000 ms</span><span id="rec-hold" class="muted">—</span></div>
-        <div class="hold-track"><div id="rec-hold-bar" class="hold-fill"></div></div>
+          <div class="section-label recovery-head">RECOVERY CONDITIONS</div>
+          <div class="recovery-list mono">
+            <div class="recovery-row"><span>telemetry ≤ 500 ms</span><span id="rec-telem" class="muted">—</span></div>
+            <div class="recovery-row"><span>worker alive</span><span id="rec-worker" class="muted">—</span></div>
+            <div class="recovery-row"><span>heartbeat ≤ 250 ms</span><span id="rec-hb" class="muted">—</span></div>
+            <div class="recovery-row"><span>hold 1000 ms</span><span id="rec-hold" class="muted">—</span></div>
+            <div class="hold-track"><div id="rec-hold-bar" class="hold-fill"></div></div>
+          </div>
+        </div>
+
+        <div class="panel-telemetry">
+          <div class="section-head">
+            <span class="section-label">STATE TIMELINE</span>
+            <span class="mono muted section-note">last 10 s</span>
+          </div>
+          <div id="timeline-bar" class="timeline-bar" role="img" aria-label="State timeline for the last 10 seconds"></div>
+          <div id="timeline-labels" class="timeline-labels mono muted"></div>
+
+          <div class="section-head gate-head">
+            <span class="section-label">COMMAND GATE</span>
+            <span class="mono muted section-note">planner (untrusted) → QNX safety island → actuators</span>
+          </div>
+          <div class="gate-table-scroll">
+            <div class="gate-table mono">
+              <div class="gate-cell gate-hdr"></div>
+              <div class="gate-cell gate-hdr">vx m/s</div>
+              <div class="gate-cell gate-hdr">vy m/s</div>
+              <div class="gate-cell gate-hdr">vz m/s</div>
+              <div class="gate-cell gate-hdr">yaw rad/s</div>
+              <div class="gate-cell gate-hdr">decision</div>
+
+              <div class="gate-cell gate-row-start muted">proposed</div>
+              <div id="gp-vx" class="gate-cell">—</div>
+              <div id="gp-vy" class="gate-cell">—</div>
+              <div id="gp-vz" class="gate-cell">—</div>
+              <div id="gp-yaw" class="gate-cell">—</div>
+              <div class="gate-cell gate-dec muted">from planner</div>
+
+              <div class="gate-cell gate-row-start muted">accepted</div>
+              <div id="ga-vx" class="gate-cell">—</div>
+              <div id="ga-vy" class="gate-cell">—</div>
+              <div id="ga-vz" class="gate-cell">—</div>
+              <div id="ga-yaw" class="gate-cell">—</div>
+              <div id="ga-dec" class="gate-cell gate-dec"><span id="ga-dec-badge" class="gate-badge" hidden></span><span id="ga-dec-text">—</span></div>
+            </div>
+          </div>
+
+          <div class="gauges-grid">
+            <div class="gauge-card">
+              <div class="gauge-label">telemetry age</div>
+              <div class="gauge-val mono"><span id="g-telem-val">—</span> <span class="gauge-limit">/ 500 ms</span></div>
+              <div class="gauge-track"><div id="g-telem-bar" class="gauge-fill"></div></div>
+              <svg id="g-telem-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </div>
+            <div class="gauge-card">
+              <div class="gauge-label">heartbeat</div>
+              <div class="gauge-val mono"><span id="g-hb-val">—</span> <span class="gauge-limit">/ 250 ms</span></div>
+              <div class="gauge-track"><div id="g-hb-bar" class="gauge-fill"></div></div>
+              <svg id="g-hb-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </div>
+            <div class="gauge-card">
+              <div class="gauge-label">gps quality</div>
+              <div class="gauge-val mono"><span id="g-gps-val">—</span> <span class="gauge-limit">≥ 50</span></div>
+              <div class="gauge-track"><div id="g-gps-bar" class="gauge-fill"></div></div>
+              <svg id="g-gps-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </div>
+            <div class="gauge-card">
+              <div class="gauge-label">nav confidence</div>
+              <div class="gauge-val mono"><span id="g-conf-val">—</span> <span class="gauge-limit">≥ 60</span></div>
+              <div class="gauge-track"><div id="g-conf-bar" class="gauge-fill"></div></div>
+              <svg id="g-conf-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="panel-telemetry">
-      <div class="section-head">
-        <span class="section-label">STATE TIMELINE</span>
-        <span class="mono muted section-note">last 10 s</span>
-      </div>
-      <div id="timeline-bar" class="timeline-bar" role="img" aria-label="State timeline for the last 10 seconds"></div>
-      <div id="timeline-labels" class="timeline-labels mono muted"></div>
-
-      <div class="section-head gate-head">
-        <span class="section-label">COMMAND GATE</span>
-        <span class="mono muted section-note">planner (untrusted) → QNX safety island → actuators</span>
-      </div>
-      <div class="gate-table-scroll">
-        <div class="gate-table mono">
-          <div class="gate-cell gate-hdr"></div>
-          <div class="gate-cell gate-hdr">vx m/s</div>
-          <div class="gate-cell gate-hdr">vy m/s</div>
-          <div class="gate-cell gate-hdr">vz m/s</div>
-          <div class="gate-cell gate-hdr">yaw rad/s</div>
-          <div class="gate-cell gate-hdr">decision</div>
-
-          <div class="gate-cell gate-row-start muted">proposed</div>
-          <div id="gp-vx" class="gate-cell">—</div>
-          <div id="gp-vy" class="gate-cell">—</div>
-          <div id="gp-vz" class="gate-cell">—</div>
-          <div id="gp-yaw" class="gate-cell">—</div>
-          <div class="gate-cell gate-dec muted">from planner</div>
-
-          <div class="gate-cell gate-row-start muted">accepted</div>
-          <div id="ga-vx" class="gate-cell">—</div>
-          <div id="ga-vy" class="gate-cell">—</div>
-          <div id="ga-vz" class="gate-cell">—</div>
-          <div id="ga-yaw" class="gate-cell">—</div>
-          <div id="ga-dec" class="gate-cell gate-dec"><span id="ga-dec-badge" class="gate-badge" hidden></span><span id="ga-dec-text">—</span></div>
+    <section id="view-faults" class="view-section view-faults" data-view="faults" aria-label="Faults" hidden>
+      <div class="faults-layout">
+        <div class="panel-faults">
+          <div class="section-head fault-head">
+            <span class="section-label">FAULT BENCH</span>
+            <span class="mono muted section-note">ms · keys 1–0</span>
+          </div>
+          <div class="fault-actions">
+            <button id="btn-run-suite" class="btn-tool mono" type="button">RUN SUITE</button>
+            <button id="btn-stop-suite" class="btn-tool btn-tool-stop mono" type="button" hidden>STOP SUITE</button>
+            <button id="btn-lockout-drill" class="btn-tool mono" type="button">LOCKOUT DRILL</button>
+            <span id="readiness-line" class="readiness-line mono section-note">NOT READY · awaiting link</span>
+            <span id="suite-wait-note" class="mono state-degraded section-note" hidden></span>
+          </div>
+          <div class="fault-legend mono muted" aria-label="Fault stage legend">
+            <span><span class="ink">■</span> reached</span>
+            <span><span class="state-failsafe">×</span> failed</span>
+            <span>— not reached</span>
+          </div>
+          <div class="fault-table-scroll">
+            <div id="fault-list" class="fault-table-body mono"></div>
+          </div>
         </div>
-      </div>
 
-      <div class="gauges-grid">
-        <div class="gauge-card">
-          <div class="gauge-label">telemetry age</div>
-          <div class="gauge-val mono"><span id="g-telem-val">—</span> <span class="gauge-limit">/ 500 ms</span></div>
-          <div class="gauge-track"><div id="g-telem-bar" class="gauge-fill"></div></div>
-          <svg id="g-telem-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
-        </div>
-        <div class="gauge-card">
-          <div class="gauge-label">heartbeat</div>
-          <div class="gauge-val mono"><span id="g-hb-val">—</span> <span class="gauge-limit">/ 250 ms</span></div>
-          <div class="gauge-track"><div id="g-hb-bar" class="gauge-fill"></div></div>
-          <svg id="g-hb-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
-        </div>
-        <div class="gauge-card">
-          <div class="gauge-label">gps quality</div>
-          <div class="gauge-val mono"><span id="g-gps-val">—</span> <span class="gauge-limit">≥ 50</span></div>
-          <div class="gauge-track"><div id="g-gps-bar" class="gauge-fill"></div></div>
-          <svg id="g-gps-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
-        </div>
-        <div class="gauge-card">
-          <div class="gauge-label">nav confidence</div>
-          <div class="gauge-val mono"><span id="g-conf-val">—</span> <span class="gauge-limit">≥ 60</span></div>
-          <div class="gauge-track"><div id="g-conf-bar" class="gauge-fill"></div></div>
-          <svg id="g-conf-spark" class="gauge-spark" viewBox="0 0 120 20" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div id="suite-summary" class="suite-summary" hidden>
+          <div class="section-head">
+            <span class="section-label">SUITE SUMMARY</span>
+            <span id="suite-total" class="mono section-note">—</span>
+          </div>
+          <div id="suite-rows" class="suite-rows mono"></div>
         </div>
       </div>
     </section>
 
-    <section class="panel-faults">
-      <div class="section-head fault-head">
-        <span class="section-label">FAULT BENCH</span>
-        <span class="mono muted section-note">ms · keys 1–0</span>
-      </div>
-      <div class="fault-actions">
-        <button id="btn-run-suite" class="btn-tool mono" type="button">RUN SUITE</button>
-        <button id="btn-stop-suite" class="btn-tool btn-tool-stop mono" type="button" hidden>STOP SUITE</button>
-        <button id="btn-lockout-drill" class="btn-tool mono" type="button">LOCKOUT DRILL</button>
-        <span id="readiness-line" class="readiness-line mono section-note">NOT READY · awaiting link</span>
-        <span id="suite-wait-note" class="mono state-degraded section-note" hidden></span>
-      </div>
-      <div class="fault-legend mono muted" aria-label="Fault stage legend">
-        <span><span class="ink">■</span> reached</span>
-        <span><span class="state-failsafe">×</span> failed</span>
-        <span>— not reached</span>
-      </div>
-      <div class="fault-table-scroll">
-        <div id="fault-list" class="fault-table-body mono"></div>
-      </div>
-      <div id="suite-summary" class="suite-summary" hidden>
-        <div class="section-head">
-          <span class="section-label">SUITE SUMMARY</span>
-          <span id="suite-total" class="mono section-note">—</span>
-        </div>
-        <div id="suite-rows" class="suite-rows mono"></div>
-      </div>
-    </section>
-
-    <section class="panel-ops">
-      <div class="section-head">
-        <span class="section-label">FLIGHT PATH</span>
-        <span id="map-coords" class="mono muted section-note">N — · E — · ALT —</span>
-      </div>
-      <div class="map-wrap">
-        <canvas id="map-canvas" width="400" height="260"></canvas>
-      </div>
-
-      <div class="ops-mid-row">
+    <section id="view-realtime" class="view-section view-realtime" data-view="realtime" aria-label="Real-time" hidden>
+      <div class="realtime-grid">
         <div class="panel-realtime">
           <div class="section-head">
             <span class="section-label">REAL-TIME</span>
@@ -245,31 +271,60 @@
           <div id="rt-unavailable" class="mono muted rt-unavail" hidden>QNX loop timing unavailable on stand-in</div>
         </div>
 
-        <div class="panel-procs">
-          <div class="section-head">
-            <span class="section-label">QNX PROCESSES</span>
-            <span id="procs-note" class="mono section-note advisory">awaiting QNX target</span>
+        <div class="realtime-side">
+          <div class="panel-procs">
+            <div class="section-head">
+              <span class="section-label">QNX PROCESSES</span>
+              <span id="procs-note" class="mono section-note advisory">awaiting QNX target</span>
+            </div>
+            <div id="procs-grid" class="procs-grid mono">
+              <span class="muted">process</span>
+              <span class="muted">pid</span>
+              <span class="muted">prio</span>
+              <span class="muted">loop p99</span>
+              <span>safety_rm</span><span>—</span><span>FIFO —</span><span>—</span>
+              <span>telemetry</span><span>—</span><span>—</span><span>—</span>
+              <span>estimator</span><span>—</span><span>—</span><span>—</span>
+              <span>supervisor</span><span>—</span><span>—</span><span>—</span>
+            </div>
           </div>
-          <div id="procs-grid" class="procs-grid mono">
-            <span class="muted">process</span>
-            <span class="muted">pid</span>
-            <span class="muted">prio</span>
-            <span class="muted">loop p99</span>
-            <span>safety_rm</span><span>—</span><span>FIFO —</span><span>—</span>
-            <span>telemetry</span><span>—</span><span>—</span><span>—</span>
-            <span>estimator</span><span>—</span><span>—</span><span>—</span>
-            <span>supervisor</span><span>—</span><span>—</span><span>—</span>
+
+          <div id="rt-histogram-panel" class="panel-histogram">
+            <div class="section-head">
+              <span class="section-label">LATENCY HISTOGRAM</span>
+              <span class="mono section-note advisory">awaiting QNX target</span>
+            </div>
+            <div id="rt-histogram-placeholder" class="histogram-placeholder mono muted">awaiting QNX target</div>
           </div>
         </div>
       </div>
+    </section>
 
+    <section id="view-map" class="view-section view-map" data-view="map" aria-label="Map" hidden>
+      <div class="section-head">
+        <span class="section-label">FLIGHT PATH</span>
+        <span id="map-coords" class="mono muted section-note">N — · E — · ALT —</span>
+      </div>
+      <div class="map-wrap">
+        <canvas id="map-canvas" width="800" height="600"></canvas>
+      </div>
+    </section>
+
+    <section id="view-log" class="view-section view-log" data-view="log" aria-label="Log" hidden>
       <div class="section-head events-head">
-        <span class="section-label">EVENTS</span>
-        <div id="event-filters" class="event-filters mono" role="group" aria-label="Filter events by severity">
-          <button type="button" class="filter-chip" data-filter="ALL" aria-pressed="true">ALL</button>
-          <button type="button" class="filter-chip" data-filter="ALARM" aria-pressed="false">ALARM</button>
-          <button type="button" class="filter-chip" data-filter="WARN" aria-pressed="false">WARN</button>
-          <button type="button" class="filter-chip" data-filter="INFO" aria-pressed="false">INFO</button>
+        <div class="events-head-left">
+          <span class="section-label">EVENTS</span>
+          <div id="event-filters" class="event-filters mono" role="group" aria-label="Filter events by severity">
+            <button type="button" class="filter-chip" data-filter="ALL" aria-pressed="true">ALL</button>
+            <button type="button" class="filter-chip" data-filter="ALARM" aria-pressed="false">ALARM</button>
+            <button type="button" class="filter-chip" data-filter="WARN" aria-pressed="false">WARN</button>
+            <button type="button" class="filter-chip" data-filter="INFO" aria-pressed="false">INFO</button>
+          </div>
+        </div>
+        <div class="log-tools">
+          <button id="btn-rec" class="btn-rec mono" type="button" aria-pressed="false" title="Toggle run recording">REC</button>
+          <button id="btn-replay" class="btn-tool mono" type="button" aria-expanded="false" title="Open replay panel">REPLAY</button>
+          <button id="btn-export" class="btn-tool mono" type="button" title="Export snapshot JSON and map PNG">EXPORT</button>
         </div>
       </div>
       <div id="event-log" class="event-log mono"></div>
@@ -283,9 +338,11 @@
         <button id="btn-help-close" class="btn-tool mono" type="button" aria-label="Close help">Esc</button>
       </div>
       <dl class="help-list mono">
-        <dt>1 – 9, 0</dt><dd>Trigger bench faults (F01 – F14)</dd>
+        <dt>Alt+1 – 5</dt><dd>Switch views (Overview, Faults, Real-time, Map, Log)</dd>
+        <dt>G then O/F/R/M/L</dt><dd>Go to Overview / Faults / Real-time / Map / Log</dd>
+        <dt>1 – 9, 0</dt><dd>Trigger bench faults (F01 – F14) on #faults</dd>
         <dt>R</dt><dd>Operator reset (only in RECOVERY LOCKOUT, with confirm)</dd>
-        <dt>S</dt><dd>Run fault suite</dd>
+        <dt>S</dt><dd>Run fault suite (on #faults)</dd>
         <dt>Space</dt><dd>Play / pause during replay</dd>
         <dt>?</dt><dd>Toggle this help overlay</dd>
         <dt>Esc</dt><dd>Close overlay</dd>

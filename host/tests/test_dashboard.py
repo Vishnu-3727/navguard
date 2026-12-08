@@ -685,6 +685,14 @@ class DashboardTest(unittest.TestCase):
         ):
             self.assertIn(marker, body)
 
+    def test_multi_view_sections_and_nav_links_present(self):
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode("utf-8")
+        for view_name in ("overview", "faults", "realtime", "map", "log"):
+            self.assertIn(f'id="view-{view_name}"', body)
+            self.assertIn(f'href="#{view_name}"', body)
+
 
 if __name__ == "__main__":
     unittest.main()
