@@ -24,7 +24,8 @@ typedef struct {
 enum ng_seq_result {
     NG_SEQ_OK        = 0,
     NG_SEQ_DUPLICATE = 1,
-    NG_SEQ_OLD       = 2
+    NG_SEQ_OLD       = 2,
+    NG_SEQ_STALE     = 3
 };
 
 /*
@@ -35,6 +36,18 @@ enum ng_seq_result {
  * older one. Rejected packets never advance the tracker.
  */
 int ng_seq_check(ng_seq_tracker_t *t, uint32_t seq);
+
+/*
+ * Check the sender timestamp against the last accepted packet.
+ * Returns NG_SEQ_STALE when the tracker has a last packet and its last_t_us is
+ * more than NG_STALE_SENDER_US behind t_us (exactly 500 ms is still fresh).
+ * Returns NG_SEQ_OK otherwise, including when t_us is newer (a packet never
+ * goes stale by moving forward) and when the tracker is empty.
+ *
+ * The tracker is read-only here: on NG_SEQ_OK the caller records the accepted
+ * packet with ng_seq_check and stores its t_us in t->last_t_us.
+ */
+int ng_freshness_check(const ng_seq_tracker_t *t, uint64_t t_us);
 
 /*
  * Check telemetry field ranges.

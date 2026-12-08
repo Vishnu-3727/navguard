@@ -17,6 +17,11 @@
 /* Telemetry older than 500 ms -> FAILSAFE. */
 #define NG_TELEM_STALE_NS NG_MS_TO_NS(500u)
 
+/* Sender timestamp freshness: a packet whose sender clock is more than
+ * 500 ms behind the last accepted packet is stale (microseconds, because the
+ * wire header carries t_us). Exactly 500 ms is still fresh. */
+#define NG_STALE_SENDER_US 500000ull
+
 /* Worker heartbeat older than 250 ms -> FAILSAFE. */
 #define NG_HB_STALE_NS NG_MS_TO_NS(250u)
 

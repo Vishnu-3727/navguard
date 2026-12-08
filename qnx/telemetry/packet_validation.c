@@ -5,6 +5,7 @@
 
 #include <math.h>
 
+#include "ng_config.h"
 #include "packet_validation.h"
 
 /* Half the sequence space: a forward distance at least this large is
@@ -50,6 +51,22 @@ int ng_seq_check(ng_seq_tracker_t *t, uint32_t seq)
         return NG_SEQ_OLD;
 
     t->last_seq = seq;
+    return NG_SEQ_OK;
+}
+
+int ng_freshness_check(const ng_seq_tracker_t *t, uint64_t t_us)
+{
+    if (t == NULL || !t->have_last)
+        return NG_SEQ_OK;
+
+    /* A newer sender timestamp is always fresh; the unsigned subtraction
+     * would otherwise underflow and look enormous. */
+    if (t->last_t_us <= t_us)
+        return NG_SEQ_OK;
+
+    if ((t->last_t_us - t_us) > NG_STALE_SENDER_US)
+        return NG_SEQ_STALE;
+
     return NG_SEQ_OK;
 }
 

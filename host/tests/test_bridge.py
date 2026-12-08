@@ -105,23 +105,66 @@ class BridgeCase(unittest.TestCase):
         self.assertIsNotNone(status, "no status with the dev banner")
         self.assertIn("DEV STAND-IN (not QNX)", status)
 
-    def test_fault_runner_marks_dev_stand_in(self):
-        results = fault_runner.run_faults(
-            self.bridge, self.target, label="dev-stand-in"
+    def test_f01_stale_sender_timestamp_is_rejected(self):
+        self.warm(15)
+        newest = self.target.last_telem_us
+        self.assertIsNotNone(newest, "no accepted telemetry during warm-up")
+        before = self.target.stats["stale_rejected"]
+        self.bridge.send_telemetry(
+            Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                      flight_mode=ngproto.MODE_MISSION),
+            t_us=newest - 600_000,
         )
-        self.assertEqual(len(results), 15)
+        self.assertTrue(
+            self.target.wait_until(
+                lambda: self.target.stats["stale_rejected"] > before,
+                timeout=TIMEOUT,
+            ),
+            "600 ms old sender timestamp was not rejected as stale",
+        )
+
+    def test_f09_out_of_order_telemetry_is_rejected(self):
+        self.warm(15)
+        before = self.target.stats["old_rejected"]
+        base = self.bridge.telemetry_seq
+        telemetry = Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                              flight_mode=ngproto.MODE_MISSION)
+        self.bridge.send_telemetry(telemetry, t_us=self.t_us + 100_000,
+                                   seq=base + 2)
+        self.bridge.send_telemetry(telemetry, t_us=self.t_us + 100_000,
+                                   seq=base + 1)
+        self.assertTrue(
+            self.target.wait_until(
+                lambda: self.target.stats["old_rejected"] > before,
+                timeout=TIMEOUT,
+            ),
+            "n+1 arriving after n+2 was not rejected as old",
+        )
+
+    def test_fault_runner_labels_from_status(self):
+        results = fault_runner.run_faults(self.bridge, self.target)
+        self.assertEqual(len(results), 18)
         ids = [r["id"] for r in results]
-        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 16)])
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 19)])
         for result in results:
             self.assertEqual(result["target"], "dev-stand-in")
             self.assertIn(result["outcome"], ("pass", "fail", "inconclusive"))
+            self.assertIn("detect_ms", result)
+            self.assertIn("recovery_ms", result)
         by_id = {r["id"]: r for r in results}
-        self.assertEqual(by_id["F05"]["outcome"], "pass")
-        self.assertEqual(by_id["F08"]["outcome"], "pass")
+        for fault_id in ("F05", "F08", "F09", "F10", "F18"):
+            self.assertEqual(by_id[fault_id]["outcome"], "pass", fault_id)
+        self.assertEqual(
+            [r["id"] for r in results if r["outcome"] == "pass"], ids
+        )
 
-    def test_dry_list_prints_f01_to_f15(self):
+    def test_label_option_is_not_accepted(self):
+        with self.assertRaises(SystemExit):
+            fault_runner.main(["--dry-list", "--label", "lies"])
+
+    def test_dry_list_prints_f01_to_f18(self):
         text = fault_runner.format_dry_list()
-        for i in range(1, 16):
+        for i in range(1, 19):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
 

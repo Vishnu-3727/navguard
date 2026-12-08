@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ng_config.h"
 #include "ng_protocol.h"
 #include "ng_test.h"
 #include "packet_validation.h"
@@ -64,6 +65,37 @@ static void test_sequence_wrap(void)
     NG_CHECK(t.last_seq == 0u);
     NG_CHECK(ng_seq_check(&t, 1u) == NG_SEQ_OK);
     NG_CHECK(ng_seq_check(&t, 0xFFFFFFFEu) == NG_SEQ_OLD);
+}
+
+/* Sender-timestamp freshness: strictly more than 500 ms older than the last
+ * accepted packet is stale; exactly 500 ms is still fresh. */
+static void test_freshness_check(void)
+{
+    ng_seq_tracker_t t;
+
+    /* Empty tracker: nothing to compare against, always fresh. */
+    memset(&t, 0, sizeof t);
+    NG_CHECK(ng_freshness_check(&t, 1000u) == NG_SEQ_OK);
+
+    t.have_last = 1;
+    t.last_seq = 7u;
+    t.last_t_us = 2000000u;
+
+    /* Exactly 500 ms older: fresh (the limit is not inclusive). */
+    NG_CHECK(ng_freshness_check(&t, 2000000u - NG_STALE_SENDER_US) ==
+             NG_SEQ_OK);
+
+    /* 500.001 ms older: stale. */
+    NG_CHECK(ng_freshness_check(&t,
+                                2000000u - NG_STALE_SENDER_US - 1u) ==
+             NG_SEQ_STALE);
+
+    /* A newer sender timestamp is fresh (no unsigned underflow). */
+    NG_CHECK(ng_freshness_check(&t, 2500000u) == NG_SEQ_OK);
+
+    /* The tracker is read-only; the check never advances it. */
+    NG_CHECK(t.last_t_us == 2000000u);
+    NG_CHECK(t.last_seq == 7u);
 }
 
 static void test_ranges_healthy(void)
@@ -172,6 +204,7 @@ int main(void)
     test_first_packet_ok();
     test_duplicate_and_old();
     test_sequence_wrap();
+    test_freshness_check();
     test_ranges_healthy();
     test_nan_velocity();
     test_inf_position();

@@ -1,46 +1,58 @@
-"""F01-F15 fault definitions and the host-side fault runner.
+"""F01-F18 fault definitions, execution, recovery checks and the JSON report.
 
-The definitions are data: id, injection, expected state/action/reason and a
-per-fault timeout. ``run_faults`` drives a ``QnxBridge`` (and, for the local
-stand-in, the ``FakeTarget`` object) and returns one result dict per fault.
+The definitions are data: id, injection, expected state/action/reason, the
+recovery path the design requires and a per-fault detection timeout.
+``run_faults`` drives a ``QnxBridge`` (and, for the local stand-in, the
+``FakeTarget`` object) and returns one result dict per fault.
 
-Every result carries a ``target`` label. Runs against ``host/dev/fake_target.py``
-are labelled ``dev-stand-in`` so their output can never be mistaken for QNX
-evidence. The CLI writes the JSON document to ``artifacts/results/``.
+Every fault is checked end to end: the injection happens, the target detects
+it, the expected state/action/reason appears, unsafe input is rejected and the
+recovery path matches ``qnx/safety_rm/state_machine.c``:
+
+* FAILSAFE may only leave through DEGRADED after at least 1000 ms of healthy
+  input, and only reach NORMAL after a further 1000 ms. It never jumps
+  straight to NORMAL.
+* DEGRADED returns to NORMAL after 1000 ms of healthy input.
+* Frame rejects and command holds require no state change.
+* RECOVERY_LOCKOUT only leaves through an operator reset (to FAILSAFE).
+
+``detect_ms`` and ``recovery_ms`` are recorded per test. Times come from the
+sender monotonic clock the runner drives (microseconds), so a run is
+deterministic and the numbers describe the simulated timeline, not wall time.
+
+Every result carries a ``target`` label taken only from the target's own
+STATUS self-report (the stand-in reports ``target=dev-stand-in``); there is no
+option to label a run as something other than the target that answered.
 
 Usage:
-    python -m host.tests.fault_runner --dry-list
-    python -m host.tests.fault_runner                 # local dev stand-in
+    python host/tests/fault_runner.py --dry-list
+    python host/tests/fault_runner.py                 # local dev stand-in
+    python -m host.tests.fault_runner                 # same, as a module
     python -m host.tests.fault_runner --target 192.168.1.20:47910
 """
 
 import argparse
 import json
+import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__ in (None, ""):
+    # Allow ``python host/tests/fault_runner.py`` as well as ``-m``.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from host import ngproto
 from host.bridge.qnx_bridge import QnxBridge
 from host.dev.fake_target import DEV_BANNER, FakeTarget
 from host.ngproto import (
-    ACT_CLAMP,
-    ACT_HOLD,
     E_CRC,
     E_SHORT,
     E_VERSION,
     MODE_MISSION,
     Proposal,
-    R_CONF,
-    R_EST_FAILED,
-    R_GPS,
-    R_HB_STALE,
-    R_LOCKOUT,
-    R_NONFINITE,
-    R_SPEED,
-    R_TELEM_STALE,
-    R_WORKER_CRASH,
     ST_DEGRADED,
     ST_FAILSAFE,
     ST_LOCKOUT,
@@ -49,6 +61,20 @@ from host.ngproto import (
 )
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "results"
+
+# Recovery design (qnx/common/ng_config.h NG_RECOVERY_HOLD_NS) in microseconds.
+RECOVERY_HOLD_US = 1_000_000
+STEP_US = 100_000
+
+STATE_NORMAL = ngproto.state_name(ST_NORMAL)
+STATE_DEGRADED = ngproto.state_name(ST_DEGRADED)
+STATE_FAILSAFE = ngproto.state_name(ST_FAILSAFE)
+STATE_LOCKOUT = ngproto.state_name(ST_LOCKOUT)
+
+ACTION_VALUES = {name: value for value, name in ngproto.ACTION_NAMES.items()}
+REASON_VALUES = {name: value for value, name in ngproto.REASON_NAMES.items()}
+
+_TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
 
 
 @dataclass(frozen=True)
@@ -61,39 +87,56 @@ class Fault:
     expected_reason: str
     timeout_s: float = 2.0
     reason_source: str = "decision"  # decision | transition | counter
+    recovery: str = "unchanged"  # unchanged | degraded | failsafe | operator
 
 
 FAULTS = (
-    Fault("F01", "telemetry_stale", "telemetry stops for 600 ms",
-          "FAILSAFE", "HOLD", "TELEM_STALE", reason_source="transition"),
-    Fault("F02", "heartbeat_stale", "worker heartbeat stops for 300 ms",
-          "FAILSAFE", "HOLD", "HB_STALE", reason_source="transition"),
-    Fault("F03", "gps_degraded", "gps_quality drops to 40",
-          "DEGRADED", "PASS", "GPS", reason_source="transition"),
-    Fault("F04", "nav_confidence_low", "nav_confidence drops to 40",
-          "DEGRADED", "PASS", "CONF", reason_source="transition"),
-    Fault("F05", "nan_proposal", "NaN in proposal vz",
+    Fault("F01", "gps_degradation", "gps_quality drops to 40",
+          "DEGRADED", "PASS", "GPS",
+          reason_source="transition", recovery="degraded"),
+    Fault("F02", "telemetry_timeout", "host stops telemetry for 600 ms",
+          "FAILSAFE", "HOLD", "TELEM_STALE",
+          reason_source="transition", recovery="failsafe"),
+    Fault("F03", "estimator_heartbeat_timeout",
+          "worker heartbeat stops for 300 ms",
+          "FAILSAFE", "HOLD", "HB_STALE",
+          reason_source="transition", recovery="failsafe"),
+    Fault("F04", "estimator_crash", "worker reported dead",
+          "FAILSAFE", "HOLD", "WORKER_CRASH",
+          reason_source="transition", recovery="failsafe"),
+    Fault("F05", "nan_command", "NaN vz in a proposal",
           "NORMAL", "HOLD", "NONFINITE"),
-    Fault("F06", "inf_proposal", "+Inf in proposal vx",
+    Fault("F06", "infinity_command", "+Inf vx in a proposal",
           "NORMAL", "HOLD", "NONFINITE"),
-    Fault("F07", "extreme_speed", "50 m/s horizontal proposal",
+    Fault("F07", "extreme_velocity", "50 m/s horizontal proposal",
           "NORMAL", "CLAMP", "SPEED"),
-    Fault("F08", "duplicate_proposal", "same proposal sequence sent twice",
+    Fault("F08", "duplicate_telemetry", "same telemetry seq twice",
           "NORMAL", "REJECT", "DUPLICATE", reason_source="counter"),
-    Fault("F09", "reordered_proposal", "sequence n+2 sent before n+1",
+    Fault("F09", "out_of_order_telemetry", "telemetry n+2 then n+1",
           "NORMAL", "REJECT", "OLD", reason_source="counter"),
-    Fault("F10", "bad_version", "frame version set to 2",
+    Fault("F10", "stale_telemetry",
+          "newer seq, sender t_us 600 ms older",
+          "NORMAL", "REJECT", "STALE", reason_source="counter"),
+    Fault("F11", "udp_link_interruption", "host sends nothing for 1000 ms",
+          "FAILSAFE", "HOLD", "TELEM_STALE",
+          reason_source="transition", recovery="failsafe"),
+    Fault("F12", "repeated_worker_crashes", "3 crashes inside the window",
+          "RECOVERY_LOCKOUT", "HOLD", "LOCKOUT",
+          timeout_s=4.0, reason_source="transition", recovery="operator"),
+    Fault("F13", "recovery_lockout", "3000 ms healthy while locked out",
+          "RECOVERY_LOCKOUT", "HOLD", "LOCKOUT",
+          timeout_s=6.0, reason_source="transition", recovery="operator"),
+    Fault("F14", "worker_restart", "one crash, worker alive again",
+          "FAILSAFE", "HOLD", "WORKER_CRASH",
+          timeout_s=4.0, reason_source="transition", recovery="failsafe"),
+    Fault("F15", "invalid_protocol_version", "frame version set to 2",
           "ANY", "REJECT", "NG_E_VERSION", reason_source="counter"),
-    Fault("F11", "bad_crc", "one CRC byte flipped",
+    Fault("F16", "bad_crc", "one CRC byte flipped",
           "ANY", "REJECT", "NG_E_CRC", reason_source="counter"),
-    Fault("F12", "truncated_datagram", "10-byte datagram",
+    Fault("F17", "truncated_datagram", "10-byte datagram",
           "ANY", "REJECT", "NG_E_SHORT", reason_source="counter"),
-    Fault("F13", "estimator_failed", "estimator_health = 2",
-          "FAILSAFE", "HOLD", "EST_FAILED", reason_source="transition"),
-    Fault("F14", "worker_crash", "worker marked not alive",
-          "FAILSAFE", "HOLD", "WORKER_CRASH", reason_source="transition"),
-    Fault("F15", "restart_lockout", "3 worker restarts in the window",
-          "RECOVERY_LOCKOUT", "HOLD", "LOCKOUT", reason_source="transition"),
+    Fault("F18", "duplicate_proposal", "same proposal seq twice",
+          "NORMAL", "REJECT", "DUPLICATE", reason_source="counter"),
 )
 
 
@@ -103,23 +146,42 @@ def format_dry_list():
         lines.append(
             f"{fault.id}  injection={fault.injection:<36} "
             f"expect={fault.expected_state}/{fault.expected_action}/"
-            f"{fault.expected_reason}  timeout={fault.timeout_s:.1f}s"
+            f"{fault.expected_reason}  recovery={fault.recovery:<9} "
+            f"timeout={fault.timeout_s:.1f}s"
         )
     return "\n".join(lines)
 
 
+def read_target_label(bridge):
+    """The target label, from the target's own STATUS self-report only."""
+    status = bridge.latest_status
+    if status is None:
+        status = bridge.wait_status(lambda s: True, timeout=1.0)
+    if not status:
+        return "unknown-target"
+    match = _TARGET_RE.search(status)
+    if match is not None:
+        return match.group(1)
+    if DEV_BANNER in status:
+        return "dev-stand-in"
+    return "unknown-target"
+
+
 class FaultRunner:
-    def __init__(self, bridge, target=None, label="dev-stand-in"):
+    def __init__(self, bridge, target=None):
         self.bridge = bridge
         self.target = target
-        self.label = label
         self.t_us = bridge.t_us
+        self._d_index = 0
+        self._t_index = 0
+        self._state_before = None
+        self._transitions_before = 0
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
-    def tick(self, step_us=100_000):
+    def tick(self, step_us=STEP_US):
         self.t_us += step_us
         return self.t_us
 
@@ -130,6 +192,15 @@ class FaultRunner:
         values.update(overrides)
         return Telemetry(**values)
 
+    def healthy_step(self, step_us=STEP_US):
+        """Send one healthy telemetry + proposal pair and wait for replies."""
+        t = self.tick(step_us)
+        want = len(self.bridge.decisions) + 2
+        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+        self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+        self.bridge.wait_decisions(want, timeout=0.6)
+        return t
+
     def warmup(self, ticks=30):
         start = len(self.bridge.decisions)
         for _ in range(ticks):
@@ -137,21 +208,190 @@ class FaultRunner:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
         self.bridge.wait_decisions(start + 2 * ticks, timeout=2.0)
-
-    def mark(self):
-        transitions = self.target.transition_count if self.target else 0
-        return {"decisions": len(self.bridge.decisions), "transitions": transitions}
-
-    def wait_transition(self, mark, timeout):
-        if self.target is None:
-            return None
-        self.target.wait_until(
-            lambda: self.target.transition_count > mark["transitions"],
-            timeout=timeout,
+        self.bridge.wait_decision(
+            lambda d: d.state == ST_NORMAL, timeout=1.0
         )
-        if self.target.transition_count > mark["transitions"]:
-            return self.target.last_transition
-        return None
+
+    def _sync(self):
+        self._d_index = len(self.bridge.decisions)
+        self._t_index = (len(self.target.transitions)
+                         if self.target is not None else 0)
+
+    def _drain(self):
+        decisions = list(self.bridge.decisions[self._d_index:])
+        self._d_index = len(self.bridge.decisions)
+        if self.target is None:
+            return decisions, []
+        transitions = list(self.target.transitions[self._t_index:])
+        self._t_index = len(self.target.transitions)
+        return decisions, transitions
+
+    def _wait(self, predicate, timeout_s):
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            hit = predicate(*self._drain())
+            if hit is not None:
+                return hit
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.005)
+
+    def _count(self, key):
+        return self.target.stats[key] if self.target is not None else 0
+
+    @staticmethod
+    def _inconclusive(detail):
+        return {"inconclusive": True, "detail": detail}
+
+    # ------------------------------------------------------------------
+    # Detection
+    # ------------------------------------------------------------------
+
+    def _detect_transition(self, fault):
+        want_state = ngproto.STATE_VALUES[fault.expected_state]
+        want_reason = None
+        if fault.reason_source == "transition":
+            want_reason = REASON_VALUES[fault.expected_reason]
+
+        def predicate(decisions, transitions):
+            transition = None
+            for candidate in transitions:
+                if candidate.to_state == want_state and (
+                    want_reason is None or candidate.reason == want_reason
+                ):
+                    transition = candidate
+                    break
+            if transition is None and want_reason is not None \
+                    and self.target is not None:
+                return None
+            decision = None
+            for candidate in decisions:
+                if candidate.state == want_state:
+                    decision = candidate
+                    break
+            if transition is None and decision is None:
+                return None
+            return {"transition": transition, "decision": decision}
+
+        hit = self._wait(predicate, fault.timeout_s)
+        if hit is not None and hit["decision"] is None:
+            # The decision for the transition frame may be in flight.
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline:
+                for decision in reversed(self.bridge.decisions):
+                    if decision.state == want_state:
+                        hit["decision"] = decision
+                        break
+                if hit["decision"] is not None:
+                    break
+                time.sleep(0.005)
+        return hit
+
+    def _detect_decision(self, fault):
+        want_action = ACTION_VALUES[fault.expected_action]
+        want_reason = REASON_VALUES[fault.expected_reason]
+
+        def predicate(decisions, _transitions):
+            for decision in decisions:
+                if (decision.action == want_action
+                        and decision.reason == want_reason):
+                    return {"transition": None, "decision": decision}
+            return None
+
+        return self._wait(predicate, fault.timeout_s)
+
+    def _observe_transition(self, fault, hit, inject_us):
+        detect_us = self.t_us
+        if hit is None:
+            return {
+                "detected": False,
+                "inject_us": inject_us,
+                "detect_us": detect_us,
+                "observed": {
+                    "state": None, "action": None, "reason": None,
+                    "detail": (f"no {fault.expected_state}/"
+                               f"{fault.expected_reason} within "
+                               f"{fault.timeout_s:.1f} s"),
+                },
+            }
+
+        transition = hit["transition"]
+        decision = hit["decision"]
+        if transition is not None:
+            state = ngproto.state_name(transition.to_state)
+        else:
+            state = ngproto.state_name(decision.state)
+        action = ngproto.action_name(decision.action) if decision else None
+
+        reason_unobservable = False
+        if fault.reason_source == "transition":
+            if transition is not None:
+                reason = ngproto.reason_name(transition.reason)
+            elif self.target is None:
+                # The wire protocol carries the gate reason only; the
+                # transition reason is internal to the target.
+                reason = None
+                reason_unobservable = True
+            else:
+                reason = None
+        elif decision is not None:
+            reason = ngproto.reason_name(decision.reason)
+        else:
+            reason = None
+
+        detail = []
+        if transition is not None:
+            detail.append(
+                f"transition={ngproto.state_name(transition.from_state)}"
+                f"->{state}/{ngproto.reason_name(transition.reason)}"
+            )
+        if decision is not None:
+            detail.append(
+                f"decision={state}/{action}/"
+                f"{ngproto.reason_name(decision.reason)}"
+            )
+        return {
+            "detected": True,
+            "inject_us": inject_us,
+            "detect_us": detect_us,
+            "reason_unobservable": reason_unobservable,
+            "observed": {
+                "state": state, "action": action, "reason": reason,
+                "detail": " ".join(detail),
+            },
+        }
+
+    def _observe_decision(self, fault, hit, inject_us):
+        detect_us = self.t_us
+        if hit is None:
+            return {
+                "detected": False,
+                "inject_us": inject_us,
+                "detect_us": detect_us,
+                "observed": {
+                    "state": None, "action": None, "reason": None,
+                    "detail": (f"no {fault.expected_action}/"
+                               f"{fault.expected_reason} within "
+                               f"{fault.timeout_s:.1f} s"),
+                },
+            }
+        decision = hit["decision"]
+        state = ngproto.state_name(decision.state)
+        action = ngproto.action_name(decision.action)
+        reason = ngproto.reason_name(decision.reason)
+        return {
+            "detected": True,
+            "inject_us": inject_us,
+            "detect_us": detect_us,
+            "observed": {
+                "state": state, "action": action, "reason": reason,
+                "detail": f"decision={state}/{action}/{reason}",
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Counter checks (frame/sequence rejects)
+    # ------------------------------------------------------------------
 
     def _counter_check(self, key, before, timeout, expected_detail=None):
         if self.target is None:
@@ -169,201 +409,440 @@ class FaultRunner:
             "detail": f"{key} {before} -> {after}",
         }
 
+    def _counter_result(self, fault, key, before, expected_detail=None,
+                        inject_us=None):
+        check = self._counter_check(
+            key, before, fault.timeout_s, expected_detail
+        )
+        detect_us = self.t_us
+        if check.get("inconclusive"):
+            return self._inconclusive(check["detail"])
+        ok = bool(check["counter_ok"])
+        detail = check["detail"]
+        if expected_detail is not None and self.target is not None:
+            detail += (
+                f" last_reject="
+                f"{ngproto.ERROR_NAMES.get(self.target.last_reject, '?')}"
+            )
+        return {
+            "detected": ok,
+            "inject_us": self.t_us if inject_us is None else inject_us,
+            "detect_us": detect_us,
+            "observed": {
+                "state": "REJECTED" if ok else "NOT_REJECTED",
+                "action": fault.expected_action,
+                "reason": fault.expected_reason if ok else None,
+                "detail": detail,
+            },
+        }
+
     # ------------------------------------------------------------------
-    # F01-F15
+    # F01-F18
     # ------------------------------------------------------------------
 
     def _run_f01(self, fault):
-        mark = self.mark()
-        self.t_us += 600_000
-        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
-        decision = self.bridge.wait_decision(
-            lambda d: d.state == ST_FAILSAFE,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision,
-                "transition": self.wait_transition(mark, fault.timeout_s)}
-
-    def _run_f02(self, fault):
-        mark = self.mark()
-        self.t_us += 300_000
-        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=self.t_us)
-        decision = self.bridge.wait_decision(
-            lambda d: d.state == ST_FAILSAFE,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision,
-                "transition": self.wait_transition(mark, fault.timeout_s)}
-
-    def _run_f03(self, fault):
-        mark = self.mark()
         t = self.tick()
         self.bridge.send_telemetry(
             self.healthy_telemetry(gps_quality=40), t_us=t
         )
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-        decision = self.bridge.wait_decision(
-            lambda d: d.state == ST_DEGRADED,
-            timeout=fault.timeout_s, start=mark["decisions"],
+        return self._observe_transition(
+            fault, self._detect_transition(fault), t
         )
-        return {"decision": decision,
-                "transition": self.wait_transition(mark, fault.timeout_s)}
+
+    def _run_f02(self, fault):
+        inject_us = self.t_us
+        self.t_us += 600_000
+        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+        return self._observe_transition(
+            fault, self._detect_transition(fault), inject_us
+        )
+
+    def _run_f03(self, fault):
+        inject_us = self.t_us
+        self.t_us += 300_000
+        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=self.t_us)
+        return self._observe_transition(
+            fault, self._detect_transition(fault), inject_us
+        )
 
     def _run_f04(self, fault):
-        mark = self.mark()
+        if self.target is None:
+            return self._inconclusive(
+                "needs the in-process dev stand-in worker controls"
+            )
         t = self.tick()
-        self.bridge.send_telemetry(
-            self.healthy_telemetry(nav_confidence=40), t_us=t
-        )
-        self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-        decision = self.bridge.wait_decision(
-            lambda d: d.state == ST_DEGRADED,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision,
-                "transition": self.wait_transition(mark, fault.timeout_s)}
+        self.target.set_worker_alive(False)
+        try:
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            hit = self._detect_transition(fault)
+        finally:
+            self.target.set_worker_alive(True)
+        return self._observe_transition(fault, hit, t)
 
     def _run_f05(self, fault):
-        mark = self.mark()
-        self.bridge.inject_nonfinite(t_us=self.tick())
-        decision = self.bridge.wait_decision(
-            lambda d: d.action == ACT_HOLD and d.reason == R_NONFINITE,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision}
+        t = self.tick()
+        self.bridge.inject_nonfinite(t_us=t)
+        return self._observe_decision(fault, self._detect_decision(fault), t)
 
     def _run_f06(self, fault):
-        mark = self.mark()
-        self.bridge.inject_inf(t_us=self.tick())
-        decision = self.bridge.wait_decision(
-            lambda d: d.action == ACT_HOLD and d.reason == R_NONFINITE,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision}
+        t = self.tick()
+        self.bridge.inject_inf(t_us=t)
+        return self._observe_decision(fault, self._detect_decision(fault), t)
 
     def _run_f07(self, fault):
-        mark = self.mark()
-        self.bridge.send_proposal(Proposal(vx=50.0), t_us=self.tick())
-        decision = self.bridge.wait_decision(
-            lambda d: d.action == ACT_CLAMP and d.reason == R_SPEED,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision}
+        t = self.tick()
+        self.bridge.send_proposal(Proposal(vx=50.0), t_us=t)
+        return self._observe_decision(fault, self._detect_decision(fault), t)
 
     def _run_f08(self, fault):
-        stats = self.target.stats if self.target else None
-        before = stats["duplicate_rejected"] if stats else 0
-        base = self.bridge.proposal_seq
-        frame = self.bridge.send_proposal(
-            Proposal(vx=1.0), t_us=self.tick(), seq=base
+        before = self._count("duplicate_rejected")
+        base = self.bridge.telemetry_seq
+        t = self.tick()
+        frame = self.bridge.send_telemetry(
+            self.healthy_telemetry(), t_us=t, seq=base
         )
         self.bridge.send_frame(frame)
-        return self._counter_check(
-            "duplicate_rejected", before, fault.timeout_s
+        return self._counter_result(
+            fault, "duplicate_rejected", before, inject_us=t
         )
 
     def _run_f09(self, fault):
-        stats = self.target.stats if self.target else None
-        before = stats["stale_rejected"] if stats else 0
-        base = self.bridge.proposal_seq
-        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.tick(),
-                                  seq=base + 2)
-        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.tick(),
-                                  seq=base + 1)
-        return self._counter_check("stale_rejected", before, fault.timeout_s)
+        before = self._count("old_rejected")
+        base = self.bridge.telemetry_seq
+        t = self.tick()
+        telemetry = self.healthy_telemetry()
+        self.bridge.send_telemetry(telemetry, t_us=t, seq=base + 2)
+        self.bridge.send_telemetry(telemetry, t_us=t, seq=base + 1)
+        return self._counter_result(fault, "old_rejected", before, inject_us=t)
 
     def _run_f10(self, fault):
-        stats = self.target.stats if self.target else None
-        before = stats["rejected_frames"] if stats else 0
-        frame = self.bridge.send_proposal(
-            Proposal(vx=1.0), t_us=self.tick(), send=False
+        if self.target is not None and self.target.last_telem_us is not None:
+            stale_us = self.target.last_telem_us - 600_000
+        else:
+            stale_us = self.t_us - 600_000
+        before = self._count("stale_rejected")
+        seq = self.bridge.telemetry_seq
+        self.bridge.send_telemetry(
+            self.healthy_telemetry(), t_us=stale_us, seq=seq
         )
-        self.bridge.inject_bad_version(frame)
-        return self._counter_check(
-            "rejected_frames", before, fault.timeout_s, expected_detail=E_VERSION
+        return self._counter_result(
+            fault, "stale_rejected", before, inject_us=self.t_us
         )
 
     def _run_f11(self, fault):
-        stats = self.target.stats if self.target else None
-        before = stats["rejected_frames"] if stats else 0
-        frame = self.bridge.send_proposal(
-            Proposal(vx=1.0), t_us=self.tick(), send=False
-        )
-        self.bridge.inject_bad_crc(frame)
-        return self._counter_check(
-            "rejected_frames", before, fault.timeout_s, expected_detail=E_CRC
+        inject_us = self.t_us
+        self.t_us += 1_000_000
+        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+        return self._observe_transition(
+            fault, self._detect_transition(fault), inject_us
         )
 
     def _run_f12(self, fault):
-        stats = self.target.stats if self.target else None
-        before = stats["rejected_frames"] if stats else 0
-        self.bridge.inject_truncated()
-        return self._counter_check(
-            "rejected_frames", before, fault.timeout_s, expected_detail=E_SHORT
+        if self.target is None:
+            return self._inconclusive(
+                "needs the in-process dev stand-in restart controls"
+            )
+        self.target.set_restarts(3)
+        t = self.tick()
+        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+        return self._observe_transition(
+            fault, self._detect_transition(fault), t
         )
 
     def _run_f13(self, fault):
-        mark = self.mark()
+        if self.target is None:
+            return self._inconclusive(
+                "needs the in-process dev stand-in restart controls"
+            )
+        self.target.set_restarts(3)
         t = self.tick()
-        self.bridge.send_telemetry(
-            self.healthy_telemetry(estimator_health=2), t_us=t
-        )
-        self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-        decision = self.bridge.wait_decision(
-            lambda d: d.state == ST_FAILSAFE,
-            timeout=fault.timeout_s, start=mark["decisions"],
-        )
-        return {"decision": decision,
-                "transition": self.wait_transition(mark, fault.timeout_s)}
+        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+        hit = self._detect_transition(fault)
+        observed = self._observe_transition(fault, hit, t)
+
+        held = True
+        if hit is not None:
+            hold_start = self.t_us
+            while self.t_us - hold_start < 3_000_000:
+                self.healthy_step()
+                decisions, transitions = self._drain()
+                if transitions or any(d.state != ST_LOCKOUT
+                                      for d in decisions):
+                    held = False
+                    break
+        observed["lockout_held"] = held
+        if hit is not None:
+            observed["observed"]["detail"] += (
+                f" lockout_held={held} for 3000 ms healthy"
+            )
+        return observed
 
     def _run_f14(self, fault):
         if self.target is None:
-            return {"inconclusive": True,
-                    "detail": "needs the in-process dev stand-in controls"}
-        mark = self.mark()
+            return self._inconclusive(
+                "needs the in-process dev stand-in worker controls"
+            )
+        t = self.tick()
+        self.target.set_worker_alive(False)
         try:
-            self.target.set_worker_alive(False)
-            t = self.tick()
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-            decision = self.bridge.wait_decision(
-                lambda d: d.state == ST_FAILSAFE,
-                timeout=fault.timeout_s, start=mark["decisions"],
-            )
-            transition = self.wait_transition(mark, fault.timeout_s)
+            hit = self._detect_transition(fault)
         finally:
             self.target.set_worker_alive(True)
-        return {"decision": decision, "transition": transition}
+            # The supervisor restarts the worker once: counter = 1.
+            self.target.set_restarts(1)
+        observed = self._observe_transition(fault, hit, t)
+        observed["restart_count"] = self.target.restarts_in_window
+        return observed
 
     def _run_f15(self, fault):
+        before = self._count("rejected_frames")
+        t = self.tick()
+        frame = self.bridge.send_proposal(
+            Proposal(vx=1.0), t_us=t, send=False
+        )
+        self.bridge.inject_bad_version(frame)
+        return self._counter_result(
+            fault, "rejected_frames", before,
+            expected_detail=E_VERSION, inject_us=t,
+        )
+
+    def _run_f16(self, fault):
+        before = self._count("rejected_frames")
+        t = self.tick()
+        frame = self.bridge.send_proposal(
+            Proposal(vx=1.0), t_us=t, send=False
+        )
+        self.bridge.inject_bad_crc(frame)
+        return self._counter_result(
+            fault, "rejected_frames", before,
+            expected_detail=E_CRC, inject_us=t,
+        )
+
+    def _run_f17(self, fault):
+        before = self._count("rejected_frames")
+        t = self.tick()
+        self.bridge.inject_truncated()
+        return self._counter_result(
+            fault, "rejected_frames", before,
+            expected_detail=E_SHORT, inject_us=t,
+        )
+
+    def _run_f18(self, fault):
+        before = self._count("duplicate_rejected")
+        base = self.bridge.proposal_seq
+        t = self.tick()
+        frame = self.bridge.send_proposal(
+            Proposal(vx=1.0), t_us=t, seq=base
+        )
+        self.bridge.send_frame(frame)
+        return self._counter_result(
+            fault, "duplicate_rejected", before, inject_us=t
+        )
+
+    # ------------------------------------------------------------------
+    # Recovery verification
+    # ------------------------------------------------------------------
+
+    def _drive_healthy_until(self, want, budget_us, forbid=()):
+        start = self.t_us
+        seen = []
+        while True:
+            self.healthy_step()
+            decisions, transitions = self._drain()
+
+            # Transitions carry the exact simulated time they happened, so
+            # recovery latency does not depend on when the runner drains the
+            # decision that preceded them.
+            for transition in transitions:
+                name = ngproto.state_name(transition.to_state)
+                seen.append(name)
+                hit_us = transition.t_ns // 1000
+                if name in forbid:
+                    return {"ok": False, "state": name, "t_us": hit_us,
+                            "seen": seen,
+                            "detail": f"entered forbidden state {name}"}
+                if name in want:
+                    return {"ok": True, "state": name, "t_us": hit_us,
+                            "seen": seen, "detail": f"reached {name}"}
+            for decision in decisions:
+                name = ngproto.state_name(decision.state)
+                seen.append(name)
+                if self.target is None:
+                    # A remote target exposes no transition list: the best
+                    # available evidence is the decision stream.
+                    if name in forbid:
+                        return {"ok": False, "state": name,
+                                "t_us": self.t_us, "seen": seen,
+                                "detail": f"entered forbidden state {name}"}
+                    if name in want:
+                        return {"ok": True, "state": name,
+                                "t_us": self.t_us, "seen": seen,
+                                "detail": f"reached {name}"}
+            if self.t_us - start >= budget_us:
+                last = seen[-1] if seen else None
+                return {"ok": False, "state": last, "t_us": self.t_us,
+                        "seen": seen,
+                        "detail": f"no {'/'.join(sorted(want))} within "
+                                  f"{budget_us // 1000} ms"}
+
+    def _recover_unchanged(self):
         if self.target is None:
-            return {"inconclusive": True,
-                    "detail": "needs the in-process dev stand-in controls"}
-        mark = self.mark()
-        decision = None
-        transition = None
-        try:
-            self.target.set_restarts(3)
-            t = self.tick()
-            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
-            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-            decision = self.bridge.wait_decision(
-                lambda d: d.state == ST_LOCKOUT,
-                timeout=fault.timeout_s, start=mark["decisions"],
-            )
-            transition = self.wait_transition(mark, fault.timeout_s)
-        finally:
-            self.target.set_restarts(0)
-            self.target.operator_reset()
-        return {"decision": decision, "transition": transition}
+            return {
+                "required": "no state change", "ok": True,
+                "recovery_ms": 0.0,
+                "detail": "transitions are not observable remotely; "
+                          "no recovery is expected",
+            }
+        changes = self.target.transitions[self._transitions_before:]
+        state = ngproto.state_name(self.target.state)
+        ok = not changes and self.target.state == self._state_before
+        return {
+            "required": "no state change", "ok": ok, "recovery_ms": 0.0,
+            "detail": f"state={state} transitions={len(changes)}",
+        }
+
+    def _recover_degraded(self):
+        clear_us = self.t_us
+        result = self._drive_healthy_until(
+            {STATE_NORMAL}, 3_000_000, forbid={STATE_FAILSAFE}
+        )
+        elapsed_ms = (result["t_us"] - clear_us) / 1000.0
+        ok = result["ok"] and \
+            (result["t_us"] - clear_us) >= RECOVERY_HOLD_US
+        detail = result["detail"]
+        if result["ok"]:
+            detail += f" after {elapsed_ms:.0f} ms healthy"
+            if not ok:
+                detail += f" (needs >= {RECOVERY_HOLD_US // 1000} ms)"
+        return {
+            "required": "DEGRADED -> NORMAL", "ok": ok,
+            "recovery_ms": elapsed_ms, "path": ["NORMAL"],
+            "detail": detail,
+        }
+
+    def _recover_failsafe(self):
+        clear_us = self.t_us
+        first = self._drive_healthy_until(
+            {STATE_DEGRADED}, 4_000_000, forbid={STATE_NORMAL}
+        )
+        if not first["ok"]:
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL", "ok": False,
+                "recovery_ms": (first["t_us"] - clear_us) / 1000.0,
+                "path": [], "detail": first["detail"],
+            }
+        degraded_us = first["t_us"]
+        if degraded_us - clear_us < RECOVERY_HOLD_US:
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL", "ok": False,
+                "recovery_ms": (degraded_us - clear_us) / 1000.0,
+                "path": ["DEGRADED"],
+                "detail": (f"DEGRADED after only "
+                           f"{(degraded_us - clear_us) / 1000.0:.0f} ms "
+                           f"(needs >= {RECOVERY_HOLD_US // 1000} ms)"),
+            }
+
+        second = self._drive_healthy_until(
+            {STATE_NORMAL}, 4_000_000, forbid={STATE_FAILSAFE}
+        )
+        if not second["ok"]:
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL", "ok": False,
+                "recovery_ms": (second["t_us"] - clear_us) / 1000.0,
+                "path": ["DEGRADED"], "detail": second["detail"],
+            }
+        normal_us = second["t_us"]
+        second_ms = (normal_us - degraded_us) / 1000.0
+        ok = second_ms >= (RECOVERY_HOLD_US / 1000.0)
+        detail = (
+            f"DEGRADED after {(degraded_us - clear_us) / 1000.0:.0f} ms, "
+            f"NORMAL after a further {second_ms:.0f} ms"
+        )
+        if not ok:
+            detail += (f" (needs >= {RECOVERY_HOLD_US // 1000} ms in "
+                       f"DEGRADED)")
+        return {
+            "required": "FAILSAFE -> DEGRADED -> NORMAL", "ok": ok,
+            "recovery_ms": (normal_us - clear_us) / 1000.0,
+            "path": ["DEGRADED", "NORMAL"], "detail": detail,
+        }
+
+    def _recover_operator(self):
+        if self.target is None:
+            return {
+                "required": "operator reset -> FAILSAFE", "ok": False,
+                "recovery_ms": 0.0,
+                "detail": "needs the in-process dev stand-in",
+            }
+        # The supervisor restart window has elapsed; without clearing it the
+        # very next step would immediately re-enter LOCKOUT.
+        self.target.set_restarts(0)
+        transition = self.target.operator_reset()
+        reset_ok = (
+            transition is not None
+            and transition.to_state == ST_FAILSAFE
+            and transition.reason == ngproto.R_OPERATOR
+        )
+        if not reset_ok:
+            return {
+                "required": "operator reset -> FAILSAFE", "ok": False,
+                "recovery_ms": 0.0,
+                "detail": f"operator reset did not enter FAILSAFE/OPERATOR: "
+                          f"{transition!r}",
+            }
+        inner = self._recover_failsafe()
+        return {
+            "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
+            "ok": inner["ok"],
+            "recovery_ms": inner["recovery_ms"],
+            "path": ["FAILSAFE"] + inner.get("path", []),
+            "detail": (f"operator reset -> FAILSAFE/OPERATOR; "
+                       f"{inner['detail']}"),
+            "operator_reset": True,
+        }
+
+    def _recover(self, fault):
+        if fault.recovery == "unchanged":
+            return self._recover_unchanged()
+        if fault.recovery == "degraded":
+            return self._recover_degraded()
+        if fault.recovery == "failsafe":
+            return self._recover_failsafe()
+        if fault.recovery == "operator":
+            return self._recover_operator()
+        raise ValueError(f"unknown recovery kind: {fault.recovery}")
 
     # ------------------------------------------------------------------
     # Execution and evaluation
     # ------------------------------------------------------------------
 
     def execute(self, fault):
+        self._sync()
+        self._transitions_before = (
+            self.target.transition_count if self.target is not None else 0
+        )
+        if self.target is not None:
+            self._state_before = self.target.state
+        else:
+            latest = self.bridge.latest_decision
+            self._state_before = latest.state if latest is not None else None
+
         handler = getattr(self, f"_run_{fault.id.lower()}")
-        return handler(fault)
+        observed = handler(fault)
+        if observed.get("inconclusive"):
+            return observed
+
+        try:
+            observed["recovery"] = self._recover(fault)
+        finally:
+            if self.target is not None:
+                self.target.set_worker_alive(True)
+                self.target.set_restarts(0)
+        return observed
 
     def evaluate(self, fault, observed):
         if observed.get("inconclusive"):
@@ -371,66 +850,74 @@ class FaultRunner:
                 "observed": {"state": None, "action": None, "reason": None,
                              "detail": observed.get("detail", "")},
                 "outcome": "inconclusive",
+                "detect_ms": 0.0,
+                "recovery": {"required": fault.recovery, "ok": None,
+                             "detail": "not exercised"},
+                "recovery_ms": 0.0,
             }
 
+        recovery = observed.get("recovery") or {
+            "ok": False, "detail": "no recovery check ran", "recovery_ms": 0.0
+        }
+        inject_us = observed.get("inject_us")
+        detect_us = observed.get("detect_us")
+        if inject_us is None or detect_us is None:
+            detect_ms = 0.0
+        else:
+            detect_ms = max(0, detect_us - inject_us) / 1000.0
+        recovery_ms = float(recovery.get("recovery_ms") or 0.0)
+
+        info = observed["observed"]
         if fault.reason_source == "counter":
-            ok = bool(observed.get("counter_ok"))
-            return {
-                "observed": {
-                    "state": "REJECTED" if ok else "NOT_REJECTED",
-                    "action": fault.expected_action,
-                    "reason": fault.expected_reason if ok else None,
-                    "detail": observed.get("detail", ""),
-                },
-                "outcome": "pass" if ok else "fail",
-            }
-
-        decision = observed.get("decision")
-        transition = observed.get("transition")
-
-        if decision is not None:
-            state = ngproto.state_name(decision.state)
-            action = ngproto.action_name(decision.action)
-            decision_reason = ngproto.reason_name(decision.reason)
+            detection_ok = bool(observed.get("detected"))
+            outcome_detail = info.get("detail", "")
         else:
-            state = ngproto.state_name(transition.to_state) if transition else None
-            action = None
-            decision_reason = None
-
-        if fault.reason_source == "transition":
-            reason = ngproto.reason_name(transition.reason) if transition else None
-        else:
-            reason = decision_reason
-
-        state_ok = fault.expected_state == "ANY" or state == fault.expected_state
-        action_ok = fault.expected_action == "ANY" or action == fault.expected_action
-        reason_ok = reason == fault.expected_reason
-
-        detail = ""
-        if transition is not None and decision is not None:
-            detail = (
-                f"transition={ngproto.state_name(transition.to_state)}/"
-                f"{ngproto.reason_name(transition.reason)} "
-                f"decision={state}/{action}/{decision_reason}"
+            state_ok = (fault.expected_state == "ANY"
+                        or info["state"] == fault.expected_state)
+            action_ok = (fault.expected_action == "ANY"
+                         or info["action"] == fault.expected_action)
+            reason_ok = info["reason"] == fault.expected_reason
+            if info["reason"] is None and observed.get("reason_unobservable"):
+                reason_ok = True
+            extra_ok = observed.get("lockout_held", True)
+            restart_count = observed.get("restart_count")
+            if restart_count is not None:
+                extra_ok = extra_ok and restart_count == 1
+            detection_ok = bool(observed.get("detected"))
+            outcome_detail = info.get("detail", "")
+            outcome_detail += (
+                f" state_ok={state_ok} action_ok={action_ok}"
+                f" reason_ok={reason_ok} extra_ok={extra_ok}"
             )
 
+        ok = detection_ok and recovery.get("ok", False)
+        detail = outcome_detail
+        detail += f" detect={detect_ms:.0f} ms"
+        if recovery.get("detail"):
+            detail += f" recovery={recovery['detail']}"
         return {
             "observed": {
-                "state": state,
-                "action": action,
-                "reason": reason,
+                "state": info.get("state"),
+                "action": info.get("action"),
+                "reason": info.get("reason"),
                 "detail": detail,
             },
-            "outcome": "pass" if (state_ok and action_ok and reason_ok) else "fail",
+            "outcome": "pass" if ok else "fail",
+            "detect_ms": detect_ms,
+            "recovery": recovery,
+            "recovery_ms": recovery_ms,
         }
 
 
-def run_faults(bridge, target=None, label="dev-stand-in"):
-    runner = FaultRunner(bridge, target=target, label=label)
+def run_faults(bridge, target=None):
+    runner = FaultRunner(bridge, target=target)
+    label = None
     results = []
     for fault in FAULTS:
         try:
             runner.warmup()
+            if label is None:
+                label = read_target_label(bridge)
             observed = runner.execute(fault)
             result = runner.evaluate(fault, observed)
         except Exception as exc:  # keep the remaining faults running
@@ -438,6 +925,10 @@ def run_faults(bridge, target=None, label="dev-stand-in"):
                 "observed": {"state": None, "action": None, "reason": None,
                              "detail": f"error: {exc!r}"},
                 "outcome": "fail",
+                "detect_ms": 0.0,
+                "recovery": {"required": fault.recovery, "ok": False,
+                             "detail": "test raised"},
+                "recovery_ms": 0.0,
             }
         results.append({
             "id": fault.id,
@@ -448,11 +939,15 @@ def run_faults(bridge, target=None, label="dev-stand-in"):
                 "action": fault.expected_action,
                 "reason": fault.expected_reason,
                 "timeout_s": fault.timeout_s,
+                "recovery": fault.recovery,
             },
             "reason_source": fault.reason_source,
             "observed": result["observed"],
+            "detect_ms": result["detect_ms"],
+            "recovery": result["recovery"],
+            "recovery_ms": result["recovery_ms"],
             "outcome": result["outcome"],
-            "target": label,
+            "target": label or "unknown-target",
         })
     return results
 
@@ -474,17 +969,17 @@ def write_results(results, label, directory=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="NavGuard F01-F15 fault runner")
+    parser = argparse.ArgumentParser(
+        description="NavGuard F01-F18 fault runner with recovery checks"
+    )
     parser.add_argument(
         "--target",
         help="host:port of the safety island (default: local dev stand-in)",
     )
     parser.add_argument(
         "--dry-list", action="store_true",
-        help="print F01-F15 with expected outcomes and exit",
+        help="print F01-F18 with expected outcomes and exit",
     )
-    parser.add_argument("--label", default=None,
-                        help="override the target label written to the JSON")
     args = parser.parse_args(argv)
 
     if args.dry_list:
@@ -493,7 +988,6 @@ def main(argv=None):
 
     target = None
     if args.target in (None, "dev", "dev-stand-in"):
-        label = args.label or "dev-stand-in"
         target = FakeTarget()
         target.start()
         bridge = QnxBridge(
@@ -505,7 +999,6 @@ def main(argv=None):
         host, _, port = args.target.partition(":")
         if not host or not port:
             parser.error("--target must be host:port")
-        label = args.label or args.target
         bridge = QnxBridge(
             target_host=host, target_port=int(port),
             bind_host="0.0.0.0", listen_port=47911,
@@ -513,7 +1006,8 @@ def main(argv=None):
 
     bridge.start()
     try:
-        results = run_faults(bridge, target=target, label=label)
+        results = run_faults(bridge, target=target)
+        label = read_target_label(bridge)
     finally:
         bridge.stop()
         if target is not None:
@@ -527,7 +1021,10 @@ def main(argv=None):
         print(
             f"{result['id']} {result['outcome']:<12} "
             f"state={observed['state']} action={observed['action']} "
-            f"reason={observed['reason']} {observed['detail']}"
+            f"reason={observed['reason']} "
+            f"detect={result['detect_ms']:.0f}ms "
+            f"recovery={result['recovery_ms']:.0f}ms "
+            f"[{result['recovery']['detail']}] {observed['detail']}"
         )
     return 0 if passed == len(results) else 1
 

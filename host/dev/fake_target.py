@@ -57,6 +57,9 @@ GPS_DEGRADED_BELOW = 50
 CONF_DEGRADED_BELOW = 60
 MAX_RESTARTS = 3
 RECOVERY_HOLD_NS = 1_000_000_000
+# qnx/common/ng_config.h NG_STALE_SENDER_US: a sender clock more than 500 ms
+# behind the last accepted packet is stale (microseconds; equal is fresh).
+STALE_SENDER_US = 500_000
 
 # Values copied from qnx/safety_rm/command_gate.c (+ ng_config.h).
 LIMITS = {
@@ -272,6 +275,7 @@ class FakeTarget:
         self.peer = None
         self.last_transition = None
         self.transition_count = 0
+        self.transitions = []
         self.last_decision = None
         self.last_status = None
         self.last_reject = None
@@ -284,6 +288,7 @@ class FakeTarget:
             "accepted_frames": 0,
             "rejected_frames": 0,
             "duplicate_rejected": 0,
+            "old_rejected": 0,
             "stale_rejected": 0,
             "decisions_sent": 0,
             "statuses_sent": 0,
@@ -407,12 +412,24 @@ class FakeTarget:
         return "old"
 
     def _on_telemetry(self, header, payload, addr):
+        # Sender-clock freshness first (mirror of ng_freshness_check): a
+        # packet stamped more than 500 ms behind the newest accepted telemetry
+        # is stale even when its sequence number is newer. Rejected packets
+        # never advance the sequence tracker or the accepted timestamp.
+        if (
+            self.last_telem_us is not None
+            and header.t_us < self.last_telem_us
+            and self.last_telem_us - header.t_us > STALE_SENDER_US
+        ):
+            self._counters["stale_rejected"] += 1
+            return
+
         status = self._seq_status("telemetry", header.seq)
         if status == "duplicate":
             self._counters["duplicate_rejected"] += 1
             return
         if status == "old":
-            self._counters["stale_rejected"] += 1
+            self._counters["old_rejected"] += 1
             return
 
         telemetry = ngproto.decode_telemetry(payload)
@@ -437,7 +454,7 @@ class FakeTarget:
             self._counters["duplicate_rejected"] += 1
             return
         if status == "old":
-            self._counters["stale_rejected"] += 1
+            self._counters["old_rejected"] += 1
             return
 
         proposal = ngproto.decode_proposal(payload)
@@ -488,6 +505,7 @@ class FakeTarget:
     def _record_transition(self, transition):
         self.transition_count += 1
         self.last_transition = transition
+        self.transitions.append(transition)
         text = (
             f"{DEV_BANNER} transition "
             f"{STATE_NAMES.get(transition.from_state, '?')} -> "
@@ -521,7 +539,8 @@ class FakeTarget:
 
     def _send_status(self, t_us, addr):
         text = (
-            f"{DEV_BANNER} state={STATE_NAMES.get(self.sm.state, '?')} "
+            f"{DEV_BANNER} target=dev-stand-in "
+            f"state={STATE_NAMES.get(self.sm.state, '?')} "
             f"gps={self._gps} conf={self._conf} est={self._est} "
             f"worker_alive={int(self.worker_alive)} t_us={t_us}"
         )
