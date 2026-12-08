@@ -1,0 +1,158 @@
+# NavGuard Wire Protocol
+
+Version **1**. This document describes the binary protocol spoken between the host
+(simulator / bridge / dashboard tooling) and the QNX safety island. The normative code is
+`qnx/common/ng_protocol.{h,c}` and `qnx/common/ng_crc32.c`; the Python mirror lands in
+`host/ngproto.py` and must encode identically.
+
+The sender is never trusted. Every frame is length-checked, magic-checked,
+version-checked, type-checked and CRC-checked before any payload field is read.
+
+## 1. Framing
+
+One frame per UDP datagram. No stream framing, no fragmentation handling, no padding.
+
+```
+ offset 0                     offset 20            offset 20+payload_len
+ +--------------------------+ +------------------+ +------------------+
+ | header, 20 bytes         | | payload, N bytes | | crc32, 4 bytes   |
+ +--------------------------+ +------------------+ +------------------+
+                                                        ^
+                                          CRC covers header + payload
+                                          (20 + payload_len bytes)
+```
+
+| Segment | Size | Contents |
+|---|---|---|
+| Header | 20 bytes, fixed | magic, version, msg_type, seq, t_us, payload_len, reserved |
+| Payload | 0..1024 bytes | Message body, fixed size per type except STATUS/FAULT (see §6) |
+| CRC32 | 4 bytes | `crc32(header \|\| payload)` as a big-endian u32 |
+
+A frame is valid only when the datagram length is **exactly**
+`20 + payload_len + 4`. A datagram that is shorter, longer, or whose `payload_len`
+disagrees with the message type's fixed size is rejected with `NG_E_LEN`. The decoder
+never reads beyond `len`.
+
+## 2. Byte order and number encoding
+
+- All integers are **big-endian** (network byte order), packed byte by byte.
+- All floats are **IEEE-754 binary32**, transmitted as their 32-bit pattern in
+  big-endian order. The codec `memcpy`s between `float` and `uint32_t` — it never
+  type-puns through pointers and never casts a wire buffer to a struct, so host
+  padding and host endianness cannot leak onto the wire.
+- `reserved` must be sent as 0 and is ignored on receipt.
+
+## 3. CRC32
+
+CRC-32/IEEE 802.3: reflected polynomial `0xEDB88320`, initial value `0xFFFFFFFF`,
+final XOR `0xFFFFFFFF`. This is bit-identical to Python's `zlib.crc32`.
+
+Known vector: `crc32("123456789") == 0xCBF43926` (covered by the host unit test and by
+the Python cross-check in Task 6).
+
+## 4. Message types
+
+| Value | Name | Direction | Payload |
+|---|---|---|---|
+| 1 | `NG_MSG_TELEMETRY` | host -> QNX | 36 bytes, `ng_telemetry_t` |
+| 2 | `NG_MSG_PROPOSAL` | host/estimator -> QNX | 24 bytes, `ng_proposal_t` |
+| 3 | `NG_MSG_DECISION` | QNX -> host | 24 bytes, `ng_decision_t` |
+| 4 | `NG_MSG_STATUS` | QNX -> host | 0..1024 bytes (reserved, see §6) |
+| 5 | `NG_MSG_FAULT` | QNX -> host | 0..1024 bytes (reserved, see §6) |
+
+Any other type value is rejected with `NG_E_TYPE`.
+
+## 5. Transport and ports
+
+| Channel | Transport | Port | Direction |
+|---|---|---|---|
+| Telemetry + proposals | UDP | 47910 | host -> QNX |
+| Decisions + status | UDP | 47911 | QNX -> host |
+| Dashboard | TCP/HTTP (SSE) | 8080 | browser -> host |
+
+- Maximum datagram accepted by UDP is 65507 bytes. The decoder rejects an oversized
+  datagram through the exact-length rule; the largest legal frame is
+  `20 + 1024 + 4 = 1048` bytes.
+- Loss, duplication, reordering and delay are expected on the link. Duplicate and
+  out-of-order detection is sequence-number based (Task 3); freshness is timestamp
+  based (see §7).
+- Telemetry/proposals share port 47910 and are distinguished by `msg_type`; the header
+  must therefore be validated before the payload is dispatched.
+
+## 6. Payload sizes
+
+| Type | Payload size | Rationale |
+|---|---|---|
+| TELEMETRY | exactly 36 | Fixed field set, one snapshot per packet |
+| PROPOSAL | exactly 24 | Six floats |
+| DECISION | exactly 24 | State/action/reason plus clamped command |
+| STATUS, FAULT | 0..1024 | Opaque in protocol v1; detailed layout is defined when the QNX components that emit them are built. Encoders for these types are not part of the Task 2 codec. |
+
+A TELEMETRY frame whose `payload_len` says 36 while the datagram carries fewer bytes is
+rejected as `NG_E_LEN`, not as a truncated payload.
+
+## 7. Time and freshness semantics
+
+`t_us` is the sender's monotonic clock in microseconds, used only for ordering and
+skew estimation — it must never be compared across machines as a shared clock.
+
+- Sender timestamps may not go backwards; a packet older than 500 ms by the receiver's
+  offset estimate is stale.
+- Telemetry older than 500 ms -> FAILSAFE.
+- Worker heartbeat older than 250 ms -> FAILSAFE.
+
+Those thresholds are enforced by the validation and state-machine layers, not by the
+codec. The codec only carries `t_us` faithfully.
+
+## 8. Validation order and error codes
+
+`ng_decode()` checks in this order and returns the first failure:
+
+1. `len < 20` -> `NG_E_SHORT`
+2. magic != `0x4E47` -> `NG_E_MAGIC`
+3. version != 1 -> `NG_E_VERSION`
+4. unknown `msg_type` -> `NG_E_TYPE`
+5. `payload_len` inconsistent with the type, `payload_len` > 1024 for STATUS/FAULT,
+   or datagram length != `20 + payload_len + 4` -> `NG_E_LEN`
+6. CRC mismatch -> `NG_E_CRC`
+
+| Code | Value | Meaning |
+|---|---|---|
+| `NG_OK` | 0 | Frame accepted |
+| `NG_E_SHORT` | -1 | Shorter than a header |
+| `NG_E_MAGIC` | -2 | Bad magic |
+| `NG_E_VERSION` | -3 | Unsupported protocol version |
+| `NG_E_TYPE` | -4 | Unknown message type |
+| `NG_E_LEN` | -5 | Length/payload_len inconsistency (truncated or oversized) |
+| `NG_E_CRC` | -6 | CRC32 mismatch |
+| `NG_E_RANGE` | -7 | Field outside its documented range (payload-level validation, Task 3) |
+| `NG_E_NONFINITE` | -8 | NaN or infinity in a float field (payload-level validation) |
+
+`NG_E_RANGE` and `NG_E_NONFINITE` are produced by the payload validators and the command
+gate, not by `ng_decode()`.
+
+## 9. Worked example (real output)
+
+Telemetry with `seq = 1`, `t_us = 1700000000000000`, position `(12.5, -34.25, -8.0)`,
+velocity `(3.75, -2.5, 0.5)`, `alt_m = 120.25`, `gps_quality = 87`,
+`nav_confidence = 93`, `estimator_health = 0`, `flight_mode = 2`,
+`status_flags = 0xA5A5`. Encoded by the codec under test:
+
+```
+4E 47 01 01 00 00 00 01 00 06 0A 24 18 1E 40 00
+00 24 00 00 41 48 00 00 C2 09 00 00 C1 00 00 00
+40 70 00 00 C0 20 00 00 3F 00 00 00 42 F0 80 00
+57 5D 00 02 00 00 A5 A5 5D E5 3B 32
+```
+
+60 bytes total. Header: magic `4E 47`, version `01`, type `01`, seq `00 00 00 01`,
+`t_us` `00 06 0A 24 18 1E 40 00`, `payload_len` `00 24` (36), reserved `00 00`.
+The final four bytes `5D E5 3B 32` are the CRC32 over the first 56 bytes.
+
+## 10. Versioning
+
+- A breaking change to framing, field order, field size or units increments the version
+  byte and this document.
+- Adding a message type, or defining a STATUS/FAULT payload, does not change the
+  framing; receivers already reject unknown types and unknown types are additive.
+- Receivers must reject an unknown version rather than attempt a best-effort parse.
