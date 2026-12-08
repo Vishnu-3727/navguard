@@ -5,6 +5,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import sys
 import threading
 
 from host.bridge.qnx_bridge import QnxBridge
@@ -30,6 +31,13 @@ class _NavGuardHTTPServer(ThreadingHTTPServer):
         self.flight_loop = flight_loop
         self.stop_event = stop_event
         super().__init__(server_address, handler_cls)
+
+    def handle_error(self, request, client_address):
+        _, exc, _ = sys.exc_info()
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        detail = f"{type(exc).__name__}: {exc}" if exc is not None else "unknown error"
+        print(f"HTTP error from {client_address}: {detail}", file=sys.stderr, flush=True)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
