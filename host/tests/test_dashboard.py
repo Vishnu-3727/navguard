@@ -479,6 +479,93 @@ class DashboardTest(unittest.TestCase):
         for res in final_suite["results"]:
             self.assertTrue(res["passed"], f"suite fault {res['name']} failed: {res.get('error')}")
 
+    def test_gate_pass_accepted_equals_proposed_across_50_snapshots(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        snaps = _read_sse_events("127.0.0.1", self.srv.port, count=50, timeout=8.0)
+        self.assertEqual(len(snaps), 50)
+        pass_count = 0
+        for snap in snaps:
+            gate = snap.get("gate", {})
+            if gate.get("action") == "PASS":
+                pass_count += 1
+                self.assertIsNotNone(gate.get("proposed"))
+                self.assertEqual(gate.get("accepted"), gate.get("proposed"))
+        self.assertGreater(pass_count, 0, "expected at least one PASS gate snapshot")
+
+    def test_streams_and_event_severity_and_ui_elements(self):
+        snap = self._wait_normal_snapshot(timeout=3.0)
+        streams = snap.get("streams", {})
+        for key, expected_tx in (("telem", True), ("decision", False), ("status", False)):
+            self.assertIn(key, streams)
+            self.assertEqual(streams[key]["tx"], expected_tx)
+            self.assertIsInstance(streams[key]["hz"], (int, float))
+            self.assertIsInstance(streams[key]["age_ms"], int)
+            self.assertIsInstance(streams[key]["stale"], bool)
+
+        for ev in snap.get("events", []):
+            self.assertIn(ev.get("severity"), ("ALARM", "WARN", "INFO"))
+            self.assertIn("display", ev)
+
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
+            body = resp.read().decode("utf-8")
+        for marker in (
+            'id="stream-pills"',
+            'id="btn-help"',
+            'id="help-overlay"',
+            'id="event-filters"',
+            'class="fault-legend',
+        ):
+            self.assertIn(marker, body)
+
+    def test_telemetry_loss_event_wording(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        req = urllib.request.Request(
+            f"{self.base_url}/fault/telemetry_loss",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+
+        deadline = time.monotonic() + 3.0
+        saw_transition = False
+        saw_gate_info = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                events = snap.get("events", [])
+                for ev in events:
+                    self.assertNotIn("->", ev.get("display", ""))
+                    if (
+                        ev.get("kind") == "transition"
+                        and ev.get("severity") == "ALARM"
+                        and ev.get("display") == "telemetry stale, FAILSAFE entered, holding position"
+                    ):
+                        saw_transition = True
+                    if (
+                        ev.get("kind") == "gate"
+                        and ev.get("severity") == "INFO"
+                        and ev.get("display", "").startswith("gate holding while FAILSAFE")
+                    ):
+                        saw_gate_info = True
+                if saw_transition and saw_gate_info:
+                    break
+        finally:
+            conn.close()
+
+        self.assertTrue(saw_transition, "expected telemetry stale FAILSAFE transition ALARM event")
+        self.assertTrue(saw_gate_info, "expected INFO gate holding while FAILSAFE event")
+
 
 if __name__ == "__main__":
     unittest.main()

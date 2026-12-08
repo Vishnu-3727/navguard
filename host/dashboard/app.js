@@ -66,10 +66,17 @@
   const el = {
     sourceChip: document.getElementById("source-chip"),
     topTarget: document.getElementById("top-target"),
-    topLink: document.getElementById("top-link"),
+    streamTelem: document.getElementById("stream-telem"),
+    streamDecision: document.getElementById("stream-decision"),
+    streamStatus: document.getElementById("stream-status"),
     topUptime: document.getElementById("top-uptime"),
-    linkDot: document.getElementById("link-dot"),
+    btnHelp: document.getElementById("btn-help"),
     btnReset: document.getElementById("btn-reset"),
+    helpOverlay: document.getElementById("help-overlay"),
+    btnHelpClose: document.getElementById("btn-help-close"),
+    resetConfirmOverlay: document.getElementById("reset-confirm-overlay"),
+    btnResetConfirm: document.getElementById("btn-reset-confirm"),
+    btnResetCancel: document.getElementById("btn-reset-cancel"),
     stateWord: document.getElementById("state-word"),
     stateReason: document.getElementById("state-reason"),
     activeFaultPill: document.getElementById("active-fault-pill"),
@@ -132,6 +139,7 @@
     rtUnavailable: document.getElementById("rt-unavailable"),
     procsNote: document.getElementById("procs-note"),
     procsGrid: document.getElementById("procs-grid"),
+    eventFilters: document.getElementById("event-filters"),
     eventLog: document.getElementById("event-log"),
   };
 
@@ -144,6 +152,10 @@
   let lastSuiteKey = null;
   let lastRealtime = null;
   let pinnedBaseline = null;
+  let activeEventFilter = "ALL";
+  let lastSnap = null;
+  let currentStateName = null;
+  let lastFocusBeforeModal = null;
 
   if (typeof ResizeObserver === "function" && el.mapCanvas) {
     const ro = new ResizeObserver((entries) => {
@@ -215,6 +227,31 @@
     }
     svg.appendChild(shape);
     return svg;
+  }
+
+  function createSeverityGlyph(severity) {
+    if (severity === "ALARM") return createStateGlyph("FAILSAFE", "event-glyph");
+    if (severity === "WARN") return createStateGlyph("DEGRADED", "event-glyph");
+    return createStateGlyph("INIT", "event-glyph");
+  }
+
+  function renderStreamPill(pillEl, stream) {
+    if (!pillEl) return;
+    const valEl = pillEl.querySelector(".stream-val");
+    if (!valEl) return;
+    if (!stream || stream.age_ms === null || stream.age_ms === undefined) {
+      valEl.textContent = EM_DASH;
+      pillEl.classList.remove("is-stale");
+      return;
+    }
+    const hzStr = `${Math.round(stream.hz || 0)} Hz`;
+    if (stream.stale || stream.age_ms > 500) {
+      valEl.textContent = `STALE ${stream.age_ms} ms`;
+      pillEl.classList.add("is-stale");
+    } else {
+      valEl.textContent = `${hzStr} ${stream.age_ms} ms`;
+      pillEl.classList.remove("is-stale");
+    }
   }
 
   function decisionClass(action) {
@@ -316,6 +353,87 @@
     }
   }
 
+  function openModal(overlay, focusTarget) {
+    if (!overlay || !overlay.hidden) return;
+    lastFocusBeforeModal = document.activeElement;
+    overlay.hidden = false;
+    if (focusTarget) focusTarget.focus();
+  }
+
+  function closeModal(overlay) {
+    if (!overlay || overlay.hidden) return;
+    overlay.hidden = true;
+    if (lastFocusBeforeModal && typeof lastFocusBeforeModal.focus === "function") {
+      lastFocusBeforeModal.focus();
+    }
+    lastFocusBeforeModal = null;
+  }
+
+  function trapFocus(overlay, ev) {
+    if (ev.key !== "Tab" || !overlay || overlay.hidden) return;
+    const focusables = Array.from(
+      overlay.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  }
+
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest("button") : null;
+    if (btn && ev.detail > 0) {
+      btn.blur();
+    }
+  });
+
+  if (el.btnHelp) {
+    el.btnHelp.addEventListener("click", () => openModal(el.helpOverlay, el.btnHelpClose));
+  }
+  if (el.btnHelpClose) {
+    el.btnHelpClose.addEventListener("click", () => closeModal(el.helpOverlay));
+  }
+  if (el.helpOverlay) {
+    el.helpOverlay.addEventListener("click", (ev) => {
+      if (ev.target === el.helpOverlay) closeModal(el.helpOverlay);
+    });
+    el.helpOverlay.addEventListener("keydown", (ev) => trapFocus(el.helpOverlay, ev));
+  }
+  if (el.btnResetCancel) {
+    el.btnResetCancel.addEventListener("click", () => closeModal(el.resetConfirmOverlay));
+  }
+  if (el.btnResetConfirm) {
+    el.btnResetConfirm.addEventListener("click", () => {
+      postAction("/reset");
+      closeModal(el.resetConfirmOverlay);
+    });
+  }
+  if (el.resetConfirmOverlay) {
+    el.resetConfirmOverlay.addEventListener("click", (ev) => {
+      if (ev.target === el.resetConfirmOverlay) closeModal(el.resetConfirmOverlay);
+    });
+    el.resetConfirmOverlay.addEventListener("keydown", (ev) => trapFocus(el.resetConfirmOverlay, ev));
+  }
+
+  if (el.eventFilters) {
+    el.eventFilters.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest ? ev.target.closest(".filter-chip") : null;
+      if (!btn) return;
+      activeEventFilter = btn.dataset.filter || "ALL";
+      el.eventFilters.querySelectorAll(".filter-chip").forEach((chip) => {
+        chip.setAttribute("aria-pressed", chip === btn ? "true" : "false");
+      });
+      lastEventsKey = null;
+      if (lastSnap) renderEvents(lastSnap);
+    });
+  }
+
   el.btnReset.addEventListener("click", () => postAction("/reset"));
   el.btnRunSuite.addEventListener("click", () => postAction("/suite"));
   el.btnStopSuite.addEventListener("click", () => postAction("/suite/stop"));
@@ -336,14 +454,39 @@
   });
 
   document.addEventListener("keydown", (ev) => {
+    if (el.helpOverlay && !el.helpOverlay.hidden) {
+      if (ev.key === "Escape" || ev.key === "?") {
+        ev.preventDefault();
+        closeModal(el.helpOverlay);
+      }
+      return;
+    }
+    if (el.resetConfirmOverlay && !el.resetConfirmOverlay.hidden) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeModal(el.resetConfirmOverlay);
+      }
+      return;
+    }
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    if (ev.key >= "1" && ev.key <= "9") {
+    if (ev.key === "?") {
+      ev.preventDefault();
+      openModal(el.helpOverlay, el.btnHelpClose);
+    } else if (ev.key >= "1" && ev.key <= "9") {
       const idx = Number(ev.key) - 1;
       if (FAULT_ORDER[idx]) triggerFault(FAULT_ORDER[idx]);
     } else if (ev.key === "0") {
       triggerFault(FAULT_ORDER[9]);
+    } else if (ev.key === "r" || ev.key === "R") {
+      if (currentStateName === "RECOVERY_LOCKOUT") {
+        ev.preventDefault();
+        openModal(el.resetConfirmOverlay, el.btnResetConfirm);
+      }
+    } else if (ev.key === "s" || ev.key === "S") {
+      ev.preventDefault();
+      postAction("/suite");
     }
   });
 
@@ -772,14 +915,18 @@
     }
 
     el.topTarget.textContent = snap.target_addr || snap.source || EM_DASH;
-    el.topLink.textContent = snap.link_ms !== null && snap.link_ms !== undefined ? `${snap.link_ms} ms` : EM_DASH;
-    el.linkDot.className = "link-dot " + (snap.link_ms !== null && snap.link_ms < 500 ? "ok" : "stale");
+    const streams = snap.streams || {};
+    renderStreamPill(el.streamTelem, streams.telem);
+    renderStreamPill(el.streamDecision, streams.decision);
+    renderStreamPill(el.streamStatus, streams.status);
     el.topUptime.textContent = snap.uptime_ms !== null && snap.uptime_ms !== undefined
       ? fmtTime(snap.uptime_ms / 1000)
       : EM_DASH;
 
     // Row 1 left: Safety state + 3-cell strip
     const stName = (snap.state && snap.state.name) || null;
+    currentStateName = stName;
+    lastSnap = snap;
     const stateLabel = document.createElement("span");
     stateLabel.textContent = stName ? stName.replace(/_/g, " ") : EM_DASH;
     el.stateWord.replaceChildren(createStateGlyph(stName, "state-glyph"), stateLabel);
@@ -1020,42 +1167,67 @@
 
     renderRealtime(snap.realtime, isQnx);
     renderProcesses(snap.processes);
+    renderEvents(snap);
+  }
 
-    if (Array.isArray(snap.events)) {
-      const visible = snap.events.slice(0, 30);
-      const evKey = JSON.stringify(visible);
-      if (evKey !== lastEventsKey) {
-        lastEventsKey = evKey;
-        const frag = document.createDocumentFragment();
-        visible.forEach((ev) => {
-          const row = document.createElement("div");
-          row.className = "event-item";
-          const text = (ev.text || "").replace(/\s+NONE$/, "");
-          const match = text.match(/\b(RECOVERY_LOCKOUT|FAILSAFE|DEGRADED|NORMAL)\b/);
-          const evState = ev.state || (match ? match[1] : "INIT");
-          const glyph = createStateGlyph(evState, "event-glyph");
-          const glyphColorCls =
-            evState === "DEGRADED" || evState === "FAILSAFE" || evState === "RECOVERY_LOCKOUT"
-              ? STATE_CLASS[evState]
-              : "muted";
-          glyph.classList.add(glyphColorCls);
+  function renderEvents(snap) {
+    if (!Array.isArray(snap.events)) return;
+    const stName = (snap.state && snap.state.name) || null;
+    const pinActiveAlarms = Boolean(stName && stName !== "NORMAL" && stName !== "INIT");
 
-          const timeSpan = document.createElement("span");
-          timeSpan.className = "event-time muted";
-          timeSpan.textContent = fmtTime(ev.t_s);
-
-          const textSpan = document.createElement("span");
-          textSpan.className = "event-text";
-          textSpan.textContent = text;
-
-          row.appendChild(glyph);
-          row.appendChild(timeSpan);
-          row.appendChild(textSpan);
-          frag.appendChild(row);
-        });
-        el.eventLog.replaceChildren(frag);
+    const pinned = [];
+    const rest = [];
+    let pastNormal = false;
+    snap.events.forEach((ev) => {
+      if (ev.kind === "transition" && ev.state === "NORMAL") {
+        pastNormal = true;
       }
-    }
+      const sev = ev.severity || "INFO";
+      if (pinActiveAlarms && !pastNormal && sev === "ALARM") {
+        pinned.push({ ev, isPinned: true });
+      } else {
+        rest.push({ ev, isPinned: false });
+      }
+    });
+
+    const ordered = pinned.concat(rest).filter(({ ev }) => {
+      if (activeEventFilter === "ALL") return true;
+      return (ev.severity || "INFO") === activeEventFilter;
+    });
+
+    const visible = ordered.slice(0, 30);
+    const evKey = JSON.stringify([activeEventFilter, stName, visible]);
+    if (evKey === lastEventsKey) return;
+    lastEventsKey = evKey;
+
+    const frag = document.createDocumentFragment();
+    visible.forEach(({ ev, isPinned }) => {
+      const row = document.createElement("div");
+      row.className = `event-item${isPinned ? " is-pinned" : ""}`;
+      const sev = ev.severity || "INFO";
+      const sevBadge = document.createElement("span");
+      sevBadge.className = `event-sev is-${sev.toLowerCase()}`;
+      sevBadge.appendChild(createSeverityGlyph(sev));
+      const sevText = document.createElement("span");
+      sevText.textContent = sev;
+      sevBadge.appendChild(sevText);
+
+      const timeSpan = document.createElement("span");
+      timeSpan.className = "event-time muted";
+      timeSpan.textContent = fmtTime(ev.t_s);
+
+      const text = (ev.display || ev.text || "").replace(/\s+NONE$/, "");
+      const textSpan = document.createElement("span");
+      textSpan.className = "event-text";
+      textSpan.textContent = text;
+      textSpan.title = text;
+
+      row.appendChild(sevBadge);
+      row.appendChild(timeSpan);
+      row.appendChild(textSpan);
+      frag.appendChild(row);
+    });
+    el.eventLog.replaceChildren(frag);
   }
 
   const sse = new EventSource("/events");

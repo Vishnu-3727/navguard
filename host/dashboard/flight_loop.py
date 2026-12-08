@@ -190,6 +190,15 @@ class FlightLoop:
         self._last_telemetry = None
         self._delayed_frame = None
 
+        self._sent_proposals = {}
+        self._latest_decision_obj = None
+        self._latest_decision_t_us = None
+        self._last_gate_pair = None
+        self._telem_tx_times = deque(maxlen=200)
+        self._decision_rx_times = deque(maxlen=200)
+        self._status_rx_times = deque(maxlen=200)
+        self._last_rej_counts = {}
+
         self._rejects = 0
         self._restarts = None
         self._processes = None
@@ -209,6 +218,47 @@ class FlightLoop:
         self._suite = self._blank_suite()
         self._suite_phase = None
         self._suite_deadline = None
+        self._install_bridge_hook()
+
+    def _install_bridge_hook(self):
+        orig_dispatch = self.bridge._dispatch
+
+        def _wrapped_dispatch(data):
+            orig_dispatch(data)
+            try:
+                header, _ = ngproto.decode(data)
+            except ngproto.NgError:
+                return
+            now = time.monotonic()
+            if header.msg_type == ngproto.MSG_DECISION:
+                with self.bridge._cv:
+                    dec = self.bridge.latest_decision
+                with self._lock:
+                    self._latest_decision_obj = dec
+                    self._latest_decision_t_us = header.t_us
+                    self._decision_rx_times.append(now)
+                    self._last_rx_time = now
+                    prop = self._sent_proposals.get(header.t_us)
+                    if prop is not None or (dec is not None and dec.action != ACT_PASS):
+                        self._last_gate_pair = (dec, prop)
+            elif header.msg_type == ngproto.MSG_STATUS:
+                with self._lock:
+                    self._status_rx_times.append(now)
+                    self._last_rx_time = now
+
+        self.bridge._dispatch = _wrapped_dispatch
+
+    def _record_sent_proposal(self, frame, prop_dict):
+        if not frame:
+            return
+        try:
+            header, _ = ngproto.decode(frame)
+        except ngproto.NgError:
+            return
+        self._sent_proposals[header.t_us] = prop_dict
+        if len(self._sent_proposals) > 200:
+            oldest = next(iter(self._sent_proposals))
+            del self._sent_proposals[oldest]
 
     @staticmethod
     def _blank_suite():
@@ -494,28 +544,31 @@ class FlightLoop:
                     self.bridge.t_us += int(round(self.dt * 1_000_000))
             else:
                 self.bridge.send_telemetry(telemetry)
+                self._telem_tx_times.append(now)
 
             if not comm_dropped:
                 if self._invalid_cmd_until is not None and now < self._invalid_cmd_until:
-                    self.bridge.inject_nonfinite()
+                    frame = self.bridge.inject_nonfinite()
                     self._last_proposed = {
                         "vx": 1.0,
                         "vy": 0.0,
                         "vz": None,
                         "yaw_rate": 0.0,
                     }
+                    self._record_sent_proposal(frame, self._last_proposed)
                 elif (
                     self._extreme_cmd_until is not None
                     and now < self._extreme_cmd_until
                 ):
                     self._invalid_cmd_until = None
-                    self.bridge.inject_extreme()
+                    frame = self.bridge.inject_extreme()
                     self._last_proposed = {
                         "vx": 50.0,
                         "vy": 0.0,
                         "vz": 0.0,
                         "yaw_rate": 0.0,
                     }
+                    self._record_sent_proposal(frame, self._last_proposed)
                 else:
                     self._invalid_cmd_until = None
                     self._extreme_cmd_until = None
@@ -523,13 +576,14 @@ class FlightLoop:
                     proposal = Proposal(
                         vx=scen_tick.vn, vy=scen_tick.ve, vz=scen_tick.vd
                     )
-                    self.bridge.send_proposal(proposal)
+                    frame = self.bridge.send_proposal(proposal)
                     self._last_proposed = {
                         "vx": round(proposal.vx, 2),
                         "vy": round(proposal.vy, 2),
                         "vz": round(proposal.vz, 2),
                         "yaw_rate": round(proposal.yaw_rate, 2),
                     }
+                    self._record_sent_proposal(frame, self._last_proposed)
 
             if self._delayed_frame is not None and now >= self._delayed_frame[0]:
                 _, delayed = self._delayed_frame
@@ -657,19 +711,53 @@ class FlightLoop:
             procs = _parse_processes(status_text)
             if procs is not None:
                 self._processes = procs
+            for key, cause_label in (
+                ("dup_rej", "duplicate frame"),
+                ("old_rej", "stale frame"),
+                ("crc_rej", "bad CRC frame"),
+            ):
+                if key in fields:
+                    prev_val = self._last_rej_counts.get(key)
+                    if prev_val is not None and fields[key] > prev_val:
+                        self._add_event(
+                            "reject",
+                            f"{cause_label}, rejected",
+                            severity="WARN",
+                        )
+                    self._last_rej_counts[key] = fields[key]
 
+        latest_status_fields = _parse_status_fields(self.bridge.latest_status)
         for dec in new_decisions:
             if dec.state != self._last_state:
                 state_str = ngproto.state_name(dec.state)
                 if self._last_state is not None:
-                    reason_code = ngproto.reason_name(dec.reason)
-                    reason_txt = human_reason(reason_code)
-                    msg = (
-                        f"{ngproto.state_name(self._last_state)}->{state_str}"
-                        if reason_code == "NONE"
-                        else f"{ngproto.state_name(self._last_state)}->{state_str} · {reason_txt}"
+                    if state_str in ("FAILSAFE", "RECOVERY_LOCKOUT"):
+                        severity = "ALARM"
+                    elif state_str == "DEGRADED":
+                        severity = "WARN"
+                    else:
+                        severity = "INFO"
+                    cause = self._transition_cause(
+                        dec, self._last_state, dec.state, latest_status_fields
                     )
-                    self._add_event("transition", msg)
+                    if dec.state == ST_NORMAL:
+                        action_desc = "passing commands"
+                    elif dec.state == ST_DEGRADED:
+                        action_desc = "clamping limits"
+                    else:
+                        action_desc = {
+                            ACT_HOLD: "holding position",
+                            ACT_LAND: "landing",
+                            ACT_RTL: "returning to launch",
+                            ACT_DISARM: "disarming",
+                        }.get(dec.action, "holding position")
+                    msg = f"{cause}, {state_str} entered, {action_desc}"
+                    self._add_event(
+                        "transition",
+                        msg,
+                        severity=severity,
+                        state=state_str,
+                    )
                 self._last_state = dec.state
                 self._state_since = now
                 if not self._timeline or self._timeline[-1]["state"] != state_str:
@@ -683,13 +771,94 @@ class FlightLoop:
             if dec.action in (ACT_CLAMP, ACT_HOLD, ACT_LAND, ACT_RTL, ACT_DISARM):
                 self._rejects += 1
                 reason_code = ngproto.reason_name(dec.reason)
-                reason_txt = human_reason(reason_code)
-                base_text = (
-                    f"{ngproto.action_name(dec.action)} · {reason_txt}"
-                    if reason_code != "NONE"
-                    else ngproto.action_name(dec.action)
-                )
-                self._add_gate_event(base_text)
+                dec_state_name = ngproto.state_name(dec.state)
+                if reason_code == "STATE" and dec.state in (ST_FAILSAFE, ST_LOCKOUT):
+                    base_text = f"gate holding while {dec_state_name}"
+                    self._add_gate_event(
+                        base_text,
+                        display_base=base_text,
+                        state=dec_state_name,
+                        severity="INFO",
+                    )
+                else:
+                    reason_txt = human_reason(reason_code)
+                    act_name = ngproto.action_name(dec.action)
+                    base_text = (
+                        f"{act_name} · {reason_txt}"
+                        if reason_code != "NONE"
+                        else act_name
+                    )
+                    act_past = {
+                        ACT_CLAMP: "clamped command",
+                        ACT_HOLD: "held position",
+                        ACT_LAND: "landed",
+                        ACT_RTL: "returned to launch",
+                        ACT_DISARM: "disarmed",
+                    }.get(dec.action, act_name.lower())
+                    display_base = (
+                        f"{reason_txt}, {act_past}"
+                        if reason_code != "NONE"
+                        else f"command rejected, {act_past}"
+                    )
+                    self._add_gate_event(
+                        base_text,
+                        display_base=display_base,
+                        state=dec_state_name,
+                    )
+
+    def _transition_cause(self, dec, from_state, to_state, status_fields):
+        reason_code = ngproto.reason_name(dec.reason)
+        if to_state == ST_NORMAL:
+            return (
+                "recovery hold complete"
+                if from_state in (ST_DEGRADED, ST_FAILSAFE)
+                else "all checks met"
+            )
+        if to_state == ST_DEGRADED:
+            if from_state == ST_FAILSAFE:
+                return "recovery hold complete"
+            if reason_code in ("GPS", "CONF"):
+                return human_reason(reason_code)
+            if status_fields.get("gps") is not None and status_fields["gps"] < 50:
+                return human_reason("GPS")
+            if status_fields.get("conf") is not None and status_fields["conf"] < 60:
+                return human_reason("CONF")
+            if self._last_telemetry is not None:
+                if self._last_telemetry.gps_quality < 50:
+                    return human_reason("GPS")
+                if self._last_telemetry.nav_confidence < 60:
+                    return human_reason("CONF")
+            return "sensor degraded"
+        if reason_code not in (
+            "NONE",
+            "STATE",
+            "NONFINITE",
+            "STALE_PROPOSAL",
+            "SPEED",
+            "ATTITUDE",
+            "YAW",
+        ):
+            return human_reason(reason_code)
+        if to_state == ST_LOCKOUT or (
+            status_fields.get("restarts") is not None
+            and status_fields["restarts"] >= 3
+        ):
+            return human_reason("LOCKOUT")
+        if (
+            status_fields.get("telem_age_ms") is not None
+            and status_fields["telem_age_ms"] > 500
+        ):
+            return human_reason("TELEM_STALE")
+        if (
+            status_fields.get("hb_age_ms") is not None
+            and status_fields["hb_age_ms"] > 250
+        ):
+            return human_reason("HB_STALE")
+        if status_fields.get("est") == EST_FAILED:
+            return human_reason("EST_FAILED")
+        if status_fields.get("worker_alive") == 0:
+            return human_reason("WORKER_CRASH")
+        return "restart limit reached" if to_state == ST_LOCKOUT else "safety fault"
 
     def _evaluate_faults(self, now):
         active_items = [
@@ -841,12 +1010,22 @@ class FlightLoop:
             return any(d.action == ACT_PASS for d in after_resp)
         return any(d.state == ST_NORMAL for d in after_resp)
 
-    def _add_event(self, kind, text):
+    def _add_event(self, kind, text, severity="INFO", state=None, display_text=None):
         t_s = round(time.monotonic() - self._t_start, 1)
-        self._events.appendleft({"t_s": t_s, "kind": kind, "text": text})
+        self._events.appendleft(
+            {
+                "t_s": t_s,
+                "kind": kind,
+                "severity": severity,
+                "state": state,
+                "text": text,
+                "display": display_text or text,
+            }
+        )
 
-    def _add_gate_event(self, base_text):
+    def _add_gate_event(self, base_text, display_base=None, state=None, severity="WARN"):
         t_s = round(time.monotonic() - self._t_start, 1)
+        disp = display_base or base_text
         if (
             self._events
             and self._events[0]["kind"] == "gate"
@@ -856,14 +1035,18 @@ class FlightLoop:
             ev["count"] += 1
             ev["t_s"] = t_s
             ev["text"] = f"{base_text} x{ev['count']}"
+            ev["display"] = f"{disp} x{ev['count']}"
         else:
             self._events.appendleft(
                 {
                     "t_s": t_s,
                     "kind": "gate",
+                    "severity": severity,
+                    "state": state,
                     "base_text": base_text,
                     "count": 1,
                     "text": base_text,
+                    "display": disp,
                 }
             )
 
@@ -898,16 +1081,68 @@ class FlightLoop:
                 else None
             )
 
-            accepted = (
-                {
-                    "vx": round(dec.vx, 2),
-                    "vy": round(dec.vy, 2),
-                    "vz": round(dec.vz, 2),
-                    "yaw_rate": round(dec.yaw_rate, 2),
-                }
-                if dec is not None
+            if self._last_gate_pair is not None:
+                gate_dec, gate_proposed = self._last_gate_pair
+            elif dec is not None:
+                gate_dec = dec
+                gate_proposed = (
+                    self._sent_proposals.get(self._latest_decision_t_us)
+                    if dec is self._latest_decision_obj
+                    else None
+                )
+            else:
+                gate_dec = None
+                gate_proposed = None
+
+            gate_reason_str = (
+                ngproto.reason_name(gate_dec.reason)
+                if gate_dec is not None
                 else None
             )
+            gate_action_str = (
+                ngproto.action_name(gate_dec.action)
+                if gate_dec is not None
+                else None
+            )
+            accepted = (
+                {
+                    "vx": round(gate_dec.vx, 2),
+                    "vy": round(gate_dec.vy, 2),
+                    "vz": round(gate_dec.vz, 2),
+                    "yaw_rate": round(gate_dec.yaw_rate, 2),
+                }
+                if gate_dec is not None
+                else None
+            )
+
+            def _stream_stats(times, tx=False):
+                if not times:
+                    return {"hz": 0.0, "age_ms": None, "stale": False, "tx": tx}
+                age_ms = max(0, int(round((now - times[-1]) * 1000)))
+                cutoff = now - 1.0
+                recent = [t for t in times if t >= cutoff]
+                if now - times[0] >= 1.0:
+                    hz = float(len(recent))
+                elif len(recent) >= 2:
+                    hz = round(
+                        (len(recent) - 1) / max(0.05, recent[-1] - recent[0]), 1
+                    )
+                elif len(recent) == 1:
+                    hz = 1.0
+                else:
+                    hz = 0.0
+                return {
+                    "hz": hz,
+                    "age_ms": age_ms,
+                    "stale": age_ms > 500,
+                    "tx": tx,
+                }
+
+            streams = {
+                "telem": _stream_stats(self._telem_tx_times, tx=True),
+                "decision": _stream_stats(self._decision_rx_times, tx=False),
+                "status": _stream_stats(self._status_rx_times, tx=False),
+            }
 
             est_val = status_fields.get(
                 "est", telem.estimator_health if telem is not None else None
@@ -1007,6 +1242,7 @@ class FlightLoop:
                 "target_addr": f"{self.bridge.target_addr[0]}:{self.bridge.target_addr[1]}",
                 "uptime_ms": uptime_ms,
                 "link_ms": link_ms,
+                "streams": streams,
                 "next_state": next_state,
                 "restarts": self._restarts,
                 "restart_window_max": 3,
@@ -1057,11 +1293,11 @@ class FlightLoop:
                     "worker_alive": worker_alive,
                 },
                 "gate": {
-                    "proposed": self._last_proposed,
+                    "proposed": gate_proposed,
                     "accepted": accepted,
-                    "action": action_str,
-                    "reason": reason_str,
-                    "reason_text": human_reason(reason_str),
+                    "action": gate_action_str,
+                    "reason": gate_reason_str,
+                    "reason_text": human_reason(gate_reason_str),
                 },
                 "faults": faults_copy,
                 "metrics": {
@@ -1069,7 +1305,14 @@ class FlightLoop:
                     "rejects": self._rejects,
                 },
                 "events": [
-                    {"t_s": ev["t_s"], "kind": ev["kind"], "text": ev["text"]}
+                    {
+                        "t_s": ev["t_s"],
+                        "kind": ev["kind"],
+                        "severity": ev.get("severity", "INFO"),
+                        "state": ev.get("state"),
+                        "text": ev["text"],
+                        "display": ev.get("display", ev["text"]),
+                    }
                     for ev in self._events
                 ],
                 "path": list(self._path),
