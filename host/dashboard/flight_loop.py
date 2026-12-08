@@ -1,6 +1,7 @@
 """Background 50 Hz flight loop driving the simulator, bridge, and fault state."""
 
 from collections import deque
+import json
 import math
 import re
 import threading
@@ -49,6 +50,7 @@ FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
 STAGES = ("requested", "injected", "detected", "response", "recovery")
 
 _TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
+_PROCESSES_RE = re.compile(r"(?:^|\s)processes=(\[[^\n]*\])")
 _KV_INT_RE = {
     "gps": re.compile(r"(?:^|\s)gps=(\d+)"),
     "conf": re.compile(r"(?:^|\s)conf=(\d+)"),
@@ -56,6 +58,21 @@ _KV_INT_RE = {
     "worker_alive": re.compile(r"(?:^|\s)worker_alive=(\d+)"),
     "restarts": re.compile(r"(?:^|\s)restarts=(\d+)"),
 }
+
+
+def _parse_processes(text):
+    if not text:
+        return None
+    m = _PROCESSES_RE.search(text)
+    if m is None:
+        return None
+    try:
+        parsed = json.loads(m.group(1))
+        if isinstance(parsed, list):
+            return parsed
+    except (ValueError, TypeError):
+        return None
+    return None
 
 
 def read_target_label(latest_status):
@@ -97,6 +114,7 @@ def _blank_fault_entry(name, code, label):
         "active": False,
         "error": None,
         "stages": {s: "pending" for s in STAGES},
+        "reached_ms": {s: None for s in STAGES},
     }
 
 
@@ -118,11 +136,14 @@ class FlightLoop:
         self._path = deque(maxlen=400)
         self._events = deque(maxlen=80)
         self._loop_us = deque(maxlen=250)
+        self._timeline = deque(maxlen=200)
+        self._timeline.append({"state": "INIT", "t_start_ms": 0})
 
         self._seen_decisions = 0
         self._seen_statuses = 0
         self._last_state = None
         self._state_since = None
+        self._healthy_since = None
         self._last_gate_sig = None
         self._last_rx_time = None
         self._last_proposed = None
@@ -133,6 +154,7 @@ class FlightLoop:
         self._misses = 0
         self._rejects = 0
         self._restarts = None
+        self._processes = None
 
         self._gps_override_until = None
         self._telem_loss_until = None
@@ -155,6 +177,9 @@ class FlightLoop:
             return
         self._stop_event.clear()
         self._t_start = time.monotonic()
+        with self._lock:
+            self._timeline.clear()
+            self._timeline.append({"state": "INIT", "t_start_ms": 0})
         self._thread = threading.Thread(
             target=self._run, name="flight-loop", daemon=True
         )
@@ -183,6 +208,7 @@ class FlightLoop:
             entry = _blank_fault_entry(*spec)
             entry["active"] = True
             entry["stages"]["requested"] = "reached"
+            entry["reached_ms"]["requested"] = 0
             self._faults[name] = entry
 
             with self.bridge._cv:
@@ -201,6 +227,10 @@ class FlightLoop:
 
             try:
                 self._inject_fault(name, now, entry)
+                if entry["stages"]["injected"] == "reached":
+                    entry["reached_ms"]["injected"] = max(
+                        0, int(round((time.monotonic() - now) * 1000))
+                    )
             except Exception as exc:
                 entry["stages"]["injected"] = "failed"
                 entry["error"] = str(exc)
@@ -378,6 +408,56 @@ class FlightLoop:
                     self._last_prop_tx = now
 
             self._evaluate_faults(now)
+            self._update_recovery_hold(now)
+
+    def _update_recovery_hold(self, now):
+        if self._last_state not in (ST_FAILSAFE, ST_DEGRADED):
+            self._healthy_since = None
+            return
+
+        status_fields = _parse_status_fields(self.bridge.latest_status)
+        telem = self._last_telemetry
+        telem_age_ms = (
+            int((now - self._last_telem_tx) * 1000)
+            if self._last_telem_tx is not None
+            else None
+        )
+        hb_age_ms = (
+            int((now - self._last_prop_tx) * 1000)
+            if self._last_prop_tx is not None
+            else None
+        )
+        worker_alive = (
+            bool(status_fields["worker_alive"])
+            if "worker_alive" in status_fields
+            else None
+        )
+        est_val = status_fields.get(
+            "est", telem.estimator_health if telem is not None else None
+        )
+        gps = status_fields.get(
+            "gps", telem.gps_quality if telem is not None else None
+        )
+        conf = status_fields.get(
+            "conf", telem.nav_confidence if telem is not None else None
+        )
+
+        telem_ok = telem_age_ms is not None and telem_age_ms <= 500
+        hb_ok = hb_age_ms is not None and hb_age_ms <= 250
+        worker_ok = worker_alive is True
+        est_ok = est_val is None or est_val != EST_FAILED
+        healthy = telem_ok and hb_ok and worker_ok and est_ok
+
+        if self._last_state == ST_DEGRADED:
+            gps_ok = gps is None or gps >= 50
+            conf_ok = conf is None or conf >= 60
+            healthy = healthy and gps_ok and conf_ok
+
+        if healthy:
+            if self._healthy_since is None:
+                self._healthy_since = now
+        else:
+            self._healthy_since = None
 
     def _consume_target_updates(self, now):
         with self.bridge._cv:
@@ -393,18 +473,29 @@ class FlightLoop:
             fields = _parse_status_fields(status_text)
             if "restarts" in fields:
                 self._restarts = fields["restarts"]
+            procs = _parse_processes(status_text)
+            if procs is not None:
+                self._processes = procs
 
         for dec in new_decisions:
             if dec.state != self._last_state:
+                state_str = ngproto.state_name(dec.state)
                 if self._last_state is not None:
                     msg = (
                         f"{ngproto.state_name(self._last_state)}->"
-                        f"{ngproto.state_name(dec.state)} "
+                        f"{state_str} "
                         f"{ngproto.reason_name(dec.reason)}"
                     )
                     self._add_event("transition", msg)
                 self._last_state = dec.state
                 self._state_since = now
+                self._healthy_since = None
+                self._timeline.append(
+                    {
+                        "state": state_str,
+                        "t_start_ms": max(0, int(round((now - self._t_start) * 1000))),
+                    }
+                )
 
             if dec.action in (ACT_HOLD, ACT_CLAMP):
                 self._rejects += 1
@@ -433,6 +524,9 @@ class FlightLoop:
             if stages["detected"] == "pending":
                 if self._has_detected(name, new_decs, new_stats):
                     stages["detected"] = "reached"
+                    entry["reached_ms"]["detected"] = max(
+                        0, int(round((now - ctx["started_at"]) * 1000))
+                    )
                 elif now > ctx["detect_deadline"]:
                     self._fail_fault(entry, "detected", "no target detection within timeout")
                     continue
@@ -441,6 +535,9 @@ class FlightLoop:
                 resp_offset = self._find_response(name, new_decs)
                 if resp_offset is not None:
                     stages["response"] = "reached"
+                    entry["reached_ms"]["response"] = max(
+                        0, int(round((now - ctx["started_at"]) * 1000))
+                    )
                     ctx["resp_idx"] = ctx["d_start"] + resp_offset
                 elif now > ctx["detect_deadline"]:
                     self._fail_fault(entry, "response", "no target response within timeout")
@@ -450,6 +547,9 @@ class FlightLoop:
                 after_resp = decisions[(ctx["resp_idx"] or ctx["d_start"]) + 1 :]
                 if self._has_recovered(name, after_resp):
                     stages["recovery"] = "reached"
+                    entry["reached_ms"]["recovery"] = max(
+                        0, int(round((now - ctx["started_at"]) * 1000))
+                    )
                     entry["active"] = False
                     self._add_event("recovery", f"{entry['code']} {name} recovered")
                 elif now > ctx["recovery_deadline"]:
@@ -622,9 +722,58 @@ class FlightLoop:
                     "active": v["active"],
                     "error": v["error"],
                     "stages": dict(v["stages"]),
+                    "reached_ms": dict(v["reached_ms"]),
                 }
                 for k, v in self._faults.items()
             }
+
+            uptime_ms = max(0, int(round((now - self._t_start) * 1000)))
+            window_start = max(0, uptime_ms - 10_000)
+            timeline_out = []
+            prior = None
+            for seg in self._timeline:
+                if seg["t_start_ms"] <= window_start:
+                    prior = seg
+                else:
+                    if prior is not None:
+                        timeline_out.append(
+                            {"state": prior["state"], "t_start_ms": window_start}
+                        )
+                        prior = None
+                    timeline_out.append(dict(seg))
+            if prior is not None:
+                timeline_out.append(
+                    {"state": prior["state"], "t_start_ms": window_start}
+                )
+            if not timeline_out:
+                timeline_out.append(
+                    {"state": state_name_str or "INIT", "t_start_ms": window_start}
+                )
+
+            worker_alive = (
+                bool(status_fields["worker_alive"])
+                if "worker_alive" in status_fields
+                else None
+            )
+            if dec is not None and dec.state == ST_NORMAL:
+                hold_ms = 1000
+            elif dec is not None and dec.state in (ST_FAILSAFE, ST_DEGRADED):
+                hold_ms = (
+                    min(1000, max(0, int(round((now - self._healthy_since) * 1000))))
+                    if self._healthy_since is not None
+                    else 0
+                )
+            else:
+                hold_ms = 0
+
+            next_state = None
+            if dec is not None:
+                if dec.state == ST_FAILSAFE:
+                    next_state = "DEGRADED"
+                elif dec.state == ST_DEGRADED:
+                    next_state = "NORMAL"
+                elif dec.state == ST_LOCKOUT:
+                    next_state = "FAILSAFE"
 
             drone = (
                 {
@@ -647,8 +796,24 @@ class FlightLoop:
                     "uptime_s": round(now - self._t_start, 1),
                 },
                 "source": source,
+                "target_addr": f"{self.bridge.target_addr[0]}:{self.bridge.target_addr[1]}",
+                "uptime_ms": uptime_ms,
                 "link_ms": link_ms,
                 "loop_ms": loop_ms,
+                "next_state": next_state,
+                "restarts": self._restarts,
+                "restart_window_max": 3,
+                "timeline": timeline_out,
+                "recovery": {
+                    "telem_age_ms": telem_age_ms,
+                    "telem_ok": telem_age_ms is not None and telem_age_ms <= 500,
+                    "worker_alive": worker_alive,
+                    "hb_age_ms": hb_age_ms,
+                    "hb_ok": hb_age_ms is not None and hb_age_ms <= 250,
+                    "hold_ms": hold_ms,
+                    "hold_target_ms": 1000,
+                },
+                "processes": self._processes,
                 "health": {
                     "telem_age_ms": telem_age_ms,
                     "hb_age_ms": hb_age_ms,
@@ -665,11 +830,7 @@ class FlightLoop:
                         else None
                     ),
                     "alt_m": round(telem.alt_m, 1) if telem is not None else None,
-                    "worker_alive": (
-                        bool(status_fields["worker_alive"])
-                        if "worker_alive" in status_fields
-                        else None
-                    ),
+                    "worker_alive": worker_alive,
                 },
                 "gate": {
                     "proposed": self._last_proposed,

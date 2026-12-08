@@ -1,5 +1,6 @@
 """Task 8: bridge, dev stand-in and fault runner on localhost UDP."""
 
+import threading
 import unittest
 
 from host import ngproto
@@ -167,6 +168,31 @@ class BridgeCase(unittest.TestCase):
         for i in range(1, 19):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
+
+    def test_concurrent_send_proposal_unique_seqs(self):
+        barrier = threading.Barrier(2)
+        results = [[], []]
+
+        def worker(idx):
+            barrier.wait()
+            for _ in range(200):
+                frame = self.bridge.send_proposal(Proposal(vx=1.0), send=False)
+                header, _ = ngproto.decode(frame)
+                results[idx].append(header.seq)
+
+        threads = [
+            threading.Thread(target=worker, args=(0,)),
+            threading.Thread(target=worker, args=(1,)),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=TIMEOUT)
+            self.assertFalse(t.is_alive(), "worker thread did not finish")
+
+        all_seqs = results[0] + results[1]
+        self.assertEqual(len(all_seqs), 400)
+        self.assertEqual(len(set(all_seqs)), 400)
 
 
 if __name__ == "__main__":

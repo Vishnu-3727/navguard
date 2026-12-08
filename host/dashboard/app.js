@@ -37,6 +37,13 @@
     INIT: "state-init",
   };
 
+  const DEFAULT_PROCS = [
+    { name: "safety_rm", pid: EM_DASH, prio: "FIFO —", p99: EM_DASH },
+    { name: "telemetry", pid: EM_DASH, prio: EM_DASH, p99: EM_DASH },
+    { name: "estimator", pid: EM_DASH, prio: EM_DASH, p99: EM_DASH },
+    { name: "supervisor", pid: EM_DASH, prio: EM_DASH, p99: EM_DASH },
+  ];
+
   const rootStyle = getComputedStyle(document.documentElement);
   const readToken = (name) => rootStyle.getPropertyValue(name).trim();
 
@@ -55,48 +62,50 @@
   };
 
   const el = {
+    sourceChip: document.getElementById("source-chip"),
     topTarget: document.getElementById("top-target"),
     topLink: document.getElementById("top-link"),
-    topLoop: document.getElementById("top-loop"),
+    topUptime: document.getElementById("top-uptime"),
     linkDot: document.getElementById("link-dot"),
-    devBanner: document.getElementById("dev-banner"),
+    btnReset: document.getElementById("btn-reset"),
     stateWord: document.getElementById("state-word"),
     stateReason: document.getElementById("state-reason"),
-    stateSince: document.getElementById("state-since"),
     stateFallback: document.getElementById("state-fallback"),
+    stateNext: document.getElementById("state-next"),
+    stateRestarts: document.getElementById("state-restarts"),
+    recTelem: document.getElementById("rec-telem"),
+    recWorker: document.getElementById("rec-worker"),
+    recHb: document.getElementById("rec-hb"),
+    recHold: document.getElementById("rec-hold"),
+    recHoldBar: document.getElementById("rec-hold-bar"),
+    timelineBar: document.getElementById("timeline-bar"),
+    timelineLabels: document.getElementById("timeline-labels"),
+    gpVx: document.getElementById("gp-vx"),
+    gpVy: document.getElementById("gp-vy"),
+    gpVz: document.getElementById("gp-vz"),
+    gpYaw: document.getElementById("gp-yaw"),
+    gaVx: document.getElementById("ga-vx"),
+    gaVy: document.getElementById("ga-vy"),
+    gaVz: document.getElementById("ga-vz"),
+    gaYaw: document.getElementById("ga-yaw"),
+    gaDec: document.getElementById("ga-dec"),
+    gTelemVal: document.getElementById("g-telem-val"),
+    gTelemBar: document.getElementById("g-telem-bar"),
+    gHbVal: document.getElementById("g-hb-val"),
+    gHbBar: document.getElementById("g-hb-bar"),
+    gGpsVal: document.getElementById("g-gps-val"),
+    gGpsBar: document.getElementById("g-gps-bar"),
+    gConfVal: document.getElementById("g-conf-val"),
+    gConfBar: document.getElementById("g-conf-bar"),
+    faultList: document.getElementById("fault-list"),
     mapCoords: document.getElementById("map-coords"),
     mapCanvas: document.getElementById("map-canvas"),
-    faultList: document.getElementById("fault-list"),
-    btnReset: document.getElementById("btn-reset"),
-    hTelem: document.getElementById("h-telem"),
-    hTelemBar: document.getElementById("h-telem-bar"),
-    hHb: document.getElementById("h-hb"),
-    hHbBar: document.getElementById("h-hb-bar"),
-    hGps: document.getElementById("h-gps"),
-    hGpsBar: document.getElementById("h-gps-bar"),
-    hConf: document.getElementById("h-conf"),
-    hEst: document.getElementById("h-est"),
-    gProposed: document.getElementById("g-proposed"),
-    gAccepted: document.getElementById("g-accepted"),
-    gAction: document.getElementById("g-action"),
-    gReason: document.getElementById("g-reason"),
-    mP50: document.getElementById("m-p50"),
-    mP95: document.getElementById("m-p95"),
-    mP99: document.getElementById("m-p99"),
-    mMax: document.getElementById("m-max"),
-    mLoopLabel: document.getElementById("m-loop-label"),
-    mMisses: document.getElementById("m-misses"),
-    mRestarts: document.getElementById("m-restarts"),
-    mRejects: document.getElementById("m-rejects"),
+    procsNote: document.getElementById("procs-note"),
+    procsGrid: document.getElementById("procs-grid"),
     eventLog: document.getElementById("event-log"),
   };
 
   const faultRows = new Map();
-
-  function fmtVal(v, suffix = "") {
-    if (v === null || v === undefined) return EM_DASH;
-    return suffix ? `${v} ${suffix}` : String(v);
-  }
 
   function fmtTime(sec) {
     if (sec === null || sec === undefined) return EM_DASH;
@@ -105,16 +114,20 @@
     return `${String(mins).padStart(2, "0")}:${rem}`;
   }
 
-  function fmtBar(ratio) {
-    if (ratio === null || ratio === undefined) return "▯▯▯▯▯";
-    const filled = Math.max(0, Math.min(5, Math.round(ratio * 5)));
-    return "▮".repeat(filled) + "▯".repeat(5 - filled);
+  function fmtNum2(v, nullLabel = EM_DASH) {
+    if (v === null || v === undefined) return nullLabel;
+    return Number(v).toFixed(2);
   }
 
-  function fmtCmd(cmd) {
-    if (!cmd) return EM_DASH;
-    const f = (v) => (v === null || v === undefined ? "NaN" : Number(v).toFixed(1));
-    return `vx ${f(cmd.vx)} vy ${f(cmd.vy)} vz ${f(cmd.vz)}`;
+  function getStateColor(stateName) {
+    return COLORS.state[stateName] || COLORS.state.INIT;
+  }
+
+  function decisionClass(action) {
+    if (action === "PASS") return "state-normal";
+    if (action === "CLAMP") return "state-degraded";
+    if (action) return "state-failsafe";
+    return "";
   }
 
   function buildFaultRows(faults) {
@@ -127,37 +140,29 @@
       };
       const shortcut = idx === 9 ? "0" : String(idx + 1);
 
-      const row = document.createElement("div");
-      row.className = "fault-row";
-
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "fault-btn";
       btn.dataset.fault = name;
       btn.innerHTML = `<span>${spec.code} ${spec.label}</span><span class="muted">[${shortcut}]</span>`;
       btn.addEventListener("click", () => triggerFault(name));
+      el.faultList.appendChild(btn);
 
-      const pips = document.createElement("div");
-      pips.className = "fault-pips";
-      const pipEls = {};
+      const stageEls = {};
       STAGES.forEach((stage) => {
-        const pip = document.createElement("span");
-        pip.className = "pip pending";
-        pip.title = stage;
-        pips.appendChild(pip);
-        pipEls[stage] = pip;
+        const cell = document.createElement("span");
+        cell.className = "fault-stage muted";
+        cell.textContent = EM_DASH;
+        el.faultList.appendChild(cell);
+        stageEls[stage] = cell;
       });
 
       const err = document.createElement("div");
       err.className = "fault-err";
       err.hidden = true;
+      el.faultList.appendChild(err);
 
-      row.appendChild(btn);
-      row.appendChild(pips);
-      row.appendChild(err);
-      el.faultList.appendChild(row);
-
-      faultRows.set(name, { row, btn, pipEls, err });
+      faultRows.set(name, { btn, stageEls, err });
     });
   }
 
@@ -203,10 +208,6 @@
       triggerFault(FAULT_ORDER[9]);
     }
   });
-
-  function getStateColor(stateName) {
-    return COLORS.state[stateName] || COLORS.state.INIT;
-  }
 
   function drawMap(path, drone) {
     const canvas = el.mapCanvas;
@@ -320,61 +321,218 @@
     }
   }
 
+  function renderTimeline(timeline, uptimeMs) {
+    if (!Array.isArray(timeline) || timeline.length === 0) {
+      el.timelineBar.innerHTML = "";
+      el.timelineLabels.innerHTML = `<span>${EM_DASH}</span>`;
+      return;
+    }
+
+    const nowMs = uptimeMs ?? timeline[timeline.length - 1].t_start_ms;
+    const startMs = timeline[0].t_start_ms;
+    const span = Math.max(1, nowMs - startMs);
+
+    el.timelineBar.innerHTML = timeline
+      .map((seg, idx) => {
+        const segEnd = idx + 1 < timeline.length ? timeline[idx + 1].t_start_ms : nowMs;
+        const pct = Math.max(0.5, ((segEnd - seg.t_start_ms) / span) * 100);
+        const color = getStateColor(seg.state);
+        return `<div class="timeline-seg" style="width:${pct.toFixed(2)}%;background:${color}" title="${seg.state} ${fmtTime(seg.t_start_ms / 1000)}"></div>`;
+      })
+      .join("");
+
+    // Show up to 4 transition labels + "now" on the right
+    const sample = timeline.length <= 4
+      ? timeline
+      : [timeline[0], timeline[Math.floor(timeline.length / 2)], timeline[timeline.length - 1]];
+    const labelHtml = sample
+      .map((seg) => {
+        const cls = seg.state === "FAILSAFE" || seg.state === "DEGRADED" || seg.state === "RECOVERY_LOCKOUT"
+          ? STATE_CLASS[seg.state]
+          : "";
+        return `<span class="${cls}">${seg.state} ${fmtTime(seg.t_start_ms / 1000)}</span>`;
+      })
+      .join("");
+    el.timelineLabels.innerHTML = `${labelHtml}<span>now ${fmtTime(nowMs / 1000)}</span>`;
+  }
+
+  function renderGauge(valEl, barEl, value, limit, isUpperBound) {
+    if (value === null || value === undefined) {
+      valEl.textContent = EM_DASH;
+      barEl.style.width = "0%";
+      barEl.style.background = COLORS.state.INIT;
+      return;
+    }
+    valEl.textContent = String(value);
+    if (isUpperBound) {
+      const pct = Math.max(0, Math.min(100, (value / limit) * 100));
+      barEl.style.width = `${pct.toFixed(0)}%`;
+      barEl.style.background = value <= limit ? COLORS.state.NORMAL : COLORS.state.FAILSAFE;
+    } else {
+      const pct = Math.max(0, Math.min(100, value));
+      barEl.style.width = `${pct.toFixed(0)}%`;
+      barEl.style.background = value >= limit ? COLORS.state.NORMAL : COLORS.state.DEGRADED;
+    }
+  }
+
+  function renderProcesses(processes) {
+    const hasProcs = Array.isArray(processes) && processes.length > 0;
+    el.procsNote.hidden = hasProcs;
+
+    const rows = hasProcs
+      ? processes.map((p) => ({
+          name: p.name || p.process || EM_DASH,
+          pid: p.pid ?? EM_DASH,
+          prio: p.prio ?? EM_DASH,
+          p99: p.loop_p99 ?? (p.p99_us !== undefined && p.p99_us !== null ? `${p.p99_us} µs` : EM_DASH),
+        }))
+      : DEFAULT_PROCS;
+
+    const header = [
+      '<span class="muted">process</span>',
+      '<span class="muted">pid</span>',
+      '<span class="muted">prio</span>',
+      '<span class="muted">loop p99</span>',
+    ];
+    const body = rows.flatMap((r) => [
+      `<span>${r.name}</span>`,
+      `<span>${r.pid}</span>`,
+      `<span>${r.prio}</span>`,
+      `<span>${r.p99}</span>`,
+    ]);
+    el.procsGrid.innerHTML = header.concat(body).join("");
+  }
+
   function render(snap) {
-    // Top bar & DEV banner
-    el.topTarget.textContent = snap.source || EM_DASH;
-    el.topLink.textContent = snap.link_ms !== null && snap.link_ms !== undefined ? `${snap.link_ms} ms` : EM_DASH;
-    el.topLoop.textContent = snap.loop_ms !== null && snap.loop_ms !== undefined ? `${snap.loop_ms} ms` : EM_DASH;
-    el.linkDot.className = "link-dot " + (snap.link_ms !== null && snap.link_ms < 500 ? "ok" : "stale");
-
+    // Top bar & source chip
     const isStandIn = typeof snap.source === "string" && snap.source.toLowerCase().includes("stand-in");
-    el.devBanner.hidden = !isStandIn;
+    if (isStandIn) {
+      el.sourceChip.textContent = "DEV STAND-IN · not QNX";
+      el.sourceChip.className = "source-chip mono is-dev";
+      el.sourceChip.hidden = false;
+    } else if (snap.source) {
+      el.sourceChip.textContent = `QNX 8.0 · ${snap.source}`;
+      el.sourceChip.className = "source-chip mono is-qnx";
+      el.sourceChip.hidden = false;
+    } else {
+      el.sourceChip.hidden = true;
+    }
 
-    // State block
+    el.topTarget.textContent = snap.target_addr || snap.source || EM_DASH;
+    el.topLink.textContent = snap.link_ms !== null && snap.link_ms !== undefined ? `${snap.link_ms} ms` : EM_DASH;
+    el.linkDot.className = "link-dot " + (snap.link_ms !== null && snap.link_ms < 500 ? "ok" : "stale");
+    el.topUptime.textContent = snap.uptime_ms !== null && snap.uptime_ms !== undefined
+      ? fmtTime(snap.uptime_ms / 1000)
+      : EM_DASH;
+
+    // Row 1 left: Safety state + 3-cell strip
     const stName = (snap.state && snap.state.name) || null;
     el.stateWord.textContent = stName || EM_DASH;
     el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
 
-    const reason = (snap.state && snap.state.reason) || EM_DASH;
+    const rawReason = snap.state && snap.state.reason;
+    const reason = !rawReason || rawReason === "NONE" ? "all checks met" : rawReason;
     const since = snap.state ? fmtTime(snap.state.since_s) : EM_DASH;
-    el.stateReason.textContent = reason;
-    el.stateSince.textContent = `since ${since}`;
-    el.stateFallback.innerHTML = `<span class="muted">fallback</span> ${(snap.state && snap.state.fallback) || EM_DASH}`;
+    el.stateReason.textContent = `${reason} · since ${since}`;
 
-    // Health
-    const h = snap.health || {};
-    el.hTelem.textContent = fmtVal(h.telem_age_ms, "ms");
-    el.hTelemBar.textContent = fmtBar(h.telem_age_ms !== null ? 1 - Math.min(1, h.telem_age_ms / 500) : null);
-    el.hHb.textContent = fmtVal(h.hb_age_ms, "ms");
-    el.hHbBar.textContent = fmtBar(h.hb_age_ms !== null ? 1 - Math.min(1, h.hb_age_ms / 250) : null);
-    el.hGps.textContent = fmtVal(h.gps_quality);
-    el.hGpsBar.textContent = fmtBar(h.gps_quality !== null ? h.gps_quality / 100 : null);
-    el.hConf.textContent = fmtVal(h.nav_confidence);
-    el.hEst.textContent = fmtVal(h.estimator_health);
+    el.stateFallback.textContent = (snap.state && snap.state.fallback) || EM_DASH;
+    const nextState = snap.next_state || null;
+    el.stateNext.textContent = nextState || EM_DASH;
+    el.stateNext.className = `strip-val mono ${nextState ? (STATE_CLASS[nextState] || "") : "muted"}`;
 
-    // Gate
+    const restarts = snap.restarts !== undefined ? snap.restarts : (snap.metrics && snap.metrics.restarts);
+    const restartMax = snap.restart_window_max ?? 3;
+    el.stateRestarts.textContent = `${restarts !== null && restarts !== undefined ? restarts : EM_DASH} of ${restartMax}`;
+
+    // Recovery conditions
+    const rec = snap.recovery || {};
+    if (rec.telem_age_ms === null || rec.telem_age_ms === undefined) {
+      el.recTelem.textContent = EM_DASH;
+      el.recTelem.className = "muted";
+    } else {
+      el.recTelem.textContent = `${rec.telem_ok ? "met" : "not met"} · ${rec.telem_age_ms} ms`;
+      el.recTelem.className = rec.telem_ok ? "state-normal" : "state-failsafe";
+    }
+
+    if (rec.worker_alive === null || rec.worker_alive === undefined) {
+      el.recWorker.textContent = EM_DASH;
+      el.recWorker.className = "muted";
+    } else if (rec.worker_alive) {
+      el.recWorker.textContent = restarts > 0 ? "met · restarted" : "met";
+      el.recWorker.className = "state-normal";
+    } else {
+      el.recWorker.textContent = "not met";
+      el.recWorker.className = "state-failsafe";
+    }
+
+    if (rec.hb_age_ms === null || rec.hb_age_ms === undefined) {
+      el.recHb.textContent = EM_DASH;
+      el.recHb.className = "muted";
+    } else {
+      el.recHb.textContent = `${rec.hb_ok ? "met" : "not met"} · ${rec.hb_age_ms} ms`;
+      el.recHb.className = rec.hb_ok ? "state-normal" : "state-failsafe";
+    }
+
+    const holdTarget = rec.hold_target_ms || 1000;
+    if (stName === "NORMAL") {
+      el.recHold.textContent = `met · ${holdTarget} / ${holdTarget} ms`;
+      el.recHold.className = "state-normal";
+      el.recHoldBar.style.width = "100%";
+      el.recHoldBar.style.background = COLORS.state.NORMAL;
+    } else if (stName === "FAILSAFE" || stName === "DEGRADED") {
+      const holdMs = rec.hold_ms ?? 0;
+      const pct = Math.max(0, Math.min(100, (holdMs / holdTarget) * 100));
+      el.recHold.textContent = `${holdMs} / ${holdTarget} ms`;
+      el.recHold.className = "state-degraded";
+      el.recHoldBar.style.width = `${pct.toFixed(0)}%`;
+      el.recHoldBar.style.background = COLORS.state.DEGRADED;
+    } else {
+      el.recHold.textContent = stName === "RECOVERY_LOCKOUT" ? "operator reset required" : EM_DASH;
+      el.recHold.className = stName === "RECOVERY_LOCKOUT" ? "state-lockout" : "muted";
+      el.recHoldBar.style.width = "0%";
+      el.recHoldBar.style.background = COLORS.state.INIT;
+    }
+
+    // Row 1 right: Timeline + Command gate + Threshold gauges
+    renderTimeline(snap.timeline, snap.uptime_ms);
+
     const g = snap.gate || {};
-    el.gProposed.textContent = fmtCmd(g.proposed);
-    el.gAccepted.textContent = fmtCmd(g.accepted);
-    el.gAction.textContent = g.action || EM_DASH;
-    el.gAction.className =
-      g.action === "PASS" ? "state-normal" :
-      g.action === "CLAMP" ? "state-degraded" :
-      g.action ? "state-failsafe" : "";
-    el.gReason.textContent = g.reason || EM_DASH;
+    const prop = g.proposed || null;
+    const acc = g.accepted || null;
+    const decCls = decisionClass(g.action);
 
-    // Metrics
-    el.mLoopLabel.textContent = snap.source === "dev-stand-in" ? "stand-in loop" : "safety loop";
-    const m = snap.metrics || {};
-    el.mP50.textContent = fmtVal(m.p50_us);
-    el.mP95.textContent = fmtVal(m.p95_us);
-    el.mP99.textContent = fmtVal(m.p99_us);
-    el.mMax.textContent = fmtVal(m.max_us);
-    el.mMisses.textContent = fmtVal(m.misses);
-    el.mRestarts.textContent = fmtVal(m.restarts);
-    el.mRejects.textContent = fmtVal(m.rejects);
+    el.gpVx.textContent = prop ? fmtNum2(prop.vx, "NaN") : EM_DASH;
+    el.gpVy.textContent = prop ? fmtNum2(prop.vy, "NaN") : EM_DASH;
+    el.gpVz.textContent = prop ? fmtNum2(prop.vz, "NaN") : EM_DASH;
+    el.gpYaw.textContent = prop ? fmtNum2(prop.yaw_rate, "NaN") : EM_DASH;
 
-    // Faults
+    const setAccCell = (cell, aVal, pVal) => {
+      if (!acc) {
+        cell.textContent = EM_DASH;
+        cell.className = "gate-cell";
+        return;
+      }
+      cell.textContent = fmtNum2(aVal);
+      const differs = !prop || pVal === null || pVal === undefined || Math.abs(aVal - pVal) > 0.005;
+      cell.className = `gate-cell ${differs ? decCls : ""}`;
+    };
+
+    setAccCell(el.gaVx, acc && acc.vx, prop && prop.vx);
+    setAccCell(el.gaVy, acc && acc.vy, prop && prop.vy);
+    setAccCell(el.gaVz, acc && acc.vz, prop && prop.vz);
+    setAccCell(el.gaYaw, acc && acc.yaw_rate, prop && prop.yaw_rate);
+
+    const gReason = g.reason && g.reason !== "NONE" ? g.reason : null;
+    el.gaDec.textContent = g.action ? (gReason ? `${g.action} · ${gReason}` : g.action) : EM_DASH;
+    el.gaDec.className = `gate-cell gate-dec ${decCls}`;
+
+    const h = snap.health || {};
+    renderGauge(el.gTelemVal, el.gTelemBar, h.telem_age_ms, 500, true);
+    renderGauge(el.gHbVal, el.gHbBar, h.hb_age_ms, 250, true);
+    renderGauge(el.gGpsVal, el.gGpsBar, h.gps_quality, 50, false);
+    renderGauge(el.gConfVal, el.gConfBar, h.nav_confidence, 60, false);
+
+    // Row 2 left: Fault bench
     if (snap.faults) {
       buildFaultRows(snap.faults);
       const anyActive = Object.values(snap.faults).some((f) => f.active);
@@ -382,7 +540,7 @@
         const f = snap.faults[name];
         const ui = faultRows.get(name);
         if (!f || !ui) return;
-        ui.row.classList.toggle("is-active", Boolean(f.active));
+
         ui.btn.disabled = anyActive;
         ui.btn.classList.toggle("has-error", Boolean(f.error));
         const hasFailedStage = STAGES.some((s) => f.stages && f.stages[s] === "failed");
@@ -393,10 +551,32 @@
         } else {
           delete ui.btn.dataset.state;
         }
+
         STAGES.forEach((s) => {
+          const cell = ui.stageEls[s];
           const st = (f.stages && f.stages[s]) || "pending";
-          ui.pipEls[s].className = `pip ${st}`;
+          const ms = f.reached_ms ? f.reached_ms[s] : null;
+          if (st === "reached") {
+            cell.textContent = `■ ${ms !== null && ms !== undefined ? ms : 0}`;
+            cell.className = "fault-stage state-normal";
+          } else if (st === "failed") {
+            cell.textContent = "×";
+            cell.className = "fault-stage state-failsafe";
+          } else if (
+            s === "recovery" &&
+            f.active &&
+            f.stages &&
+            f.stages.response === "reached" &&
+            (stName === "FAILSAFE" || stName === "DEGRADED")
+          ) {
+            cell.textContent = `□ hold ${rec.hold_ms ?? 0}`;
+            cell.className = "fault-stage state-degraded";
+          } else {
+            cell.textContent = EM_DASH;
+            cell.className = "fault-stage muted";
+          }
         });
+
         if (f.error) {
           ui.err.textContent = f.error;
           ui.err.hidden = false;
@@ -406,21 +586,25 @@
       });
     }
 
-    // Events
-    if (Array.isArray(snap.events)) {
-      el.eventLog.innerHTML = snap.events
-        .slice(0, 30)
-        .map((ev) => `<div class="event-item"><span class="muted">${fmtTime(ev.t_s)}</span> ${ev.text}</div>`)
-        .join("");
-    }
-
-    // Map
+    // Row 2 right: Map + QNX processes + Events
     if (snap.drone) {
       el.mapCoords.textContent = `N ${snap.drone.n.toFixed(1)} · E ${snap.drone.e.toFixed(1)} · ALT ${snap.drone.alt.toFixed(1)} m`;
     } else {
       el.mapCoords.textContent = `N ${EM_DASH} · E ${EM_DASH} · ALT ${EM_DASH}`;
     }
     drawMap(snap.path, snap.drone);
+
+    renderProcesses(snap.processes);
+
+    if (Array.isArray(snap.events)) {
+      el.eventLog.innerHTML = snap.events
+        .slice(0, 30)
+        .map((ev) => {
+          const text = (ev.text || "").replace(/\s+NONE$/, "");
+          return `<div class="event-item"><span class="muted">${fmtTime(ev.t_s)}</span> ${text}</div>`;
+        })
+        .join("");
+    }
   }
 
   const sse = new EventSource("/events");

@@ -7,137 +7,157 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='oklch(74%25 0.16 150)'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-brand">navguard</div>
-    <div class="topbar-meta">
-      <span class="meta-item"><span class="muted">target:</span> <span id="top-target" class="mono">—</span></span>
-      <span class="meta-item"><span class="muted">link</span> <span id="link-dot" class="link-dot" aria-hidden="true">●</span> <span id="top-link" class="mono">—</span></span>
-      <span class="meta-item"><span class="muted">loop</span> <span id="top-loop" class="mono">—</span></span>
+    <div id="source-chip" class="source-chip mono" hidden></div>
+    <div class="topbar-spacer"></div>
+    <div class="topbar-meta mono">
+      <span><span class="muted">target</span> <span id="top-target" class="ink">—</span></span>
+      <span><span class="muted">link</span> <span id="link-dot" class="link-dot" aria-hidden="true">●</span> <span id="top-link">—</span></span>
+      <span><span class="muted">uptime</span> <span id="top-uptime" class="ink">—</span></span>
     </div>
+    <button id="btn-reset" class="btn-reset" type="button">OPERATOR RESET</button>
   </header>
 
-  <div id="dev-banner" class="dev-banner" hidden>
-    DEV STAND-IN (not QNX) — host Python stand-in active, not vehicle safety core
-  </div>
-
   <main class="grid-shell">
-    <section class="col-left">
-      <section class="panel state-panel">
-        <div class="state-live" aria-live="polite" aria-atomic="true">
-          <h1 id="state-word" class="state-word state-init">—</h1>
-          <div id="state-reason" class="state-reason mono">—</div>
-        </div>
-        <div id="state-since" class="state-since mono muted">since —</div>
-        <div id="state-fallback" class="state-fallback mono"><span class="muted">fallback</span> —</div>
-      </section>
+    <section class="panel-state">
+      <div class="section-label">SAFETY STATE</div>
+      <div class="state-live" aria-live="polite" aria-atomic="true">
+        <h1 id="state-word" class="state-word state-init">—</h1>
+        <div id="state-reason" class="state-reason mono">—</div>
+      </div>
 
-      <section class="panel map-panel">
-        <div class="map-head">
-          <span class="panel-title">POSITION</span>
-          <span id="map-coords" class="mono muted">N — · E — · ALT —</span>
+      <div class="state-strip">
+        <div class="strip-cell">
+          <div class="strip-label">fallback</div>
+          <div id="state-fallback" class="strip-val mono">—</div>
         </div>
-        <div class="map-wrap">
-          <canvas id="map-canvas" width="720" height="360"></canvas>
+        <div class="strip-cell strip-cell-sep">
+          <div class="strip-label">next state</div>
+          <div id="state-next" class="strip-val mono">—</div>
         </div>
-      </section>
+        <div class="strip-cell strip-cell-sep">
+          <div class="strip-label">restarts / 60 s</div>
+          <div id="state-restarts" class="strip-val mono">— of 3</div>
+        </div>
+      </div>
 
-      <section class="panel faults-panel">
-        <div class="faults-head">
-          <span class="panel-title">FAULTS</span>
-          <button id="btn-reset" class="btn-reset mono" type="button">RESET</button>
-        </div>
-        <div class="fault-col-headers" aria-hidden="true">
-          <div class="fault-col-head">
-            <span></span>
-            <div class="pip-headers mono muted">
-              <span>req</span><span>inj</span><span>det</span><span>resp</span><span>rec</span>
-            </div>
-          </div>
-          <div class="fault-col-head">
-            <span></span>
-            <div class="pip-headers mono muted">
-              <span>req</span><span>inj</span><span>det</span><span>resp</span><span>rec</span>
-            </div>
-          </div>
-        </div>
-        <div id="fault-list" class="fault-list"></div>
-      </section>
+      <div class="section-label recovery-head">RECOVERY CONDITIONS</div>
+      <div class="recovery-list mono">
+        <div class="recovery-row"><span>telemetry fresh ≤ 500 ms</span><span id="rec-telem" class="muted">—</span></div>
+        <div class="recovery-row"><span>worker alive</span><span id="rec-worker" class="muted">—</span></div>
+        <div class="recovery-row"><span>heartbeat ≤ 250 ms</span><span id="rec-hb" class="muted">—</span></div>
+        <div class="recovery-row"><span>healthy hold 1000 ms</span><span id="rec-hold" class="muted">—</span></div>
+        <div class="hold-track"><div id="rec-hold-bar" class="hold-fill"></div></div>
+      </div>
     </section>
 
-    <section class="col-right">
-      <section class="panel health-panel">
-        <h2 class="panel-title">HEALTH</h2>
-        <div class="kv-grid">
-          <div class="kv-label muted">telemetry age</div>
-          <div id="h-telem" class="kv-val mono">—</div>
-          <div id="h-telem-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+    <section class="panel-telemetry">
+      <div class="section-head">
+        <span class="section-label">STATE TIMELINE</span>
+        <span class="mono muted section-note">last 10 s</span>
+      </div>
+      <div id="timeline-bar" class="timeline-bar" role="img" aria-label="State timeline for the last 10 seconds"></div>
+      <div id="timeline-labels" class="timeline-labels mono muted"></div>
 
-          <div class="kv-label muted">heartbeat</div>
-          <div id="h-hb" class="kv-val mono">—</div>
-          <div id="h-hb-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+      <div class="section-label gate-head">COMMAND GATE</div>
+      <div class="gate-table-scroll">
+        <div class="gate-table mono">
+          <div class="gate-cell gate-hdr"></div>
+          <div class="gate-cell gate-hdr">vx m/s</div>
+          <div class="gate-cell gate-hdr">vy m/s</div>
+          <div class="gate-cell gate-hdr">vz m/s</div>
+          <div class="gate-cell gate-hdr">yaw rad/s</div>
+          <div class="gate-cell gate-hdr">decision</div>
 
-          <div class="kv-label muted">gps quality</div>
-          <div id="h-gps" class="kv-val mono">—</div>
-          <div id="h-gps-bar" class="kv-bar mono" aria-hidden="true">▯▯▯▯▯</div>
+          <div class="gate-cell gate-row-start muted">proposed</div>
+          <div id="gp-vx" class="gate-cell">—</div>
+          <div id="gp-vy" class="gate-cell">—</div>
+          <div id="gp-vz" class="gate-cell">—</div>
+          <div id="gp-yaw" class="gate-cell">—</div>
+          <div class="gate-cell muted">from estimator</div>
 
-          <div class="kv-label muted">nav confidence</div>
-          <div id="h-conf" class="kv-val mono">—</div>
-          <div class="kv-bar mono"></div>
-
-          <div class="kv-label muted">estimator</div>
-          <div id="h-est" class="kv-val mono">—</div>
-          <div class="kv-bar mono"></div>
+          <div class="gate-cell gate-row-start muted">accepted</div>
+          <div id="ga-vx" class="gate-cell">—</div>
+          <div id="ga-vy" class="gate-cell">—</div>
+          <div id="ga-vz" class="gate-cell">—</div>
+          <div id="ga-yaw" class="gate-cell">—</div>
+          <div id="ga-dec" class="gate-cell gate-dec">—</div>
         </div>
-      </section>
+      </div>
 
-      <section class="panel gate-panel">
-        <h2 class="panel-title">COMMAND GATE</h2>
-        <div class="gate-rows mono">
-          <div class="gate-row">
-            <span class="muted">proposed</span>
-            <span id="g-proposed">—</span>
-          </div>
-          <div class="gate-row">
-            <span class="muted">accepted</span>
-            <span id="g-accepted">—</span>
-          </div>
-          <div class="gate-row">
-            <span class="muted">action</span>
-            <span><span id="g-action">—</span> <span class="muted">· reason</span> <span id="g-reason">—</span></span>
-          </div>
+      <div class="gauges-grid">
+        <div class="gauge-card">
+          <div class="gauge-label">telemetry age</div>
+          <div class="gauge-val mono"><span id="g-telem-val">—</span> <span class="gauge-limit">/ 500 ms</span></div>
+          <div class="gauge-track"><div id="g-telem-bar" class="gauge-fill"></div></div>
         </div>
-      </section>
+        <div class="gauge-card">
+          <div class="gauge-label">heartbeat</div>
+          <div class="gauge-val mono"><span id="g-hb-val">—</span> <span class="gauge-limit">/ 250 ms</span></div>
+          <div class="gauge-track"><div id="g-hb-bar" class="gauge-fill"></div></div>
+        </div>
+        <div class="gauge-card">
+          <div class="gauge-label">gps quality</div>
+          <div class="gauge-val mono"><span id="g-gps-val">—</span> <span class="gauge-limit">≥ 50</span></div>
+          <div class="gauge-track"><div id="g-gps-bar" class="gauge-fill"></div></div>
+        </div>
+        <div class="gauge-card">
+          <div class="gauge-label">nav confidence</div>
+          <div class="gauge-val mono"><span id="g-conf-val">—</span> <span class="gauge-limit">≥ 60</span></div>
+          <div class="gauge-track"><div id="g-conf-bar" class="gauge-fill"></div></div>
+        </div>
+      </div>
+    </section>
 
-      <section class="panel metrics-panel">
-        <h2 class="panel-title">METRICS</h2>
-        <div class="metrics-table mono">
-          <div class="metrics-head muted">
-            <span></span><span>p50</span><span>p95</span><span>p99</span><span>max</span><span></span>
-          </div>
-          <div class="metrics-row">
-            <span id="m-loop-label" class="muted">safety loop</span>
-            <span id="m-p50">—</span>
-            <span id="m-p95">—</span>
-            <span id="m-p99">—</span>
-            <span id="m-max">—</span>
-            <span class="muted">µs</span>
-          </div>
+    <section class="panel-faults">
+      <div class="section-head">
+        <span class="section-label">FAULT BENCH</span>
+        <span class="mono muted section-note">stage latency in ms · keys 1–0</span>
+      </div>
+      <div class="fault-table-scroll">
+        <div class="fault-table-head mono muted">
+          <span></span>
+          <span>request</span>
+          <span>inject</span>
+          <span>detect</span>
+          <span>respond</span>
+          <span>recover</span>
         </div>
-        <div class="metrics-summary mono">
-          <span class="muted">misses</span> <span id="m-misses">—</span>
-          <span class="muted">· restarts</span> <span id="m-restarts">—</span>
-          <span class="muted">· rejects</span> <span id="m-rejects">—</span>
-        </div>
-      </section>
+        <div id="fault-list" class="fault-table-body mono"></div>
+      </div>
+    </section>
 
-      <section class="panel events-panel">
-        <h2 class="panel-title">EVENTS</h2>
-        <div id="event-log" class="event-log mono"></div>
-      </section>
+    <section class="panel-ops">
+      <div class="section-head">
+        <span class="section-label">FLIGHT PATH</span>
+        <span id="map-coords" class="mono muted section-note">N — · E — · ALT —</span>
+      </div>
+      <div class="map-wrap">
+        <canvas id="map-canvas" width="400" height="260"></canvas>
+      </div>
+
+      <div class="section-head procs-head">
+        <span class="section-label">QNX PROCESSES</span>
+        <span id="procs-note" class="mono section-note state-degraded">awaiting QNX target</span>
+      </div>
+      <div id="procs-grid" class="procs-grid mono">
+        <span class="muted">process</span>
+        <span class="muted">pid</span>
+        <span class="muted">prio</span>
+        <span class="muted">loop p99</span>
+        <span>safety_rm</span><span>—</span><span>FIFO —</span><span>—</span>
+        <span>telemetry</span><span>—</span><span>—</span><span>—</span>
+        <span>estimator</span><span>—</span><span>—</span><span>—</span>
+        <span>supervisor</span><span>—</span><span>—</span><span>—</span>
+      </div>
+
+      <div class="section-label events-head">EVENTS</div>
+      <div id="event-log" class="event-log mono"></div>
     </section>
   </main>
 

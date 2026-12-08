@@ -26,6 +26,14 @@ EXPECTED_FAULT_CODES = [
 REQUIRED_KEYS = (
     "state",
     "source",
+    "target_addr",
+    "uptime_ms",
+    "next_state",
+    "restarts",
+    "restart_window_max",
+    "timeline",
+    "recovery",
+    "processes",
     "health",
     "gate",
     "faults",
@@ -79,9 +87,9 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(resp.status, 200)
             body = resp.read().decode("utf-8")
         self.assertIn('id="state-word"', body)
-        self.assertIn('id="m-loop-label"', body)
+        self.assertIn('id="source-chip"', body)
+        self.assertIn('id="btn-reset"', body)
         self.assertIn("data:image/svg+xml", body)
-        self.assertIn("DEV STAND-IN (not QNX)", body)
 
     def test_sse_snapshots_have_required_keys(self):
         snaps = _read_sse_events("127.0.0.1", self.srv.port, count=3, timeout=3.0)
@@ -92,6 +100,12 @@ class DashboardTest(unittest.TestCase):
         last = snaps[-1]
         self.assertEqual(last["source"], "dev-stand-in")
         self.assertIsInstance(last["metrics"]["restarts"], int)
+        self.assertIsInstance(last["uptime_ms"], int)
+        self.assertIsInstance(last["timeline"], list)
+        self.assertGreaterEqual(len(last["timeline"]), 1)
+        self.assertIsInstance(last["recovery"], dict)
+        self.assertEqual(last["recovery"]["hold_target_ms"], 1000)
+        self.assertIsNone(last["processes"])
         fault_pairs = [
             (name, entry["code"]) for name, entry in last["faults"].items()
         ]
@@ -199,6 +213,53 @@ class DashboardTest(unittest.TestCase):
         match = re.search(r"CLAMP SPEED x(\d+)$", clamp_events[0]["text"])
         self.assertIsNotNone(match, f"expected repeat count in {clamp_events[0]['text']}")
         self.assertGreaterEqual(int(match.group(1)), 5)
+
+    def test_estimator_crash_reports_detect_reached_ms_and_worker_alive_false(self):
+        _read_sse_events("127.0.0.1", self.srv.port, count=2, timeout=3.0)
+
+        req = urllib.request.Request(
+            f"{self.base_url}/fault/estimator_crash",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+
+        deadline = time.monotonic() + 3.0
+        saw_detect_ms = False
+        saw_worker_dead = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                fault = snap.get("faults", {}).get("estimator_crash", {})
+                detect_ms = fault.get("reached_ms", {}).get("detected")
+                if isinstance(detect_ms, (int, float)):
+                    saw_detect_ms = True
+                if snap.get("recovery", {}).get("worker_alive") is False:
+                    saw_worker_dead = True
+                if saw_detect_ms and saw_worker_dead:
+                    break
+        finally:
+            conn.close()
+
+        self.assertTrue(
+            saw_detect_ms,
+            "snapshot did not show estimator_crash detected reached_ms as a number within 3 s",
+        )
+        self.assertTrue(
+            saw_worker_dead,
+            "snapshot did not show recovery.worker_alive false within 3 s",
+        )
 
     def test_unknown_fault_returns_404(self):
         req = urllib.request.Request(
