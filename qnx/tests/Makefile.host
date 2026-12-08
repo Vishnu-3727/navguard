@@ -8,17 +8,18 @@
 
 CC       := gcc
 CFLAGS   := -std=c11 -Wall -Wextra -Werror -Wconversion -O2
-CPPFLAGS := -I../common -I../telemetry
+CPPFLAGS := -I../common -I../telemetry -I../safety_rm
 LDLIBS   := -lm
 
 BUILD := build
 
 COMMON_SRC    := ../common/ng_protocol.c ../common/ng_crc32.c
 TELEMETRY_SRC := ../telemetry/packet_validation.c
+SAFETY_SRC    := ../safety_rm/command_gate.c
 
-ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC)))
+ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC) $(SAFETY_SRC)))
 
-TESTS     := test_protocol test_validation
+TESTS     := test_protocol test_validation test_gate
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
 .PHONY: all test clean
@@ -35,6 +36,9 @@ $(BUILD)/%.o: ../common/%.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: ../telemetry/%.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.o: ../safety_rm/%.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: %.c | $(BUILD)

@@ -1,0 +1,48 @@
+#ifndef NG_CONFIG_H
+#define NG_CONFIG_H
+
+/*
+ * Safety-core thresholds: the single source of truth for every timing and
+ * quality limit in the plan's Fixed values table.
+ *
+ * Times are uint64_t nanoseconds from a monotonic clock. "Stale" means the
+ * age is strictly greater than the threshold: exactly 500 ms of telemetry is
+ * fresh, 501 ms is stale.
+ */
+
+#include <stdint.h>
+
+#define NG_MS_TO_NS(ms) ((uint64_t)(ms) * 1000000ull)
+
+/* Telemetry older than 500 ms -> FAILSAFE. */
+#define NG_TELEM_STALE_NS NG_MS_TO_NS(500u)
+
+/* Worker heartbeat older than 250 ms -> FAILSAFE. */
+#define NG_HB_STALE_NS NG_MS_TO_NS(250u)
+
+/* GPS quality (0..100) below 50, nav confidence below 60 -> DEGRADED. */
+#define NG_GPS_DEGRADED_BELOW  50
+#define NG_CONF_DEGRADED_BELOW 60
+
+/* Worker restarts inside the supervisor window that force LOCKOUT. */
+#define NG_MAX_RESTARTS 3
+
+/* Continuous healthy inputs required before any promotion (1000 ms). */
+#define NG_RECOVERY_HOLD_NS NG_MS_TO_NS(1000u)
+
+/* Safety loop period; also the loop deadline (10 ms). */
+#define NG_LOOP_PERIOD_NS NG_MS_TO_NS(10u)
+
+/* Command gate limits (NORMAL). */
+#define NG_LIMIT_NORMAL_MAX_H    10.0f
+#define NG_LIMIT_NORMAL_MAX_V    3.0f
+#define NG_LIMIT_NORMAL_MAX_YAW  1.5708f
+#define NG_LIMIT_NORMAL_MAX_ATT  0.5236f
+
+/* Command gate limits (DEGRADED). */
+#define NG_LIMIT_DEGRADED_MAX_H    2.0f
+#define NG_LIMIT_DEGRADED_MAX_V    1.0f
+#define NG_LIMIT_DEGRADED_MAX_YAW  0.7854f
+#define NG_LIMIT_DEGRADED_MAX_ATT  0.2618f
+
+#endif /* NG_CONFIG_H */
