@@ -1,8 +1,6 @@
 # Environment Audit
 
-Recorded 2026-12-08 on the development laptop. Every value below comes from a command
-actually run in this session on this machine. Nothing here is assumed or copied from the
-spec.
+Recorded 2026-12-08 on the development laptop; updated 2026-12-09 after QNX SDP 8.0.6 installation and Raspberry Pi 5 target bring-up. Every value below comes from a command actually run on this machine or target. Nothing here is assumed or copied from the spec.
 
 ## Summary
 
@@ -20,12 +18,14 @@ spec.
 | WSL root filesystem | `/dev/sdd` 1007 G total, 29 G used, 927 G available |
 | QNX Software Center shortcut | present: `C:\Users\Public\Desktop\QNX Software Center.lnk` |
 | QNX Software Center client | installed at `C:\QNX\QNX Software Center\qnxsoftwarecenter.exe` |
-| QNX SDP 8.0 | **not installed** — no `C:\qnx800` directory; the only top-level `C:\qnx*` entry is `C:\QNX` (the Software Center client) |
-| `QNX_HOST` / `QNX_TARGET` | both unset (empty) |
-| `qcc` | not found on the Windows `PATH`, not found in WSL |
+| QNX SDP 8.0 | **installed** (`QNX SDP 8.0.6`) at `<home>\qnx800` under a non-commercial developer licence; env scripts `qnxsdp-env.bat` and `qnxsdp-env.sh` |
+| `QNX_HOST` / `QNX_TARGET` | set by sourcing `qnxsdp-env.bat` or `qnxsdp-env.sh` |
+| `qcc` | wraps GCC 12.2.0; targets used: `gcc_ntoaarch64le` and `gcc_ntox86_64`; linking needs `-lm` (`sqrt`, `__isfinite`, `__signbitf`) |
+| QNX BSP (Pi 5) | QNX SDP 8.0 BSP for Raspberry Pi 5 (`com.qnx.qnx800.bsp.hw.raspberrypi_bcm2712_rpi5` 0.5.0 build 738), unzipped at `<home>\qnx_bsp\rpi5`; prebuilt image `images/ifs-rpi5.bin` (43,853,252 bytes), build file `images/rpi5.build` |
 | QEMU (Windows) | no `qemu-system-x86_64`, `qemu-system-aarch64` or `qemu-img` on `PATH` |
 | QEMU (WSL) | no `qemu-system-x86_64` found |
-| Raspberry Pi 5 (8 GB) | dedicated microSD card reserved for it; **not yet flashed**; no storage device has been written, repartitioned or flashed |
+| Raspberry Pi 5 (8 GB) | **booting QNX 8.0** (`aarch64le`) from reused Ubuntu Server microSD card (not reformatted); `uname -a`: `QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le` |
+| Build | `qnx/build.sh` (Task 11) |
 
 ## Commands run and results
 
@@ -83,15 +83,19 @@ QNX_TARGET=
 
 ## Target status
 
-**QNX target: BLOCKED** until the QNX SDP 8.0 is installed.
+**QNX target: ACTIVE** — Raspberry Pi 5 (8 GB, `aarch64le`) boots QNX 8.0.
 
-- Preferences: Raspberry Pi 5 (8 GB), aarch64le, booting a genuine QNX 8.0 image from its
-  own microSD card. The card is not flashed yet and no storage device has been touched.
-- Fallback: QEMU x86_64 running a QNX 8.0 image. QEMU is not installed on either the
-  Windows host or in WSL, so the fallback also needs installation work.
-- No QNX 8.0 toolchain (`qcc`) exists yet, so no target binary can be built or claimed.
+- `uname -a`: `QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le`
+- Network: DHCP on the LAN, `sshd` running, login `qnxuser` by password.
+- SD card: existing Ubuntu Server card reused, not reformatted. Boot partition got `ifs-rpi5.bin` and a `config.txt` with four lines: `[rpi5]`, `enable_uart=1`, `force_turbo=1`, `kernel=ifs-rpi5.bin`. Original Ubuntu config kept as `config.txt.ubuntu` on the card (rename back to boot Ubuntu).
+- Limits of the prebuilt image: root filesystem is a read-only IFS, so home directories are read-only and SSH keys cannot be installed; `/tmp` is `/dev/shmem` (RAM, cleared on reboot); no `scp`, copy files with `ssh` and `cat`. A custom image built with `mkifs` from `rpi5.build` will lift these.
+- Build: `qnx/build.sh` (Task 11).
+- hello on target (2026-12-09, deployed with `qnx/build.sh --deploy`): `NavGuard hello from QNX QNX 8.0.0 RaspberryPi5`, exit 0. Raw output in `artifacts/target_tests/hello.txt`.
+- Task 12 result on target (2026-12-09): `test_protocol` 49 checks / 0 failures, `test_validation` 38 / 0, `test_gate` 50 / 0, `test_state_machine` 1091 / 0, all exit 0. Raw output in `artifacts/target_tests/`.
 
-## Official installation path for QNX SDP 8.0
+## Official installation path for QNX SDP 8.0 (Done)
+
+> **Status: DONE** — QNX SDP 8.0.6 is installed at `<home>\qnx800` and the Raspberry Pi 5 target is booted and reachable. Kept below for reference.
 
 These are the vendor-documented steps to follow when installing; the concrete install path
 and package names will be recorded from the installer itself at that time, not guessed here.
@@ -112,15 +116,18 @@ For the Pi 5: write the QNX 8.0 Raspberry Pi 5 image to the reserved 8 GB microS
 (only with explicit user approval), boot it, then confirm network reachability from the
 laptop before any target-side work.
 
-## What can proceed now (no QNX SDK)
+## What can proceed now
 
-Per the plan, Phase A needs no QNX SDK:
+Both Phase A and Phase B are unblocked:
 
 - Portable C11 safety core (protocol codec, packet validation, command gate, state machine)
-  built and unit-tested with the WSL `gcc` 11.4.0 already present.
+  built and unit-tested on host (`gcc` 11.4.0) and on the QNX 8.0 Raspberry Pi 5 target
+  (`qcc` / GCC 12.2.0).
 - Python host tooling (simulator, bridge, fault runner, dashboard server) on the stdlib of
   Windows Python 3.13.9 / WSL Python 3.10.12.
-- Protocol and design documentation.
-
-Everything that requires `qcc` or a booted QNX 8.0 target stays BLOCKED until the SDP is
-installed and the target is running.
+- Target cross-compilation via `qnx/build.sh` for `aarch64le` and `x86_64`, and deployment to
+  `/tmp` on the Pi 5 via `ssh` + `cat`.
+- Phase B QNX-native services (`safety_rm`, `telemetry`, `estimator`, `supervisor`) and
+  target fault/latency measurements.
+- Custom IFS builds with `mkifs` from `<home>\qnx_bsp\rpi5\images\rpi5.build`
+  when writable rootfs, persistent storage, `scp`, or SSH key installation is needed.
