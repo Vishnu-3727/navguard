@@ -25,6 +25,10 @@
 /* Worker heartbeat older than 250 ms -> FAILSAFE. */
 #define NG_HB_STALE_NS NG_MS_TO_NS(250u)
 
+/* A proposal older than 100 ms is not used; the gate output is HOLD with
+ * NG_R_STALE_PROPOSAL. */
+#define NG_PROPOSAL_STALE_NS NG_MS_TO_NS(100u)
+
 /* GPS quality (0..100) below 50, nav confidence below 60 -> DEGRADED. */
 #define NG_GPS_DEGRADED_BELOW  50
 #define NG_CONF_DEGRADED_BELOW 60

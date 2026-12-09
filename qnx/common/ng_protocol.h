@@ -129,4 +129,12 @@ int ng_decode_proposal(const uint8_t *payload, size_t n, ng_proposal_t *out);
 size_t ng_encode(uint8_t msg_type, uint32_t seq, uint64_t t_us,
                  const void *payload_struct, uint8_t *buf, size_t cap);
 
+/*
+ * Encode an NG_MSG_STATUS frame from a NUL-terminated text string.
+ * Payload is the text bytes without NUL, length capped at NG_MAX_PAYLOAD.
+ * Returns total bytes written, or 0 when text/buf is NULL or cap is too small.
+ */
+size_t ng_encode_status(uint32_t seq, uint64_t t_us, const char *text,
+                        uint8_t *buf, size_t cap);
+
 #endif /* NG_PROTOCOL_H */

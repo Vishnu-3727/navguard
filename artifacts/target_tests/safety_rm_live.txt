@@ -1,0 +1,38 @@
+== startup
+safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=192.168.1.20:47911
+transition INIT -> FAILSAFE reason=TELEM_STALE t_ns=4175694002444
+== status INIT
+state=FAILSAFE fallback=HOLD worker_alive=1 restarts=0
+gps_quality=0 nav_confidence=0 estimator_health=0
+telem_age_ns=18446744073709551615 hb_age_ns=18446744073709551615 proposal_age_ns=18446744073709551615
+loop_seq=100 proposals_accepted=0 proposals_rejected=0 telem_accepted=0 transitions=1
+== after 2s healthy
+state=NORMAL action=PASS reason=NONE vx=1.0000 vy=0.0000 vz=0.0000 yaw=0.0000 loop_seq=322
+target=qnx state=NORMAL gps=90 conf=90 est=0 worker_alive=1 restarts=0 telem_age_ms=56 hb_age_ms=55 hold_ms=1000 prop_age_ms=54 loop_seq=322 prop_ok=21 prop_rej=19 telem_rx=40 transitions=3 misses=0 max_exec_us=5 t_us=4178907113
+== overspeed
+state=NORMAL action=CLAMP reason=SPEED vx=10.0000 vy=0.0000 vz=0.0000 yaw=0.0000 loop_seq=324
+== nan
+state=NORMAL action=HOLD reason=NONFINITE vx=0.0000 vy=0.0000 vz=0.0000 yaw=0.0000 loop_seq=327
+== bad write size
+write rc=1
+== telemetry stopped 1s
+state=FAILSAFE action=HOLD reason=STATE vx=0.0000 vy=0.0000 vz=0.0000 yaw=0.0000 loop_seq=427
+count=4
+  INIT -> FAILSAFE reason=TELEM_STALE t_ns=4175694002444
+  FAILSAFE -> DEGRADED reason=NONE t_ns=4177704001870
+  DEGRADED -> NORMAL reason=NONE t_ns=4178714001926
+  NORMAL -> FAILSAFE reason=HB_STALE t_ns=4179194001537
+== timing
+ticks=428 misses=0 last_exec_ns=3000 max_exec_ns=5778 last_period_ns=10005000 min_period_ns=9990649 max_period_ns=10011018 max_lateness_ns=433222 p50_exec_ns=148 p99_exec_ns=3278
+== sched
+     pid tid name                         prio STATE          Blocked                     
+ 4427807   1 ./safety_rm                   10r RECEIVE        1                           
+ 4427807   2 ./safety_rm                   50f NANOSLEEP                                  
+ 4427807   3 ./safety_rm                   10r REPLY          147474                      
+== log
+safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=192.168.1.20:47911
+transition INIT -> FAILSAFE reason=TELEM_STALE t_ns=4175694002444
+transition FAILSAFE -> DEGRADED reason=NONE t_ns=4177704001870
+transition DEGRADED -> NORMAL reason=NONE t_ns=4178714001926
+transition NORMAL -> FAILSAFE reason=HB_STALE t_ns=4179194001537
+Connection to 192.168.1.20 closed.

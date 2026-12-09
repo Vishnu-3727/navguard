@@ -15,11 +15,11 @@ BUILD := build
 
 COMMON_SRC    := ../common/ng_protocol.c ../common/ng_crc32.c
 TELEMETRY_SRC := ../telemetry/packet_validation.c
-SAFETY_SRC    := ../safety_rm/command_gate.c ../safety_rm/state_machine.c
+SAFETY_SRC    := ../safety_rm/command_gate.c ../safety_rm/state_machine.c ../safety_rm/safety_tick.c
 
 ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC) $(SAFETY_SRC)))
 
-TESTS     := test_protocol test_validation test_gate test_state_machine
+TESTS     := test_protocol test_validation test_gate test_state_machine test_safety_tick
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
 # Golden vectors for the cross-language check in host/tests/test_ngproto.py.

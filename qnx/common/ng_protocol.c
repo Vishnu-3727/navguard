@@ -260,3 +260,36 @@ size_t ng_encode(uint8_t msg_type, uint32_t seq, uint64_t t_us,
             ng_crc32(buf, (size_t)NG_HEADER_SIZE + plen));
     return total;
 }
+
+size_t ng_encode_status(uint32_t seq, uint64_t t_us, const char *text,
+                        uint8_t *buf, size_t cap)
+{
+    size_t plen;
+    size_t total;
+
+    if (text == NULL || buf == NULL)
+        return 0u;
+
+    plen = strlen(text);
+    if (plen > (size_t)NG_MAX_PAYLOAD)
+        plen = (size_t)NG_MAX_PAYLOAD;
+
+    total = (size_t)NG_HEADER_SIZE + plen + (size_t)NG_CRC_SIZE;
+    if (cap < total)
+        return 0u;
+
+    put_u16(buf + 0, NG_MAGIC);
+    buf[2] = (uint8_t)NG_PROTO_VERSION;
+    buf[3] = (uint8_t)NG_MSG_STATUS;
+    put_u32(buf + 4, seq);
+    put_u64(buf + 8, t_us);
+    put_u16(buf + 16, (uint16_t)plen);
+    put_u16(buf + 18, 0u);
+
+    if (plen > 0u)
+        memcpy(buf + NG_HEADER_SIZE, text, plen);
+
+    put_u32(buf + NG_HEADER_SIZE + plen,
+            ng_crc32(buf, (size_t)NG_HEADER_SIZE + plen));
+    return total;
+}

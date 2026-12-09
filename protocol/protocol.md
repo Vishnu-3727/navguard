@@ -57,7 +57,7 @@ the Python cross-check in Task 6).
 | 1 | `NG_MSG_TELEMETRY` | host -> QNX | 36 bytes, `ng_telemetry_t` |
 | 2 | `NG_MSG_PROPOSAL` | host/estimator -> QNX | 24 bytes, `ng_proposal_t` |
 | 3 | `NG_MSG_DECISION` | QNX -> host | 24 bytes, `ng_decision_t` |
-| 4 | `NG_MSG_STATUS` | QNX -> host | 0..1024 bytes (reserved, see §6) |
+| 4 | `NG_MSG_STATUS` | QNX -> host | 0..1024 bytes (UTF-8 key=value pairs) |
 | 5 | `NG_MSG_FAULT` | QNX -> host | 0..1024 bytes (reserved, see §6) |
 
 Any other type value is rejected with `NG_E_TYPE`.
@@ -86,10 +86,35 @@ Any other type value is rejected with `NG_E_TYPE`.
 | TELEMETRY | exactly 36 | Fixed field set, one snapshot per packet |
 | PROPOSAL | exactly 24 | Six floats |
 | DECISION | exactly 24 | State/action/reason plus clamped command |
-| STATUS, FAULT | 0..1024 | Opaque in protocol v1; detailed layout is defined when the QNX components that emit them are built. Encoders for these types are not part of the Task 2 codec. |
+| STATUS | 0..1024 | UTF-8 text of space-separated `key=value` pairs, at most 1024 bytes, emitted by `safety_rm` every 100 ms. |
+| FAULT | 0..1024 | Opaque in protocol v1; detailed layout is defined when the QNX components that emit them are built. |
 
 A TELEMETRY frame whose `payload_len` says 36 while the datagram carries fewer bytes is
 rejected as `NG_E_LEN`, not as a truncated payload.
+
+A STATUS payload is a single line of space-separated `key=value` pairs (under 512 bytes) in the following order:
+
+| Key | Meaning |
+|---|---|
+| `target` | Target identifier (`qnx` on the real target) |
+| `state` | Current safety state (`INIT`, `NORMAL`, `DEGRADED`, `FAILSAFE`, `RECOVERY_LOCKOUT`) |
+| `gps` | Latest GPS quality (`0..100`) |
+| `conf` | Latest navigation confidence (`0..100`) |
+| `est` | Estimator health (`0` OK, `1` DEGRADED, `2` FAILED) |
+| `worker_alive` | Worker liveness (`0` or `1`) |
+| `restarts` | Worker restarts in the supervisor window |
+| `telem_age_ms` | Milliseconds since last telemetry (`1000000` if never received) |
+| `hb_age_ms` | Milliseconds since last worker heartbeat (`0` during startup grace) |
+| `hold_ms` | Recovery hold progress in ms (`1000` in `NORMAL`, `0..1000` while healthy, `0` otherwise) |
+| `prop_age_ms` | Milliseconds since last proposal (`1000000` if never received) |
+| `loop_seq` | Safety loop sequence number |
+| `prop_ok` | Accepted proposals (`PASS` or `CLAMP`) |
+| `prop_rej` | Rejected/held proposals |
+| `telem_rx` | Accepted telemetry packets |
+| `transitions` | Total state transitions |
+| `misses` | Safety loop deadline misses |
+| `max_exec_us` | Maximum safety loop execution time in microseconds |
+| `t_us` | Sender `CLOCK_MONOTONIC` timestamp in microseconds |
 
 ## 7. Time and freshness semantics
 

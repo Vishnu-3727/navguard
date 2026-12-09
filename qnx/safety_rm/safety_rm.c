@@ -1,0 +1,963 @@
+#define _QNX_SOURCE
+/*
+ * NavGuard QNX 8.0 Safety Resource Manager & Real-Time Safety Loop.
+ *
+ * Exposes NG_RM_PATH (/dev/navguard/control) via dispatch_create/resmgr_attach,
+ * runs the 10 ms SCHED_FIFO safety loop on an independent thread with seqlock
+ * input/output slots (no mutexes, no I/O, no allocation in the loop), and
+ * publishes UDP decisions/status + slog2 transition logs on a normal-priority
+ * sender thread.
+ */
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/dispatch.h>
+#include <sys/iofunc.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/resmgr.h>
+#include <sys/slog2.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "ng_config.h"
+#include "ng_devctl.h"
+#include "ng_protocol.h"
+#include "ng_safety_types.h"
+#include "ng_seqlock.h"
+#include "safety_tick.h"
+#include "state_machine.h"
+
+/* --- Shared seqlock slots --- */
+
+typedef struct {
+    ng_seqlock_t   lock;
+    uint8_t        has_telem;
+    uint64_t       rx_ns;
+    ng_telemetry_t telem;
+    uint32_t       count;
+} telem_slot_t;
+
+typedef struct {
+    ng_seqlock_t lock;
+    uint64_t     hb_ns;
+} hb_slot_t;
+
+typedef struct {
+    ng_seqlock_t lock;
+    uint8_t      alive;
+    uint8_t      restarts_in_window;
+} worker_slot_t;
+
+typedef struct {
+    ng_seqlock_t  lock;
+    uint8_t       has_proposal;
+    uint64_t      rx_ns;
+    uint32_t      write_seq;
+    ng_proposal_t proposal;
+} proposal_slot_t;
+
+typedef struct {
+    ng_seqlock_t    lock;
+    ng_decision_t   decision;
+    ng_sm_t         sm;
+    ng_timing_t     timing;
+    ng_rm_faults_t  faults;
+    uint64_t        telem_rx_ns;
+    uint64_t        hb_rx_ns;
+    uint64_t        proposal_rx_ns;
+    uint8_t         has_telem;
+    uint8_t         has_proposal;
+    uint8_t         gps_quality;
+    uint8_t         nav_confidence;
+    uint8_t         estimator_health;
+    uint8_t         worker_alive;
+    uint8_t         restarts;
+    uint32_t        proposals_accepted;
+    uint32_t        proposals_rejected;
+    uint32_t        telem_accepted;
+} output_slot_t;
+
+static telem_slot_t    g_telem_slot;
+static hb_slot_t       g_hb_slot;
+static worker_slot_t   g_worker_slot;
+static proposal_slot_t g_prop_slot;
+static output_slot_t   g_out_slot;
+
+static atomic_int      g_stop = 0;
+static atomic_int      g_reset_req = 0;
+static atomic_int      g_reset_result = -1;
+static atomic_uint     g_udp_errors = 0;
+
+static slog2_buffer_t  g_slog = NULL;
+static ng_action_t     g_fallback = NG_ACT_HOLD;
+static int             g_prio = 50;
+static int             g_udp_fd = -1;
+static struct sockaddr_in g_udp_dst;
+static int             g_udp_enabled = 0;
+
+/* --- Helpers --- */
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static struct timespec ns_to_ts(uint64_t ns)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ns / 1000000000ull);
+    ts.tv_nsec = (long)(ns % 1000000000ull);
+    return ts;
+}
+
+static const char *state_name(uint8_t s)
+{
+    switch (s) {
+    case NG_ST_INIT:     return "INIT";
+    case NG_ST_NORMAL:   return "NORMAL";
+    case NG_ST_DEGRADED: return "DEGRADED";
+    case NG_ST_FAILSAFE: return "FAILSAFE";
+    case NG_ST_LOCKOUT:  return "RECOVERY_LOCKOUT";
+    default:             return "UNKNOWN";
+    }
+}
+
+static const char *action_name(uint8_t a)
+{
+    switch (a) {
+    case NG_ACT_PASS:   return "PASS";
+    case NG_ACT_CLAMP:  return "CLAMP";
+    case NG_ACT_HOLD:   return "HOLD";
+    case NG_ACT_LAND:   return "LAND";
+    case NG_ACT_RTL:    return "RTL";
+    case NG_ACT_DISARM: return "DISARM";
+    default:            return "UNKNOWN";
+    }
+}
+
+static const char *reason_name(uint16_t r)
+{
+    switch (r) {
+    case NG_R_NONE:           return "NONE";
+    case NG_R_NONFINITE:      return "NONFINITE";
+    case NG_R_STATE:          return "STATE";
+    case NG_R_STALE_PROPOSAL: return "STALE_PROPOSAL";
+    case NG_R_SPEED:          return "SPEED";
+    case NG_R_ATTITUDE:       return "ATTITUDE";
+    case NG_R_YAW:            return "YAW";
+    case NG_R_TELEM_STALE:    return "TELEM_STALE";
+    case NG_R_HB_STALE:       return "HB_STALE";
+    case NG_R_GPS:            return "GPS";
+    case NG_R_CONF:           return "CONF";
+    case NG_R_EST_FAILED:     return "EST_FAILED";
+    case NG_R_WORKER_CRASH:   return "WORKER_CRASH";
+    case NG_R_LOCKOUT:        return "LOCKOUT";
+    case NG_R_OPERATOR:       return "OPERATOR";
+    default:                  return "UNKNOWN";
+    }
+}
+
+static int read_output_snapshot(output_slot_t *snap)
+{
+    output_slot_t tmp;
+    if (ng_seq_read(&g_out_slot.lock, &tmp, &g_out_slot, sizeof tmp)) {
+        *snap = tmp;
+        return 1;
+    }
+    return 0;
+}
+
+static void fill_status_struct(const output_slot_t *out, uint64_t now_ns,
+                               ng_rm_status_t *st)
+{
+    memset(st, 0, sizeof *st);
+    st->state = (uint8_t)out->sm.state;
+    st->fallback = (uint8_t)out->sm.fallback;
+    st->worker_alive = out->worker_alive;
+    st->restarts = out->restarts;
+    st->gps_quality = out->gps_quality;
+    st->nav_confidence = out->nav_confidence;
+    st->estimator_health = out->estimator_health;
+    st->telem_age_ns = out->has_telem
+        ? ((now_ns >= out->telem_rx_ns) ? (now_ns - out->telem_rx_ns) : 0u)
+        : UINT64_MAX;
+    st->hb_age_ns = (out->hb_rx_ns != 0u)
+        ? ((now_ns >= out->hb_rx_ns) ? (now_ns - out->hb_rx_ns) : 0u)
+        : UINT64_MAX;
+    st->proposal_age_ns = out->has_proposal
+        ? ((now_ns >= out->proposal_rx_ns) ? (now_ns - out->proposal_rx_ns) : 0u)
+        : UINT64_MAX;
+    st->loop_seq = out->decision.loop_seq;
+    st->proposals_accepted = out->proposals_accepted;
+    st->proposals_rejected = out->proposals_rejected;
+    st->telem_accepted = out->telem_accepted;
+    st->transitions = out->faults.count;
+}
+
+static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
+                              uint64_t now_ns)
+{
+    ng_rm_status_t st;
+    unsigned long long telem_age_ms;
+    unsigned long long hb_age_ms;
+    unsigned long long prop_age_ms;
+    unsigned long hold_ms;
+    unsigned long max_exec_us;
+    unsigned long long t_us;
+
+    fill_status_struct(out, now_ns, &st);
+    telem_age_ms = (st.telem_age_ns == UINT64_MAX)
+        ? 1000000ull
+        : (unsigned long long)(st.telem_age_ns / 1000000ull);
+    hb_age_ms = (st.hb_age_ns == UINT64_MAX)
+        ? 0ull
+        : (unsigned long long)(st.hb_age_ns / 1000000ull);
+    prop_age_ms = (st.proposal_age_ns == UINT64_MAX)
+        ? 1000000ull
+        : (unsigned long long)(st.proposal_age_ns / 1000000ull);
+
+    if (out->sm.state == NG_ST_NORMAL) {
+        hold_ms = 1000ul;
+    } else if (out->sm.healthy) {
+        uint64_t elapsed_ms = (now_ns > out->sm.healthy_since_ns)
+            ? ((now_ns - out->sm.healthy_since_ns) / 1000000ull)
+            : 0ull;
+        hold_ms = (elapsed_ms < 1000ull) ? (unsigned long)elapsed_ms : 1000ul;
+    } else {
+        hold_ms = 0ul;
+    }
+
+    max_exec_us = (unsigned long)(out->timing.max_exec_ns / 1000ull);
+    t_us = (unsigned long long)(now_ns / 1000ull);
+
+    int n = snprintf(buf, cap,
+        "target=qnx state=%s gps=%u conf=%u est=%u worker_alive=%u restarts=%u "
+        "telem_age_ms=%llu hb_age_ms=%llu hold_ms=%lu prop_age_ms=%llu "
+        "loop_seq=%u prop_ok=%u prop_rej=%u telem_rx=%u transitions=%u "
+        "misses=%llu max_exec_us=%lu t_us=%llu\n",
+        state_name(st.state),
+        (unsigned)st.gps_quality, (unsigned)st.nav_confidence,
+        (unsigned)st.estimator_health, st.worker_alive ? 1u : 0u,
+        (unsigned)st.restarts,
+        telem_age_ms, hb_age_ms, hold_ms, prop_age_ms,
+        (unsigned)st.loop_seq,
+        (unsigned)st.proposals_accepted, (unsigned)st.proposals_rejected,
+        (unsigned)st.telem_accepted, (unsigned)st.transitions,
+        (unsigned long long)out->timing.misses, max_exec_us, t_us);
+    if (n < 0)
+        return 0;
+    if ((size_t)n >= cap)
+        return (int)(cap - 1u);
+    return n;
+}
+
+static void sort_u32(uint32_t *a, size_t n)
+{
+    for (size_t i = 1u; i < n; i++) {
+        uint32_t key = a[i];
+        size_t j = i;
+        while (j > 0u && a[j - 1u] > key) {
+            a[j] = a[j - 1u];
+            j--;
+        }
+        a[j] = key;
+    }
+}
+
+static void fill_timing_struct(const ng_timing_t *src, ng_rm_timing_t *dst)
+{
+    uint32_t tmp[NG_TIMING_RING_LEN];
+    size_t n;
+
+    memset(dst, 0, sizeof *dst);
+    dst->ticks = src->ticks;
+    dst->misses = src->misses;
+    dst->last_exec_ns = src->last_exec_ns;
+    dst->max_exec_ns = src->max_exec_ns;
+    dst->last_period_ns = src->last_period_ns;
+    dst->min_period_ns = src->min_period_ns;
+    dst->max_period_ns = src->max_period_ns;
+    dst->max_lateness_ns = src->max_lateness_ns;
+
+    n = (src->ticks < NG_TIMING_RING_LEN)
+            ? (size_t)src->ticks
+            : (size_t)NG_TIMING_RING_LEN;
+    if (n == 0u)
+        return;
+
+    memcpy(tmp, src->ring, n * sizeof(uint32_t));
+    sort_u32(tmp, n);
+    dst->p50_exec_ns = tmp[(n * 50u) / 100u];
+    dst->p99_exec_ns = tmp[(n * 99u) / 100u];
+}
+
+static void record_fault_transition(ng_rm_faults_t *f, const ng_transition_t *tr)
+{
+    if (f->count < NG_RM_FAULT_RING_LEN) {
+        f->last[f->count] = *tr;
+    } else {
+        memmove(&f->last[0], &f->last[1],
+                (NG_RM_FAULT_RING_LEN - 1u) * sizeof(ng_transition_t));
+        f->last[NG_RM_FAULT_RING_LEN - 1u] = *tr;
+    }
+    f->count++;
+}
+
+/* --- Resource Manager I/O Handlers --- */
+
+static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
+{
+    iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;
+    int nonblock = 0;
+    int status = iofunc_read_verify(ctp, msg, o, &nonblock);
+    if (status != EOK)
+        return status;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
+        return ENOSYS;
+
+    output_slot_t snap;
+    memset(&snap, 0, sizeof snap);
+    if (!read_output_snapshot(&snap))
+        return EAGAIN;
+
+    char buf[512];
+    int nbytes = format_status_line(buf, sizeof buf, &snap, monotonic_ns());
+    if (o->offset >= (off_t)nbytes) {
+        MsgReply(ctp->rcvid, 0, NULL, 0);
+        return _RESMGR_NOREPLY;
+    }
+
+    size_t avail = (size_t)nbytes - (size_t)o->offset;
+    size_t n = (msg->i.nbytes < avail) ? msg->i.nbytes : avail;
+    MsgReply(ctp->rcvid, (long)n, buf + o->offset, n);
+    o->offset += (off_t)n;
+    return _RESMGR_NOREPLY;
+}
+
+static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
+{
+    iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;
+    int nonblock = 0;
+    int status = iofunc_write_verify(ctp, msg, o, &nonblock);
+    if (status != EOK)
+        return status;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
+        return ENOSYS;
+    if (msg->i.nbytes != sizeof(ng_proposal_t))
+        return EINVAL;
+
+    ng_proposal_t prop;
+    ssize_t nread = resmgr_msgread(ctp, &prop, sizeof prop, sizeof msg->i);
+    if (nread != (ssize_t)sizeof prop)
+        return (errno != 0) ? errno : EINVAL;
+
+    uint64_t rx_ns = monotonic_ns();
+    ng_seq_write_begin(&g_prop_slot.lock);
+    g_prop_slot.has_proposal = 1u;
+    g_prop_slot.rx_ns = rx_ns;
+    g_prop_slot.write_seq++;
+    g_prop_slot.proposal = prop;
+    ng_seq_write_end(&g_prop_slot.lock);
+
+    _IO_SET_WRITE_NBYTES(ctp, sizeof prop);
+    return EOK;
+}
+
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
+{
+    iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;
+    int status = iofunc_devctl_default(ctp, msg, o);
+    if (status != _RESMGR_DEFAULT)
+        return status;
+
+    void *data = _DEVCTL_DATA(msg->i);
+    output_slot_t snap;
+    memset(&snap, 0, sizeof snap);
+
+    switch (msg->i.dcmd) {
+    case NG_DCMD_GET_STATUS: {
+        if (msg->i.nbytes < sizeof(ng_rm_status_t))
+            return EINVAL;
+        if (!read_output_snapshot(&snap))
+            return EAGAIN;
+        ng_rm_status_t st;
+        fill_status_struct(&snap, monotonic_ns(), &st);
+        memcpy(data, &st, sizeof st);
+        memset(&msg->o, 0, sizeof msg->o);
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (int32_t)sizeof st;
+        SETIOV(ctp->iov, &msg->o, sizeof msg->o + sizeof st);
+        return _RESMGR_NPARTS(1);
+    }
+
+    case NG_DCMD_GET_DECISION: {
+        if (msg->i.nbytes < sizeof(ng_decision_t))
+            return EINVAL;
+        if (!read_output_snapshot(&snap))
+            return EAGAIN;
+        memcpy(data, &snap.decision, sizeof snap.decision);
+        memset(&msg->o, 0, sizeof msg->o);
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (int32_t)sizeof snap.decision;
+        SETIOV(ctp->iov, &msg->o, sizeof msg->o + sizeof snap.decision);
+        return _RESMGR_NPARTS(1);
+    }
+
+    case NG_DCMD_GET_FAULTS: {
+        if (msg->i.nbytes < sizeof(ng_rm_faults_t))
+            return EINVAL;
+        if (!read_output_snapshot(&snap))
+            return EAGAIN;
+        memcpy(data, &snap.faults, sizeof snap.faults);
+        memset(&msg->o, 0, sizeof msg->o);
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (int32_t)sizeof snap.faults;
+        SETIOV(ctp->iov, &msg->o, sizeof msg->o + sizeof snap.faults);
+        return _RESMGR_NPARTS(1);
+    }
+
+    case NG_DCMD_GET_TIMING: {
+        if (msg->i.nbytes < sizeof(ng_rm_timing_t))
+            return EINVAL;
+        if (!read_output_snapshot(&snap))
+            return EAGAIN;
+        ng_rm_timing_t tm;
+        fill_timing_struct(&snap.timing, &tm);
+        memcpy(data, &tm, sizeof tm);
+        memset(&msg->o, 0, sizeof msg->o);
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (int32_t)sizeof tm;
+        SETIOV(ctp->iov, &msg->o, sizeof msg->o + sizeof tm);
+        return _RESMGR_NPARTS(1);
+    }
+
+    case NG_DCMD_SET_TELEMETRY: {
+        if (msg->i.nbytes != sizeof(ng_rm_telem_t))
+            return EINVAL;
+        ng_rm_telem_t t;
+        memcpy(&t, data, sizeof t);
+        uint64_t rx_ns = monotonic_ns();
+        ng_seq_write_begin(&g_telem_slot.lock);
+        g_telem_slot.has_telem = 1u;
+        g_telem_slot.rx_ns = rx_ns;
+        g_telem_slot.telem = t.telem;
+        g_telem_slot.count++;
+        ng_seq_write_end(&g_telem_slot.lock);
+        return EOK;
+    }
+
+    case NG_DCMD_HEARTBEAT: {
+        uint64_t rx_ns = monotonic_ns();
+        ng_seq_write_begin(&g_hb_slot.lock);
+        g_hb_slot.hb_ns = rx_ns;
+        ng_seq_write_end(&g_hb_slot.lock);
+        return EOK;
+    }
+
+    case NG_DCMD_SET_WORKER: {
+        if (msg->i.nbytes != sizeof(ng_rm_worker_t))
+            return EINVAL;
+        ng_rm_worker_t w;
+        memcpy(&w, data, sizeof w);
+        ng_seq_write_begin(&g_worker_slot.lock);
+        g_worker_slot.alive = w.alive;
+        g_worker_slot.restarts_in_window = w.restarts_in_window;
+        ng_seq_write_end(&g_worker_slot.lock);
+        return EOK;
+    }
+
+    case NG_DCMD_OPERATOR_RESET: {
+        atomic_store(&g_reset_result, -1);
+        atomic_store(&g_reset_req, 1);
+        struct timespec step = { 0, 1000000L }; /* 1 ms */
+        int res = -1;
+        for (int i = 0; i < 50; i++) {
+            res = atomic_load(&g_reset_result);
+            if (res != -1)
+                break;
+            nanosleep(&step, NULL);
+        }
+        if (res == 1)
+            return EOK;
+        atomic_store(&g_reset_req, 0);
+        return EAGAIN;
+    }
+
+    default:
+        return ENOSYS;
+    }
+}
+
+/* --- Safety Loop Thread (SCHED_FIFO) --- */
+
+static void *safety_loop_thread(void *arg)
+{
+    (void)arg;
+
+    ng_sm_t sm;
+    ng_sm_init(&sm, g_fallback);
+
+    ng_timing_t timing;
+    ng_timing_init(&timing);
+
+    ng_rm_faults_t faults;
+    memset(&faults, 0, sizeof faults);
+
+    telem_slot_t cur_telem;
+    hb_slot_t cur_hb;
+    worker_slot_t cur_worker;
+    proposal_slot_t cur_prop;
+    memset(&cur_telem, 0, sizeof cur_telem);
+    memset(&cur_hb, 0, sizeof cur_hb);
+    memset(&cur_worker, 0, sizeof cur_worker);
+    memset(&cur_prop, 0, sizeof cur_prop);
+    cur_worker.alive = 1u;
+
+    uint32_t loop_seq = 0u;
+    uint32_t last_prop_write_seq = 0u;
+    uint32_t proposals_accepted = 0u;
+    uint32_t proposals_rejected = 0u;
+
+    uint64_t next_ns = monotonic_ns() + NG_LOOP_PERIOD_NS;
+    uint64_t prev_start_ns = 0u;
+
+    while (!atomic_load(&g_stop)) {
+        struct timespec req = ns_to_ts(next_ns);
+        int rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, NULL);
+        if (rc == EINTR)
+            continue;
+
+        uint64_t start_ns = monotonic_ns();
+        uint64_t lateness_ns = (start_ns > next_ns) ? (start_ns - next_ns) : 0u;
+        uint64_t period_ns = (prev_start_ns == 0u) ? 0u : (start_ns - prev_start_ns);
+        prev_start_ns = start_ns;
+
+        /* Read input slots; keep previous copy if seqlock read gives up. */
+        telem_slot_t tmp_t;
+        if (ng_seq_read(&g_telem_slot.lock, &tmp_t, &g_telem_slot, sizeof tmp_t))
+            cur_telem = tmp_t;
+
+        hb_slot_t tmp_h;
+        if (ng_seq_read(&g_hb_slot.lock, &tmp_h, &g_hb_slot, sizeof tmp_h))
+            cur_hb = tmp_h;
+
+        worker_slot_t tmp_w;
+        if (ng_seq_read(&g_worker_slot.lock, &tmp_w, &g_worker_slot, sizeof tmp_w))
+            cur_worker = tmp_w;
+
+        proposal_slot_t tmp_p;
+        if (ng_seq_read(&g_prop_slot.lock, &tmp_p, &g_prop_slot, sizeof tmp_p))
+            cur_prop = tmp_p;
+
+        /* Handle pending operator reset at the start of the tick. */
+        if (atomic_exchange(&g_reset_req, 0) == 1) {
+            ng_health_t h;
+            h.telem_age_ns = cur_telem.has_telem
+                ? ((start_ns >= cur_telem.rx_ns) ? (start_ns - cur_telem.rx_ns) : 0u)
+                : UINT64_MAX;
+            h.hb_age_ns = (cur_hb.hb_ns == 0u)
+                ? 0u
+                : ((start_ns >= cur_hb.hb_ns) ? (start_ns - cur_hb.hb_ns) : 0u);
+            h.gps_quality = cur_telem.telem.gps_quality;
+            h.nav_confidence = cur_telem.telem.nav_confidence;
+            h.estimator_health = cur_telem.telem.estimator_health;
+            h.worker_alive = cur_worker.alive;
+            h.restarts_in_window = cur_worker.restarts_in_window;
+
+            ng_transition_t reset_tr;
+            int ok = ng_sm_operator_reset(&sm, &h, start_ns, &reset_tr);
+            if (ok)
+                record_fault_transition(&faults, &reset_tr);
+            atomic_store(&g_reset_result, ok ? 1 : 0);
+        }
+
+        ng_tick_in_t in;
+        in.has_telem = cur_telem.has_telem;
+        in.telem_rx_ns = cur_telem.rx_ns;
+        in.gps_quality = cur_telem.telem.gps_quality;
+        in.nav_confidence = cur_telem.telem.nav_confidence;
+        in.estimator_health = cur_telem.telem.estimator_health;
+        in.hb_ns = cur_hb.hb_ns;
+        in.worker_alive = cur_worker.alive;
+        in.restarts_in_window = cur_worker.restarts_in_window;
+        in.has_proposal = cur_prop.has_proposal;
+        in.proposal_rx_ns = cur_prop.rx_ns;
+        in.proposal = cur_prop.proposal;
+
+        loop_seq++;
+        ng_decision_t dec;
+        ng_transition_t tr;
+        if (ng_safety_tick(&sm, &in, start_ns, loop_seq, &dec, &tr))
+            record_fault_transition(&faults, &tr);
+
+        if (cur_prop.has_proposal && cur_prop.write_seq != last_prop_write_seq) {
+            last_prop_write_seq = cur_prop.write_seq;
+            if (dec.action == (uint8_t)NG_ACT_PASS ||
+                dec.action == (uint8_t)NG_ACT_CLAMP) {
+                proposals_accepted++;
+            } else {
+                proposals_rejected++;
+            }
+        }
+
+        uint64_t end_ns = monotonic_ns();
+        uint64_t exec_ns = (end_ns > start_ns) ? (end_ns - start_ns) : 0u;
+        ng_timing_record(&timing, period_ns, lateness_ns, exec_ns);
+
+        ng_seq_write_begin(&g_out_slot.lock);
+        g_out_slot.decision = dec;
+        g_out_slot.sm = sm;
+        g_out_slot.timing = timing;
+        g_out_slot.faults = faults;
+        g_out_slot.telem_rx_ns = cur_telem.rx_ns;
+        g_out_slot.hb_rx_ns = cur_hb.hb_ns;
+        g_out_slot.proposal_rx_ns = cur_prop.rx_ns;
+        g_out_slot.has_telem = cur_telem.has_telem;
+        g_out_slot.has_proposal = cur_prop.has_proposal;
+        g_out_slot.gps_quality = cur_telem.telem.gps_quality;
+        g_out_slot.nav_confidence = cur_telem.telem.nav_confidence;
+        g_out_slot.estimator_health = cur_telem.telem.estimator_health;
+        g_out_slot.worker_alive = cur_worker.alive;
+        g_out_slot.restarts = cur_worker.restarts_in_window;
+        g_out_slot.proposals_accepted = proposals_accepted;
+        g_out_slot.proposals_rejected = proposals_rejected;
+        g_out_slot.telem_accepted = cur_telem.count;
+        ng_seq_write_end(&g_out_slot.lock);
+
+        next_ns += NG_LOOP_PERIOD_NS;
+        if (end_ns > next_ns) {
+            uint64_t behind = end_ns - next_ns;
+            uint64_t skips = (behind / NG_LOOP_PERIOD_NS) + 1u;
+            timing.misses += skips;
+            next_ns += skips * NG_LOOP_PERIOD_NS;
+        }
+    }
+
+    return NULL;
+}
+
+/* --- Normal-Priority Sender & Logger Thread --- */
+
+static void send_udp_frame(const uint8_t *buf, size_t len)
+{
+    if (!g_udp_enabled || g_udp_fd < 0 || len == 0u)
+        return;
+    ssize_t sent = sendto(g_udp_fd, buf, len, 0,
+                          (const struct sockaddr *)&g_udp_dst,
+                          sizeof g_udp_dst);
+    if (sent < 0)
+        atomic_fetch_add(&g_udp_errors, 1u);
+}
+
+static void *sender_thread(void *arg)
+{
+    (void)arg;
+
+    uint32_t last_dec_seq = 0u;
+    uint32_t udp_dec_seq = 0u;
+    uint32_t udp_status_seq = 0u;
+    uint32_t logged_faults = 0u;
+    unsigned tick_20ms = 0u;
+
+    struct timespec interval = { 0, 20000000L }; /* 20 ms */
+    output_slot_t snap;
+    memset(&snap, 0, sizeof snap);
+
+    while (!atomic_load(&g_stop)) {
+        nanosleep(&interval, NULL);
+        tick_20ms++;
+
+        if (!read_output_snapshot(&snap))
+            continue;
+
+        uint64_t now_ns = monotonic_ns();
+        uint64_t t_us = now_ns / 1000ull;
+
+        /* Log any new state transitions to slog2 and stdout. */
+        if (snap.faults.count > logged_faults) {
+            uint32_t total = snap.faults.count;
+            uint32_t avail = (total < NG_RM_FAULT_RING_LEN) ? total : NG_RM_FAULT_RING_LEN;
+            uint32_t missed = (total - logged_faults);
+            uint32_t start = (missed < avail) ? (avail - missed) : 0u;
+            for (uint32_t i = start; i < avail; i++) {
+                const ng_transition_t *tr = &snap.faults.last[i];
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_NOTICE,
+                           "transition %s -> %s reason=%s t_ns=%llu",
+                           state_name((uint8_t)tr->from),
+                           state_name((uint8_t)tr->to),
+                           reason_name((uint16_t)tr->reason),
+                           (unsigned long long)tr->t_ns);
+                }
+                printf("transition %s -> %s reason=%s t_ns=%llu\n",
+                       state_name((uint8_t)tr->from),
+                       state_name((uint8_t)tr->to),
+                       reason_name((uint16_t)tr->reason),
+                       (unsigned long long)tr->t_ns);
+            }
+            fflush(stdout);
+            logged_faults = total;
+        }
+
+        if (snap.decision.loop_seq != last_dec_seq) {
+            uint8_t frame[128];
+            size_t flen = ng_encode((uint8_t)NG_MSG_DECISION, ++udp_dec_seq,
+                                    t_us, &snap.decision, frame, sizeof frame);
+            send_udp_frame(frame, flen);
+            last_dec_seq = snap.decision.loop_seq;
+        }
+
+        if ((tick_20ms % 5u) == 0u) {
+            char text[512];
+            int tlen = format_status_line(text, sizeof text, &snap, now_ns);
+            if (tlen > 0) {
+                uint8_t frame[1060];
+                size_t flen = ng_encode_status(++udp_status_seq, t_us, text,
+                                               frame, sizeof frame);
+                send_udp_frame(frame, flen);
+            }
+        }
+    }
+
+    return NULL;
+}
+
+/* --- Signal Handling & CLI --- */
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    atomic_store(&g_stop, 1);
+}
+
+static int parse_fallback(const char *s, ng_action_t *out)
+{
+    if (strcmp(s, "hold") == 0) {
+        *out = NG_ACT_HOLD;
+        return 0;
+    }
+    if (strcmp(s, "land") == 0) {
+        *out = NG_ACT_LAND;
+        return 0;
+    }
+    if (strcmp(s, "rtl") == 0) {
+        *out = NG_ACT_RTL;
+        return 0;
+    }
+    return -1;
+}
+
+static void init_slog2(void)
+{
+    slog2_buffer_set_config_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.buffer_set_name = "navguard_safety_rm";
+    cfg.num_buffers = 1;
+    cfg.verbosity_level = SLOG2_INFO;
+    cfg.buffer_config[0].buffer_name = "safety";
+    cfg.buffer_config[0].num_pages = 4;
+    if (slog2_register(&cfg, &g_slog, 0) != 0)
+        g_slog = NULL;
+}
+
+static void usage(const char *prog)
+{
+    fprintf(stderr, "usage: %s [-p prio] [-H host] [-P port] [-f hold|land|rtl]\n",
+            prog);
+}
+
+int main(int argc, char **argv)
+{
+    const char *host = NULL;
+    uint16_t port = 47911u;
+    int opt;
+
+    while ((opt = getopt(argc, argv, "p:H:P:f:")) != -1) {
+        switch (opt) {
+        case 'p':
+            g_prio = atoi(optarg);
+            if (g_prio < 1 || g_prio > 255) {
+                fprintf(stderr, "invalid priority: %s\n", optarg);
+                return 1;
+            }
+            break;
+        case 'H':
+            host = optarg;
+            break;
+        case 'P': {
+            long p = strtol(optarg, NULL, 10);
+            if (p <= 0 || p > 65535) {
+                fprintf(stderr, "invalid port: %s\n", optarg);
+                return 1;
+            }
+            port = (uint16_t)p;
+            break;
+        }
+        case 'f':
+            if (parse_fallback(optarg, &g_fallback) != 0) {
+                fprintf(stderr, "invalid fallback: %s\n", optarg);
+                return 1;
+            }
+            break;
+        default:
+            usage(argv[0]);
+            return 1;
+        }
+    }
+
+    init_slog2();
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+
+    if (host != NULL) {
+        g_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (g_udp_fd < 0) {
+            perror("socket");
+            return 1;
+        }
+        memset(&g_udp_dst, 0, sizeof g_udp_dst);
+        g_udp_dst.sin_family = AF_INET;
+        g_udp_dst.sin_port = htons(port);
+        if (inet_pton(AF_INET, host, &g_udp_dst.sin_addr) != 1) {
+            fprintf(stderr, "invalid IPv4 host: %s\n", host);
+            close(g_udp_fd);
+            return 1;
+        }
+        g_udp_enabled = 1;
+    }
+
+    /* Initialise seqlock slots (worker starts alive until supervisor says otherwise). */
+    ng_seq_init(&g_telem_slot.lock);
+    ng_seq_init(&g_hb_slot.lock);
+    ng_seq_init(&g_worker_slot.lock);
+    ng_seq_init(&g_prop_slot.lock);
+    ng_seq_init(&g_out_slot.lock);
+    g_worker_slot.alive = 1u;
+
+    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
+        fprintf(stderr, "warning: mlockall failed: %s\n", strerror(errno));
+        if (g_slog != NULL)
+            slog2f(g_slog, 0, SLOG2_WARNING, "mlockall failed: %s", strerror(errno));
+    }
+
+    dispatch_t *dpp = dispatch_create();
+    if (dpp == NULL) {
+        perror("dispatch_create");
+        return 1;
+    }
+
+    resmgr_attr_t rattr;
+    memset(&rattr, 0, sizeof rattr);
+    rattr.nparts_max = 1;
+    rattr.msg_max_size = 2048;
+
+    resmgr_connect_funcs_t cfuncs;
+    resmgr_io_funcs_t ifuncs;
+    iofunc_attr_t attr;
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs,
+                     _RESMGR_IO_NFUNCS, &ifuncs);
+    ifuncs.read = io_read;
+    ifuncs.write = io_write;
+    ifuncs.devctl = io_devctl;
+    iofunc_attr_init(&attr, S_IFNAM | 0660, NULL, NULL);
+
+    int rm_id = resmgr_attach(dpp, &rattr, NG_RM_PATH, _FTYPE_ANY, 0,
+                              &cfuncs, &ifuncs, &attr);
+    if (rm_id == -1) {
+        perror("resmgr_attach");
+        dispatch_destroy(dpp);
+        return 1;
+    }
+
+    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    if (ctp == NULL) {
+        perror("dispatch_context_alloc");
+        resmgr_detach(dpp, rm_id, _RESMGR_DETACH_ALL);
+        dispatch_destroy(dpp);
+        return 1;
+    }
+
+    pthread_attr_t lattr;
+    struct sched_param sp;
+    pthread_attr_init(&lattr);
+    pthread_attr_setinheritsched(&lattr, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&lattr, SCHED_FIFO);
+    memset(&sp, 0, sizeof sp);
+    sp.sched_priority = g_prio;
+    pthread_attr_setschedparam(&lattr, &sp);
+
+    pthread_t loop_tid;
+    int prc = pthread_create(&loop_tid, &lattr, safety_loop_thread, NULL);
+    pthread_attr_destroy(&lattr);
+    if (prc != 0) {
+        fprintf(stderr, "pthread_create(safety_loop): %s\n", strerror(prc));
+        resmgr_detach(dpp, rm_id, _RESMGR_DETACH_ALL);
+        dispatch_context_free(ctp);
+        dispatch_destroy(dpp);
+        return 1;
+    }
+
+    pthread_t send_tid;
+    prc = pthread_create(&send_tid, NULL, sender_thread, NULL);
+    if (prc != 0) {
+        fprintf(stderr, "pthread_create(sender): %s\n", strerror(prc));
+        atomic_store(&g_stop, 1);
+        pthread_join(loop_tid, NULL);
+        resmgr_detach(dpp, rm_id, _RESMGR_DETACH_ALL);
+        dispatch_context_free(ctp);
+        dispatch_destroy(dpp);
+        return 1;
+    }
+
+    if (g_udp_enabled) {
+        printf("safety_rm: path=%s prio=%d fallback=%s udp=%s:%u\n",
+               NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback), host, (unsigned)port);
+    } else {
+        printf("safety_rm: path=%s prio=%d fallback=%s udp=disabled\n",
+               NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback));
+    }
+    fflush(stdout);
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_INFO, "started path=%s prio=%d fallback=%s",
+               NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback));
+    }
+
+    while (!atomic_load(&g_stop)) {
+        if (dispatch_block(ctp) == NULL) {
+            if (errno == EINTR)
+                continue;
+            perror("dispatch_block");
+            break;
+        }
+        dispatch_handler(ctp);
+    }
+
+    atomic_store(&g_stop, 1);
+    pthread_join(send_tid, NULL);
+    pthread_join(loop_tid, NULL);
+    resmgr_detach(dpp, rm_id, _RESMGR_DETACH_ALL);
+    dispatch_context_free(ctp);
+    dispatch_destroy(dpp);
+    if (g_udp_fd >= 0)
+        close(g_udp_fd);
+
+    return 0;
+}

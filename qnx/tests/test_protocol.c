@@ -245,6 +245,31 @@ static void test_encode_cap_too_small(void)
     NG_CHECK(ng_encode(NG_MSG_TELEMETRY, 1u, 2u, &t, buf, sizeof buf) == 0u);
 }
 
+/* STATUS frame encodes text without NUL, round-trips via ng_decode, and
+ * returns 0 when cap is too small. */
+static void test_status_roundtrip(void)
+{
+    static const char msg[] = "state=NORMAL fallback=HOLD seq=42";
+    uint8_t buf[128];
+    uint8_t small[24];
+    ng_header_t h;
+    const uint8_t *payload = NULL;
+    size_t n;
+
+    n = ng_encode_status(12u, 3456u, msg, buf, sizeof buf);
+    NG_CHECK(n == (size_t)NG_HEADER_SIZE + strlen(msg) + (size_t)NG_CRC_SIZE);
+    NG_CHECK(ng_decode(buf, n, &h, &payload) == NG_OK);
+    NG_CHECK(h.msg_type == (uint8_t)NG_MSG_STATUS);
+    NG_CHECK(h.seq == 12u);
+    NG_CHECK(h.t_us == 3456u);
+    NG_CHECK(h.payload_len == strlen(msg));
+    NG_CHECK(payload != NULL);
+    if (payload != NULL)
+        NG_CHECK(memcmp(payload, msg, strlen(msg)) == 0);
+
+    NG_CHECK(ng_encode_status(12u, 3456u, msg, small, sizeof small) == 0u);
+}
+
 int main(void)
 {
     test_crc32_known_vector();
@@ -259,5 +284,6 @@ int main(void)
     test_crc_mismatch();
     test_oversized_datagram();
     test_encode_cap_too_small();
+    test_status_roundtrip();
     return ng_test_summary("test_protocol");
 }

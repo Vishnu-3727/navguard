@@ -1,0 +1,4 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le
+=== test_safety_tick
+test_safety_tick: 80 checks, 0 failures
+EXIT=0

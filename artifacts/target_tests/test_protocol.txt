@@ -1,4 +1,4 @@
 QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le
 === test_protocol
-test_protocol: 49 checks, 0 failures
+test_protocol: 58 checks, 0 failures
 EXIT=0
