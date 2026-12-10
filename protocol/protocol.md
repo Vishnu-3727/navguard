@@ -90,12 +90,12 @@ Any other type value is rejected with `NG_E_TYPE`.
 | PROPOSAL | exactly 24 | Six floats |
 | DECISION | exactly 24 | State/action/reason plus clamped command |
 | STATUS | 0..1024 | UTF-8 text of space-separated `key=value` pairs, at most 1024 bytes, emitted by `safety_rm` every 100 ms. |
-| FAULT | 0..1024 | Opaque in protocol v1; detailed layout is defined when the QNX components that emit them are built. |
+| FAULT | 0..1024 | UTF-8 command word (trimmed, lowercased on target) used for fault injection and operator reset. |
 
 A TELEMETRY frame whose `payload_len` says 36 while the datagram carries fewer bytes is
 rejected as `NG_E_LEN`, not as a truncated payload.
 
-A STATUS payload is a single line of space-separated `key=value` pairs (under 512 bytes) in the following order:
+A STATUS payload is a single line of space-separated `key=value` pairs (under 640 bytes, within the 1024-byte UDP payload limit) in the following order:
 
 | Key | Meaning |
 |---|---|
@@ -120,10 +120,43 @@ A STATUS payload is a single line of space-separated `key=value` pairs (under 51
 | `stale_rej` | Stale-timestamp telemetry frames rejected |
 | `crc_rej` | Frames rejected for CRC32 mismatch |
 | `range_rej` | Telemetry frames rejected for out-of-range or non-finite fields |
+| `bad_rej` | Frames rejected for structural/decode errors (length, magic, version, type) |
+| `rej_last` | Last negative `ng_err` code that caused a decode/CRC reject (`0` if none) |
+| `fault_rx` | Received `NG_MSG_FAULT` frames |
 | `transitions` | Total state transitions |
 | `misses` | Safety loop deadline misses |
+| `ring_drops` | Decision event ring drops (non-blocking SPSC overflow count) |
 | `max_exec_us` | Maximum safety loop execution time in microseconds |
 | `t_us` | Sender `CLOCK_MONOTONIC` timestamp in microseconds |
+| `min_per_us` | Minimum safety loop period in microseconds (`0` until 2nd tick) |
+| `max_per_us` | Maximum safety loop period in microseconds (`0` until 2nd tick) |
+| `max_late_us` | Maximum safety loop release lateness in microseconds |
+| `p99_exec_us` | 99th-percentile safety loop execution time over the 256-sample exec ring in microseconds |
+| `fault_t_us` | Target `CLOCK_MONOTONIC` timestamp (microseconds) when `telemetry_rx` received the most recent `NG_MSG_FAULT` frame (`0` if none) |
+| `fault_id` | Numeric fault word ID (`NG_FAULT_ID_*` in `ng_devctl.h`) of the most recent `NG_MSG_FAULT` frame (`0` if none/unknown) |
+
+In addition to the periodic 100 ms status line, `safety_rm` emits one `NG_MSG_STATUS` frame per state transition (in order, before the periodic status of that cycle, capped at the newest 16 transitions if more than 16 occur between sender cycles):
+
+```
+event=transition n=TOTAL from=STATE to=STATE reason=REASON t_us=T telem_age_us=A hb_age_us=B prop_age_us=C
+```
+
+Where `TOTAL` is the 1-based total transition count, `STATE` uses the same names as the periodic `state` key, `REASON` is the reason name (`NONE`, `NONFINITE`, `STATE`, `STALE_PROPOSAL`, `SPEED`, `ATTITUDE`, `YAW`, `TELEM_STALE`, `HB_STALE`, `GPS`, `CONF`, `EST_FAILED`, `WORKER_CRASH`, `LOCKOUT`, `OPERATOR`), `T` is the transition timestamp in microseconds, and `A`, `B`, `C` are the telemetry, heartbeat, and proposal ages in microseconds as seen by the safety loop on the tick that triggered the transition (`-1` when never received).
+
+A FAULT payload is a UTF-8 command word (leading/trailing whitespace trimmed and lowercased by `telemetry_rx` on the target). `telemetry_rx` routes each recognized command over bounded QNX IPC (`TimerTimeout` 100 ms + `MsgSend`, or 1500 ms for `operator_reset`) or `devctl` and ignores unknown words:
+
+| Payload word | Target service | Transport / Command |
+|---|---|---|
+| `estimator_freeze` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_FREEZE` |
+| `estimator_crash` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_CRASH` |
+| `estimator_nan` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_NAN` |
+| `estimator_inf` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_INF` |
+| `estimator_extreme` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_EXTREME` |
+| `worker_restart` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RESTART_WORKER` |
+| `cpu_stress_on` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_ON` |
+| `cpu_stress_off` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_OFF` |
+| `operator_reset` | `navguard_supervisor` (`supervisor`), fallback `safety_rm` | `ng_ipc_cmd_t` `NG_CMD_SUP_OPERATOR_RESET` (1500 ms), fallback `devctl(NG_DCMD_OPERATOR_RESET)` |
+| `timing_reset` | `safety_rm` | `devctl(NG_DCMD_RESET_TIMING)` |
 
 ## 7. Time and freshness semantics
 
@@ -137,6 +170,37 @@ skew estimation — it must never be compared across machines as a shared clock.
 
 Those thresholds are enforced by the validation and state-machine layers, not by the
 codec. The codec only carries `t_us` faithfully.
+
+### Sequence validation and new-session rule
+
+`telemetry_rx` maintains independent sequence and freshness trackers (`last_seq`,
+`have_last`, `last_t_us`) for `NG_MSG_TELEMETRY` and `NG_MSG_PROPOSAL`:
+
+- Within an active session, duplicate (`seq == last_seq`) and out-of-order (`OLD`,
+  RFC 1982 serial-number arithmetic) frames are rejected, and frames with `t_us`
+  more than `500 ms` behind `last_t_us` are rejected as `STALE`.
+- **New-session rule:** If more than `1000 ms` (`NG_SESSION_GAP_NS`, measured on the
+  receive side with `CLOCK_MONOTONIC`) has elapsed since the last accepted frame of
+  that message type, the next frame of that type that passes `ng_decode()` starts a
+  new session: its tracker is reset (`have_last = 0`, `last_t_us = 0`) before the
+  sequence and freshness checks, and `session_resets` is incremented and logged. On
+  any gap `<= 1000 ms`, the tracker is not reset, so duplicate, `OLD`, and `STALE`
+  protection is unchanged inside a session.
+- **Safety rationale:** After `1000 ms` without telemetry, `safety_rm` is already in
+  `FAILSAFE` (`500 ms` rule), and recovery still requires the full
+  `FAILSAFE -> DEGRADED -> NORMAL` hold, so accepting a new session cannot skip any
+  safety step.
+
+### Measurement definitions
+
+All latency and timing metrics are computed on the target using `CLOCK_MONOTONIC` only; host and target clocks are never compared against each other:
+
+- **Loop period:** difference of consecutive tick start times (`start_ns[k] - start_ns[k - 1]`).
+- **Lateness:** tick start time minus its scheduled release time (`start_ns - next_ns`, clamped at `0` if early).
+- **Deadline miss:** `lateness + exec > 10 ms` (`NG_LOOP_PERIOD_NS`).
+- **Telemetry-loss detection latency:** `telem_age_us` recorded at the `FAILSAFE` / `TELEM_STALE` transition (time since the last accepted telemetry, target clock).
+- **Heartbeat-loss detection latency:** `hb_age_us` recorded at the `FAILSAFE` / `HB_STALE` transition (time since the last accepted heartbeat, target clock).
+- **Fault-to-transition latency:** transition `t_us - fault_t_us` (target clock; includes the UDP receive in `telemetry_rx` through IPC/`devctl` to `safety_rm` transition, and excludes the network).
 
 ## 8. Validation order and error codes
 

@@ -44,13 +44,26 @@ typedef struct {
 } ng_rm_telem_t;
 
 typedef struct {
+    ng_telemetry_t telem;
+    uint64_t       age_ns; /* UINT64_MAX when never received */
+    uint8_t        valid;  /* 0 before any telemetry, 1 otherwise */
+} ng_rm_telem_age_t;
+
+typedef struct {
     uint8_t alive;
     uint8_t restarts_in_window;
 } ng_rm_worker_t;
 
 typedef struct {
-    uint32_t        count;
-    ng_transition_t last[NG_RM_FAULT_RING_LEN]; /* newest last; array capped at 16 */
+    ng_transition_t tr;
+    int64_t         telem_age_us; /* -1 when never received */
+    int64_t         hb_age_us;    /* -1 when never received */
+    int64_t         prop_age_us;  /* -1 when never received */
+} ng_rm_fault_entry_t;
+
+typedef struct {
+    uint32_t            count;
+    ng_rm_fault_entry_t last[NG_RM_FAULT_RING_LEN]; /* newest last; array capped at 16 */
 } ng_rm_faults_t;
 
 typedef struct {
@@ -72,6 +85,18 @@ typedef struct {
     uint16_t pad;
 } ng_rm_peer_t;
 
+#define NG_FAULT_ID_NONE           0u
+#define NG_FAULT_ID_EST_FREEZE     1u
+#define NG_FAULT_ID_EST_CRASH      2u
+#define NG_FAULT_ID_EST_NAN        3u
+#define NG_FAULT_ID_EST_INF        4u
+#define NG_FAULT_ID_EST_EXTREME    5u
+#define NG_FAULT_ID_WORKER_RESTART 6u
+#define NG_FAULT_ID_CPU_STRESS_ON  7u
+#define NG_FAULT_ID_CPU_STRESS_OFF 8u
+#define NG_FAULT_ID_OPERATOR_RESET 9u
+#define NG_FAULT_ID_TIMING_RESET   10u
+
 typedef struct {
     uint32_t rx_ok;
     uint32_t dup_rej;
@@ -81,6 +106,10 @@ typedef struct {
     uint32_t bad_rej;
     uint32_t range_rej;
     uint32_t fault_rx;
+    int32_t  last_err;
+    uint8_t  last_fault_id;
+    uint8_t  pad[3];
+    uint64_t last_fault_t_us;
 } ng_rm_rxstats_t;
 
 #ifdef __QNX__
@@ -94,6 +123,8 @@ typedef struct {
 #define NG_DCMD_OPERATOR_RESET __DION(_DCMD_MISC, 0x47)
 #define NG_DCMD_SET_PEER       __DIOT(_DCMD_MISC, 0x48, ng_rm_peer_t)
 #define NG_DCMD_SET_RX_STATS   __DIOT(_DCMD_MISC, 0x49, ng_rm_rxstats_t)
+#define NG_DCMD_GET_TELEMETRY  __DIOF(_DCMD_MISC, 0x4A, ng_rm_telem_age_t)
+#define NG_DCMD_RESET_TIMING   __DION(_DCMD_MISC, 0x4B)
 #endif
 
 #endif /* NG_DEVCTL_H */

@@ -1,0 +1,49 @@
+# Task 15 estimator on Pi 5, 2026-12-10. Laptop sends telemetry only; proposals come from the QNX estimator. Faults sent as FAULT frames.
+## laptop
+telemetry only 3s  n=139 combos=[('DEGRADED', 1, 'SPEED'), ('FAILSAFE', 2, 'STATE'), ('NORMAL', 0, 'NONE')] last_vx=3.00 last_vy=0.00
+estimator_nan      n=72 combos=[('NORMAL', 0, 'NONE'), ('NORMAL', 2, 'NONFINITE')] last_vx=3.00 last_vy=0.00
+estimator_extreme  n=72 combos=[('NORMAL', 0, 'NONE'), ('NORMAL', 1, 'SPEED')] last_vx=3.00 last_vy=0.00
+estimator_freeze   n=164 combos=[('DEGRADED', 1, 'SPEED'), ('FAILSAFE', 2, 'STATE'), ('NORMAL', 0, 'NONE'), ('NORMAL', 2, 'STALE_PROPOSAL')] last_vx=2.00 last_vy=0.00
+last status: target=qnx state=DEGRADED gps=90 conf=90 est=0 worker_alive=1 restarts=0 telem_age_ms=5 hb_age_ms=19 hold_ms=974 prop_age_ms=19 loop_seq=1270 prop_ok=250 prop_rej=284 telem_rx=459 rx_ok=455 dup_rej=0 old_rej=0 stale_rej=0 crc_rej=0 range_rej=0 transitions=5 misses=0 ring_drops=0 max_exec_us=1 t_us=1
+## target
+== pidin
+     pid tid name               prio STATE                  code
+ 1466401   1 estimator           10r RECEIVE               1252K
+     pid Arguments
+ 1466401 ./estimator 
+/tmp/pi15.sh[7]: ps: cannot execute - No such file or directory
+== faults
+count=7
+  INIT -> FAILSAFE reason=TELEM_STALE t_ns=1834183001907
+  FAILSAFE -> DEGRADED reason=NONE t_ns=1838363002370
+  DEGRADED -> NORMAL reason=NONE t_ns=1839383001593
+  NORMAL -> FAILSAFE reason=HB_STALE t_ns=1843613001500
+  FAILSAFE -> DEGRADED reason=NONE t_ns=1845893001574
+  DEGRADED -> NORMAL reason=NONE t_ns=1846903001741
+  NORMAL -> FAILSAFE reason=TELEM_STALE t_ns=1847373001500
+ticks=1652 misses=0 last_exec_ns=130 max_exec_ns=1555 last_period_ns=10000037 min_period_ns=9997593 max_period_ns=10004482 max_lateness_ns=376482 p50_exec_ns=130 p99_exec_ns=296
+== est.log
+estimator: name=navguard_estimator period_ms=20 uid=1000 gid=1000
+== rx.log
+telemetry_rx: port=47910 prio=30 heartbeat=off
+telemetry_rx: peer <lan>:47911
+telemetry_rx: fault estimator_nan -> navguard_estimator OK
+telemetry_rx: fault estimator_extreme -> navguard_estimator OK
+telemetry_rx: fault estimator_freeze -> navguard_estimator OK
+== slog2
+Jan 01 00:30:34.676     navguard_estimator.1466401            estimator      0  privilege drop: uid=1000 gid=1000 ability_rc=0 setgid_rc=0 setuid_rc=0
+Jan 01 00:30:37.354  navguard_telemetry_rx.1466400            telemetry      0  peer <lan>:47911
+Jan 01 00:30:38.372     navguard_safety_rm.1454111               safety      0  transition FAILSAFE -> DEGRADED reason=NONE t_ns=1838363002370
+Jan 01 00:30:39.401     navguard_safety_rm.1454111               safety      0  transition DEGRADED -> NORMAL reason=NONE t_ns=1839383001593
+Jan 01 00:30:40.358     navguard_estimator.1466401            estimator      0  fault cmd: NAN 1000 ms
+Jan 01 00:30:40.358  navguard_telemetry_rx.1466400            telemetry      0  fault estimator_nan -> navguard_estimator OK
+Jan 01 00:30:41.864     navguard_estimator.1466401            estimator      0  fault cmd: EXTREME 1000 ms
+Jan 01 00:30:41.864  navguard_telemetry_rx.1466400            telemetry      0  fault estimator_extreme -> navguard_estimator OK
+Jan 01 00:30:43.374     navguard_estimator.1466401            estimator      0  fault cmd: FREEZE 1500 ms
+Jan 01 00:30:43.374  navguard_telemetry_rx.1466400            telemetry      0  fault estimator_freeze -> navguard_estimator OK
+Jan 01 00:30:43.622     navguard_safety_rm.1454111               safety      0  transition NORMAL -> FAILSAFE reason=HB_STALE t_ns=1843613001500
+Jan 01 00:30:45.911     navguard_safety_rm.1454111               safety      0  transition FAILSAFE -> DEGRADED reason=NONE t_ns=1845893001574
+Jan 01 00:30:46.919     navguard_safety_rm.1454111               safety      0  transition DEGRADED -> NORMAL reason=NONE t_ns=1846903001741
+Jan 01 00:30:47.381     navguard_safety_rm.1454111               safety      0  transition NORMAL -> FAILSAFE reason=TELEM_STALE t_ns=1847373001500
+Jan 01 00:30:50.697     navguard_estimator.1466401            estimator      0  estimator exiting cleanly
+Connection to <lan> closed.

@@ -22,17 +22,22 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
 #include <sys/slog2.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "ng_devctl.h"
+#include "ng_ipc.h"
 #include "ng_protocol.h"
 #include "packet_validation.h"
 
 #define NG_RX_BUF_SIZE (NG_HEADER_SIZE + NG_MAX_PAYLOAD + NG_CRC_SIZE)
-#define NG_STATS_PERIOD_NS 100000000ull /* 100 ms */
+#define NG_STATS_PERIOD_NS 100000000ull  /* 100 ms */
+#define NG_SESSION_GAP_NS  1000000000ull /* 1000 ms */
 
 static atomic_int      g_stop = 0;
 static slog2_buffer_t  g_slog = NULL;
@@ -155,6 +160,158 @@ static int rm_write_proposal(int *rm_fd, int *has_last_peer,
     return -1;
 }
 
+static int send_ipc_cmd_timeout(int *coid, const char *name, uint32_t cmd_id,
+                                const char *label, uint64_t timeout_ms)
+{
+    if (*coid < 0) {
+        *coid = name_open(name, 0);
+        if (*coid < 0) {
+            int e = errno;
+            if (strcmp(name, NG_SUP_NAME) == 0) {
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "fault %s: supervisor (%s) is not running: %s",
+                           label, name, strerror(e));
+                }
+                printf("telemetry_rx: fault %s: supervisor (%s) is not running: %s\n",
+                       label, name, strerror(e));
+            } else {
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "fault %s: name_open(%s) failed: %s",
+                           label, name, strerror(e));
+                }
+                printf("telemetry_rx: fault %s: name_open(%s) failed: %s\n",
+                       label, name, strerror(e));
+            }
+            fflush(stdout);
+            return -1;
+        }
+    }
+
+    ng_ipc_cmd_t cmd;
+    memset(&cmd, 0, sizeof cmd);
+    cmd.type = NG_IPC_TYPE;
+    cmd.subtype = 0u;
+    cmd.cmd = cmd_id;
+    cmd.arg_ms = 0u;
+
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = timeout_ms * 1000000ull;
+    TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                 &ev, &timeout_ns, NULL);
+    long rc = MsgSend(*coid, &cmd, sizeof cmd, NULL, 0);
+    if (rc == -1) {
+        int e = errno;
+        name_close(*coid);
+        *coid = -1;
+        if (e != ETIMEDOUT) {
+            *coid = name_open(name, 0);
+            if (*coid >= 0) {
+                timeout_ns = timeout_ms * 1000000ull;
+                SIGEV_UNBLOCK_INIT(&ev);
+                TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                             &ev, &timeout_ns, NULL);
+                rc = MsgSend(*coid, &cmd, sizeof cmd, NULL, 0);
+                if (rc == -1) {
+                    e = errno;
+                    name_close(*coid);
+                    *coid = -1;
+                }
+            }
+        }
+        if (rc == -1) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "fault %s -> %s failed: %s", label, name, strerror(e));
+            }
+            printf("telemetry_rx: fault %s -> %s failed: %s\n",
+                   label, name, strerror(e));
+            fflush(stdout);
+            return -1;
+        }
+    }
+
+    if (rc == EOK) {
+        if (g_slog != NULL)
+            slog2f(g_slog, 0, SLOG2_INFO, "fault %s -> %s OK", label, name);
+        printf("telemetry_rx: fault %s -> %s OK\n", label, name);
+        fflush(stdout);
+        return 0;
+    }
+
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING,
+               "fault %s -> %s reply status=%ld (%s)",
+               label, name, rc, strerror((int)rc));
+    }
+    printf("telemetry_rx: fault %s -> %s reply status=%ld (%s)\n",
+           label, name, rc, strerror((int)rc));
+    fflush(stdout);
+    return 1;
+}
+
+static void send_ipc_cmd(int *coid, const char *name, uint32_t cmd_id,
+                         const char *label)
+{
+    (void)send_ipc_cmd_timeout(coid, name, cmd_id, label, 100ull);
+}
+
+static void maybe_push_rx_stats(int *rm_fd, int *has_last_peer,
+                                ng_rm_rxstats_t *stats,
+                                ng_rm_rxstats_t *last_sent_stats,
+                                uint64_t *last_stats_ns, int force)
+{
+    uint64_t total = (uint64_t)stats->rx_ok + stats->dup_rej + stats->old_rej +
+                     stats->stale_rej + stats->crc_rej + stats->bad_rej +
+                     stats->range_rej + stats->fault_rx;
+    if (total == 0u)
+        return;
+
+    uint64_t now_ns = monotonic_ns();
+    if (force || *last_stats_ns == 0u ||
+        (now_ns - *last_stats_ns) >= NG_STATS_PERIOD_NS) {
+        if (rm_devctl(rm_fd, has_last_peer, NG_DCMD_SET_RX_STATS,
+                      stats, sizeof *stats) == 0) {
+            *last_sent_stats = *stats;
+            *last_stats_ns = now_ns;
+        }
+    }
+}
+
+static void maybe_reset_session(const char *kind, ng_seq_tracker_t *tracker,
+                                uint64_t last_rx_ns, uint64_t now_ns,
+                                uint32_t seq, uint32_t *session_resets)
+{
+    if (!tracker->have_last)
+        return;
+    if ((now_ns - last_rx_ns) <= NG_SESSION_GAP_NS)
+        return;
+
+    /*
+     * After 1000 ms without telemetry safety_rm is already in FAILSAFE
+     * (500 ms rule) and recovery still requires the full
+     * FAILSAFE -> DEGRADED -> NORMAL hold, so accepting a new session
+     * cannot skip any safety step.
+     */
+    uint64_t gap_ms = (now_ns - last_rx_ns) / 1000000ull;
+    tracker->have_last = 0;
+    tracker->last_t_us = 0u;
+    (*session_resets)++;
+
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_INFO,
+               "new %s session (gap=%llums seq=%u session_resets=%u)",
+               kind, (unsigned long long)gap_ms, (unsigned)seq,
+               (unsigned)*session_resets);
+    }
+    printf("telemetry_rx: new %s session (gap=%llu ms seq=%u session_resets=%u)\n",
+           kind, (unsigned long long)gap_ms, (unsigned)seq,
+           (unsigned)*session_resets);
+    fflush(stdout);
+}
+
 static void *rx_thread(void *arg)
 {
     (void)arg;
@@ -166,6 +323,8 @@ static void *rx_thread(void *arg)
     pthread_sigmask(SIG_UNBLOCK, &unblk, NULL);
 
     int rm_fd = -1;
+    int est_coid = -1;
+    int sup_coid = -1;
     int has_last_peer = 0;
     ng_rm_peer_t last_peer;
     memset(&last_peer, 0, sizeof last_peer);
@@ -177,9 +336,14 @@ static void *rx_thread(void *arg)
     ng_seq_tracker_t prop_tracker;
     memset(&telem_tracker, 0, sizeof telem_tracker);
     memset(&prop_tracker, 0, sizeof prop_tracker);
+    uint64_t last_telem_rx_ns = 0u;
+    uint64_t last_prop_rx_ns = 0u;
+    uint32_t session_resets = 0u;
 
     ng_rm_rxstats_t stats;
     memset(&stats, 0, sizeof stats);
+    ng_rm_rxstats_t last_sent_stats;
+    memset(&last_sent_stats, 0, sizeof last_sent_stats);
     uint64_t last_stats_ns = 0u;
 
     uint8_t buf[NG_RX_BUF_SIZE];
@@ -192,15 +356,26 @@ static void *rx_thread(void *arg)
         ssize_t n = recvfrom(g_sock_fd, buf, sizeof buf, 0,
                              (struct sockaddr *)&src_addr, &src_len);
         if (n < 0) {
-            if (errno == EINTR)
+            int e = errno;
+            if (e == EINTR)
                 continue;
+            if (e == EAGAIN || e == EWOULDBLOCK) {
+                if (memcmp(&stats, &last_sent_stats, sizeof stats) != 0) {
+                    maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+                                        &last_sent_stats, &last_stats_ns, 1);
+                }
+                continue;
+            }
             if (g_slog != NULL)
-                slog2f(g_slog, 0, SLOG2_WARNING, "recvfrom failed: %s", strerror(errno));
+                slog2f(g_slog, 0, SLOG2_WARNING, "recvfrom failed: %s", strerror(e));
             continue;
         }
 
         if ((size_t)n > sizeof buf) {
             stats.bad_rej++;
+            stats.last_err = (int32_t)NG_E_LEN;
+            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+                                &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
 
@@ -209,10 +384,16 @@ static void *rx_thread(void *arg)
         int dec_rc = ng_decode(buf, (size_t)n, &hdr, &payload);
         if (dec_rc == NG_E_CRC) {
             stats.crc_rej++;
+            stats.last_err = (int32_t)dec_rc;
+            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+                                &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
         if (dec_rc != NG_OK) {
             stats.bad_rej++;
+            stats.last_err = (int32_t)dec_rc;
+            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+                                &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
 
@@ -243,33 +424,46 @@ static void *rx_thread(void *arg)
             }
         }
 
+        int rejected = 0;
+
         switch (hdr.msg_type) {
         case NG_MSG_TELEMETRY: {
+            uint64_t now_ns = monotonic_ns();
+            maybe_reset_session("telemetry", &telem_tracker, last_telem_rx_ns,
+                                now_ns, hdr.seq, &session_resets);
             if (ng_freshness_check(&telem_tracker, hdr.t_us) == NG_SEQ_STALE) {
                 stats.stale_rej++;
+                rejected = 1;
                 break;
             }
             ng_seq_tracker_t tmp = telem_tracker;
             int seq_rc = ng_seq_check(&tmp, hdr.seq);
             if (seq_rc == NG_SEQ_DUPLICATE) {
                 stats.dup_rej++;
+                rejected = 1;
                 break;
             }
             if (seq_rc == NG_SEQ_OLD) {
                 stats.old_rej++;
+                rejected = 1;
                 break;
             }
             ng_telemetry_t telem;
-            if (ng_decode_telemetry(payload, hdr.payload_len, &telem) != NG_OK) {
+            int tdec_rc = ng_decode_telemetry(payload, hdr.payload_len, &telem);
+            if (tdec_rc != NG_OK) {
                 stats.bad_rej++;
+                stats.last_err = (int32_t)tdec_rc;
+                rejected = 1;
                 break;
             }
             if (ng_telemetry_ranges_ok(&telem) != NG_OK) {
                 stats.range_rej++;
+                rejected = 1;
                 break;
             }
             telem_tracker = tmp;
             telem_tracker.last_t_us = hdr.t_us;
+            last_telem_rx_ns = now_ns;
 
             ng_rm_telem_t msg;
             memset(&msg, 0, sizeof msg);
@@ -281,23 +475,32 @@ static void *rx_thread(void *arg)
         }
 
         case NG_MSG_PROPOSAL: {
+            uint64_t now_ns = monotonic_ns();
+            maybe_reset_session("proposal", &prop_tracker, last_prop_rx_ns,
+                                now_ns, hdr.seq, &session_resets);
             ng_seq_tracker_t tmp = prop_tracker;
             int seq_rc = ng_seq_check(&tmp, hdr.seq);
             if (seq_rc == NG_SEQ_DUPLICATE) {
                 stats.dup_rej++;
+                rejected = 1;
                 break;
             }
             if (seq_rc == NG_SEQ_OLD) {
                 stats.old_rej++;
+                rejected = 1;
                 break;
             }
             ng_proposal_t prop;
-            if (ng_decode_proposal(payload, hdr.payload_len, &prop) != NG_OK) {
+            int pdec_rc = ng_decode_proposal(payload, hdr.payload_len, &prop);
+            if (pdec_rc != NG_OK) {
                 stats.bad_rej++;
+                stats.last_err = (int32_t)pdec_rc;
+                rejected = 1;
                 break;
             }
             prop_tracker = tmp;
             prop_tracker.last_t_us = hdr.t_us;
+            last_prop_rx_ns = now_ns;
 
             rm_write_proposal(&rm_fd, &has_last_peer, &prop);
             stats.rx_ok++;
@@ -314,40 +517,113 @@ static void *rx_thread(void *arg)
         }
 
         case NG_MSG_FAULT: {
+            uint64_t fault_now_ns = monotonic_ns();
             stats.fault_rx++;
+            stats.last_fault_t_us = fault_now_ns / 1000ull;
+            stats.last_fault_id = NG_FAULT_ID_NONE;
+
             char ftxt[NG_MAX_PAYLOAD + 1u];
             size_t flen = (hdr.payload_len <= NG_MAX_PAYLOAD)
                 ? (size_t)hdr.payload_len
                 : (size_t)NG_MAX_PAYLOAD;
             for (size_t i = 0u; i < flen; i++) {
                 unsigned char c = payload[i];
-                ftxt[i] = isprint(c) ? (char)c : '.';
+                ftxt[i] = isprint(c) ? (char)tolower(c) : ' ';
             }
             ftxt[flen] = '\0';
-            if (g_slog != NULL)
-                slog2f(g_slog, 0, SLOG2_WARNING, "fault frame: %s", ftxt);
-            printf("telemetry_rx: fault frame: %s\n", ftxt);
-            fflush(stdout);
+
+            char *word = ftxt;
+            while (*word != '\0' && isspace((unsigned char)*word))
+                word++;
+            size_t wlen = strlen(word);
+            while (wlen > 0u && isspace((unsigned char)word[wlen - 1u]))
+                word[--wlen] = '\0';
+
+            if (strcmp(word, "estimator_freeze") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_FREEZE;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_FREEZE, word);
+            } else if (strcmp(word, "estimator_crash") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_CRASH;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_CRASH, word);
+            } else if (strcmp(word, "estimator_nan") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_NAN;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_NAN, word);
+            } else if (strcmp(word, "estimator_inf") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_INF;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_INF, word);
+            } else if (strcmp(word, "estimator_extreme") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_EXTREME;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_EXTREME, word);
+            } else if (strcmp(word, "worker_restart") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_WORKER_RESTART;
+                send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_RESTART_WORKER, word);
+            } else if (strcmp(word, "cpu_stress_on") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_CPU_STRESS_ON;
+                send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_ON, word);
+            } else if (strcmp(word, "cpu_stress_off") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_CPU_STRESS_OFF;
+                send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_OFF, word);
+            } else if (strcmp(word, "operator_reset") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_OPERATOR_RESET;
+                int sup_rc = send_ipc_cmd_timeout(&sup_coid, NG_SUP_NAME,
+                                                  NG_CMD_SUP_OPERATOR_RESET,
+                                                  word, 1500ull);
+                if (sup_rc == -1) {
+                    int rc = rm_devctl(&rm_fd, &has_last_peer,
+                                       NG_DCMD_OPERATOR_RESET, NULL, 0);
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
+                               "fault operator_reset -> safety_rm %s",
+                               (rc == 0) ? "OK" : "refused/failed");
+                    }
+                    printf("telemetry_rx: fault operator_reset -> safety_rm %s\n",
+                           (rc == 0) ? "OK" : "refused/failed");
+                    fflush(stdout);
+                }
+            } else if (strcmp(word, "timing_reset") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_TIMING_RESET;
+                int rc = rm_devctl(&rm_fd, &has_last_peer,
+                                   NG_DCMD_RESET_TIMING, NULL, 0);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
+                           "fault timing_reset -> safety_rm %s",
+                           (rc == 0) ? "OK" : "failed");
+                }
+                printf("telemetry_rx: fault timing_reset -> safety_rm %s\n",
+                       (rc == 0) ? "OK" : "failed");
+                fflush(stdout);
+            } else {
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "unknown fault frame ignored: %s", word);
+                }
+                printf("telemetry_rx: unknown fault frame ignored: %s\n", word);
+                fflush(stdout);
+            }
+
+            if (rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_SET_RX_STATS,
+                          &stats, sizeof stats) == 0) {
+                last_sent_stats = stats;
+                last_stats_ns = fault_now_ns;
+            }
             break;
         }
 
         default:
             stats.bad_rej++;
+            stats.last_err = (int32_t)NG_E_TYPE;
+            rejected = 1;
             break;
         }
 
-        if (stats.rx_ok > 0u) {
-            uint64_t now_ns = monotonic_ns();
-            if (last_stats_ns == 0u ||
-                (now_ns - last_stats_ns) >= NG_STATS_PERIOD_NS) {
-                if (rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_SET_RX_STATS,
-                              &stats, sizeof stats) == 0) {
-                    last_stats_ns = now_ns;
-                }
-            }
-        }
+        maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+                            &last_sent_stats, &last_stats_ns, rejected);
     }
 
+    if (est_coid >= 0)
+        name_close(est_coid);
+    if (sup_coid >= 0)
+        name_close(sup_coid);
     if (rm_fd >= 0)
         close(rm_fd);
 
@@ -406,6 +682,13 @@ int main(int argc, char **argv)
 
     int reuse = 1;
     setsockopt(g_sock_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof reuse);
+
+    struct timeval rcv_tv;
+    rcv_tv.tv_sec = 0;
+    rcv_tv.tv_usec = 100000; /* 100 ms */
+    if (setsockopt(g_sock_fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof rcv_tv) < 0) {
+        perror("setsockopt(SO_RCVTIMEO)");
+    }
 
     struct sockaddr_in bind_addr;
     memset(&bind_addr, 0, sizeof bind_addr);

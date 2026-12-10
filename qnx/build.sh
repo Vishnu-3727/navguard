@@ -43,8 +43,8 @@ for ARCH in aarch64le x86_64; do
     echo "build/qnx/hello_$ARCH"
     count=$((count + 1))
 
-    for TEST in test_protocol test_validation test_gate test_state_machine test_safety_tick; do
-        qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm -Iqnx/telemetry -Iqnx/tests qnx/common/ng_crc32.c qnx/common/ng_protocol.c qnx/safety_rm/command_gate.c qnx/safety_rm/state_machine.c qnx/safety_rm/safety_tick.c qnx/telemetry/packet_validation.c qnx/tests/$TEST.c -o build/qnx/${TEST}_$ARCH -lm
+    for TEST in test_protocol test_validation test_gate test_state_machine test_safety_tick test_estimator test_restart_policy; do
+        qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm -Iqnx/telemetry -Iqnx/estimator -Iqnx/supervisor -Iqnx/tests qnx/common/ng_crc32.c qnx/common/ng_protocol.c qnx/safety_rm/command_gate.c qnx/safety_rm/state_machine.c qnx/safety_rm/safety_tick.c qnx/telemetry/packet_validation.c qnx/estimator/nav_estimator.c qnx/supervisor/restart_policy.c qnx/tests/$TEST.c -o build/qnx/${TEST}_$ARCH -lm
         echo "build/qnx/${TEST}_$ARCH"
         count=$((count + 1))
     done
@@ -57,8 +57,20 @@ for ARCH in aarch64le x86_64; do
     echo "build/qnx/telemetry_rx_$ARCH"
     count=$((count + 1))
 
+    qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm -Iqnx/estimator qnx/estimator/nav_estimator.c qnx/estimator/estimator.c -o build/qnx/estimator_$ARCH -lm -lslog2
+    echo "build/qnx/estimator_$ARCH"
+    count=$((count + 1))
+
     qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm qnx/tools/ngctl.c -o build/qnx/ngctl_$ARCH
     echo "build/qnx/ngctl_$ARCH"
+    count=$((count + 1))
+
+    qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm -Iqnx/supervisor qnx/supervisor/restart_policy.c qnx/supervisor/supervisor.c -o build/qnx/supervisor_$ARCH -lslog2
+    echo "build/qnx/supervisor_$ARCH"
+    count=$((count + 1))
+
+    qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 qnx/tests/cpu_hog.c -o build/qnx/cpu_hog_$ARCH
+    echo "build/qnx/cpu_hog_$ARCH"
     count=$((count + 1))
 done
 

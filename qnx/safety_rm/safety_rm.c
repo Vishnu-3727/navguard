@@ -107,9 +107,21 @@ static output_slot_t   g_out_slot;
 static peer_slot_t     g_peer_slot;
 static rxstats_slot_t  g_rxstats_slot;
 
+#define NG_DEC_RING_LEN 16u
+
+typedef struct {
+    ng_decision_t    entries[NG_DEC_RING_LEN];
+    _Atomic uint32_t head;  /* written by safety_loop_thread */
+    _Atomic uint32_t tail;  /* written by sender_thread */
+    _Atomic uint64_t drops;
+} dec_ring_t;
+
+static dec_ring_t g_dec_ring;
+
 static atomic_int      g_stop = 0;
 static atomic_int      g_reset_req = 0;
 static atomic_int      g_reset_result = -1;
+static atomic_int      g_timing_reset_req = 0;
 static atomic_uint     g_udp_errors = 0;
 
 static slog2_buffer_t  g_slog = NULL;
@@ -221,6 +233,9 @@ static void fill_status_struct(const output_slot_t *out, uint64_t now_ns,
     st->transitions = out->faults.count;
 }
 
+static void sort_u32(uint32_t *a, size_t n);
+static void fill_timing_struct(const ng_timing_t *src, ng_rm_timing_t *dst);
+
 static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
                               uint64_t now_ns)
 {
@@ -230,7 +245,12 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     unsigned long long prop_age_ms;
     unsigned long hold_ms;
     unsigned long max_exec_us;
+    unsigned long long min_per_us;
+    unsigned long long max_per_us;
+    unsigned long long max_late_us;
+    unsigned long p99_exec_us;
     unsigned long long t_us;
+    ng_rm_timing_t tm;
 
     fill_status_struct(out, now_ns, &st);
     telem_age_ms = (st.telem_age_ns == UINT64_MAX)
@@ -255,6 +275,11 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     }
 
     max_exec_us = (unsigned long)(out->timing.max_exec_ns / 1000ull);
+    min_per_us = (unsigned long long)(out->timing.min_period_ns / 1000ull);
+    max_per_us = (unsigned long long)(out->timing.max_period_ns / 1000ull);
+    max_late_us = (unsigned long long)(out->timing.max_lateness_ns / 1000ull);
+    fill_timing_struct(&out->timing, &tm);
+    p99_exec_us = (unsigned long)(tm.p99_exec_ns / 1000u);
     t_us = (unsigned long long)(now_ns / 1000ull);
 
     rxstats_slot_t rx;
@@ -262,12 +287,18 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     if (!ng_seq_read(&g_rxstats_slot.lock, &rx, &g_rxstats_slot, sizeof rx))
         memset(&rx, 0, sizeof rx);
 
+    unsigned long long ring_drops =
+        (unsigned long long)atomic_load_explicit(&g_dec_ring.drops, memory_order_relaxed);
+
     int n = snprintf(buf, cap,
         "target=qnx state=%s gps=%u conf=%u est=%u worker_alive=%u restarts=%u "
         "telem_age_ms=%llu hb_age_ms=%llu hold_ms=%lu prop_age_ms=%llu "
         "loop_seq=%u prop_ok=%u prop_rej=%u telem_rx=%u "
         "rx_ok=%u dup_rej=%u old_rej=%u stale_rej=%u crc_rej=%u range_rej=%u "
-        "transitions=%u misses=%llu max_exec_us=%lu t_us=%llu\n",
+        "bad_rej=%u rej_last=%d fault_rx=%u "
+        "transitions=%u misses=%llu ring_drops=%llu max_exec_us=%lu t_us=%llu "
+        "min_per_us=%llu max_per_us=%llu max_late_us=%llu p99_exec_us=%lu "
+        "fault_t_us=%llu fault_id=%u\n",
         state_name(st.state),
         (unsigned)st.gps_quality, (unsigned)st.nav_confidence,
         (unsigned)st.estimator_health, st.worker_alive ? 1u : 0u,
@@ -279,8 +310,13 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         (unsigned)rx.stats.rx_ok, (unsigned)rx.stats.dup_rej,
         (unsigned)rx.stats.old_rej, (unsigned)rx.stats.stale_rej,
         (unsigned)rx.stats.crc_rej, (unsigned)rx.stats.range_rej,
+        (unsigned)rx.stats.bad_rej, (int)rx.stats.last_err,
+        (unsigned)rx.stats.fault_rx,
         (unsigned)st.transitions,
-        (unsigned long long)out->timing.misses, max_exec_us, t_us);
+        (unsigned long long)out->timing.misses, ring_drops, max_exec_us, t_us,
+        min_per_us, max_per_us, max_late_us, p99_exec_us,
+        (unsigned long long)rx.stats.last_fault_t_us,
+        (unsigned)rx.stats.last_fault_id);
     if (n < 0)
         return 0;
     if ((size_t)n >= cap)
@@ -328,14 +364,22 @@ static void fill_timing_struct(const ng_timing_t *src, ng_rm_timing_t *dst)
     dst->p99_exec_ns = tmp[(n * 99u) / 100u];
 }
 
-static void record_fault_transition(ng_rm_faults_t *f, const ng_transition_t *tr)
+static void record_fault_transition(ng_rm_faults_t *f, const ng_transition_t *tr,
+                                    int64_t telem_age_us, int64_t hb_age_us,
+                                    int64_t prop_age_us)
 {
+    ng_rm_fault_entry_t entry;
+    entry.tr = *tr;
+    entry.telem_age_us = telem_age_us;
+    entry.hb_age_us = hb_age_us;
+    entry.prop_age_us = prop_age_us;
+
     if (f->count < NG_RM_FAULT_RING_LEN) {
-        f->last[f->count] = *tr;
+        f->last[f->count] = entry;
     } else {
         memmove(&f->last[0], &f->last[1],
-                (NG_RM_FAULT_RING_LEN - 1u) * sizeof(ng_transition_t));
-        f->last[NG_RM_FAULT_RING_LEN - 1u] = *tr;
+                (NG_RM_FAULT_RING_LEN - 1u) * sizeof(ng_rm_fault_entry_t));
+        f->last[NG_RM_FAULT_RING_LEN - 1u] = entry;
     }
     f->count++;
 }
@@ -357,7 +401,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     if (!read_output_snapshot(&snap))
         return EAGAIN;
 
-    char buf[512];
+    char buf[640];
     int nbytes = format_status_line(buf, sizeof buf, &snap, monotonic_ns());
     if (o->offset >= (off_t)nbytes) {
         MsgReply(ctp->rcvid, 0, NULL, 0);
@@ -468,6 +512,31 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         return _RESMGR_NPARTS(1);
     }
 
+    case NG_DCMD_GET_TELEMETRY: {
+        if (msg->i.nbytes < sizeof(ng_rm_telem_age_t))
+            return EINVAL;
+        telem_slot_t ts;
+        if (!ng_seq_read(&g_telem_slot.lock, &ts, &g_telem_slot, sizeof ts))
+            return EAGAIN;
+        ng_rm_telem_age_t ta;
+        memset(&ta, 0, sizeof ta);
+        if (ts.has_telem) {
+            uint64_t now_ns = monotonic_ns();
+            ta.telem = ts.telem;
+            ta.age_ns = (now_ns >= ts.rx_ns) ? (now_ns - ts.rx_ns) : 0u;
+            ta.valid = 1u;
+        } else {
+            ta.age_ns = UINT64_MAX;
+            ta.valid = 0u;
+        }
+        memcpy(data, &ta, sizeof ta);
+        memset(&msg->o, 0, sizeof msg->o);
+        msg->o.ret_val = EOK;
+        msg->o.nbytes = (int32_t)sizeof ta;
+        SETIOV(ctp->iov, &msg->o, sizeof msg->o + sizeof ta);
+        return _RESMGR_NPARTS(1);
+    }
+
     case NG_DCMD_SET_TELEMETRY: {
         if (msg->i.nbytes != sizeof(ng_rm_telem_t))
             return EINVAL;
@@ -543,6 +612,10 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         return EAGAIN;
     }
 
+    case NG_DCMD_RESET_TIMING:
+        atomic_store(&g_timing_reset_req, 1);
+        return EOK;
+
     default:
         return ENOSYS;
     }
@@ -577,6 +650,10 @@ static void *safety_loop_thread(void *arg)
     uint32_t last_prop_write_seq = 0u;
     uint32_t proposals_accepted = 0u;
     uint32_t proposals_rejected = 0u;
+    int      has_prev_dec = 0;
+    uint8_t  prev_state = 0u;
+    uint8_t  prev_action = 0u;
+    uint16_t prev_reason = 0u;
 
     uint64_t next_ns = monotonic_ns() + NG_LOOP_PERIOD_NS;
     uint64_t prev_start_ns = 0u;
@@ -591,6 +668,9 @@ static void *safety_loop_thread(void *arg)
         uint64_t lateness_ns = (start_ns > next_ns) ? (start_ns - next_ns) : 0u;
         uint64_t period_ns = (prev_start_ns == 0u) ? 0u : (start_ns - prev_start_ns);
         prev_start_ns = start_ns;
+
+        if (atomic_exchange(&g_timing_reset_req, 0) == 1)
+            ng_timing_init(&timing);
 
         /* Read input slots; keep previous copy if seqlock read gives up. */
         telem_slot_t tmp_t;
@@ -608,6 +688,16 @@ static void *safety_loop_thread(void *arg)
         proposal_slot_t tmp_p;
         if (ng_seq_read(&g_prop_slot.lock, &tmp_p, &g_prop_slot, sizeof tmp_p))
             cur_prop = tmp_p;
+
+        int64_t telem_age_us = cur_telem.has_telem
+            ? (int64_t)(((start_ns >= cur_telem.rx_ns) ? (start_ns - cur_telem.rx_ns) : 0u) / 1000ull)
+            : -1;
+        int64_t hb_age_us = (cur_hb.hb_ns != 0u)
+            ? (int64_t)(((start_ns >= cur_hb.hb_ns) ? (start_ns - cur_hb.hb_ns) : 0u) / 1000ull)
+            : -1;
+        int64_t prop_age_us = cur_prop.has_proposal
+            ? (int64_t)(((start_ns >= cur_prop.rx_ns) ? (start_ns - cur_prop.rx_ns) : 0u) / 1000ull)
+            : -1;
 
         /* Handle pending operator reset at the start of the tick. */
         if (atomic_exchange(&g_reset_req, 0) == 1) {
@@ -627,7 +717,8 @@ static void *safety_loop_thread(void *arg)
             ng_transition_t reset_tr;
             int ok = ng_sm_operator_reset(&sm, &h, start_ns, &reset_tr);
             if (ok)
-                record_fault_transition(&faults, &reset_tr);
+                record_fault_transition(&faults, &reset_tr,
+                                        telem_age_us, hb_age_us, prop_age_us);
             atomic_store(&g_reset_result, ok ? 1 : 0);
         }
 
@@ -648,7 +739,25 @@ static void *safety_loop_thread(void *arg)
         ng_decision_t dec;
         ng_transition_t tr;
         if (ng_safety_tick(&sm, &in, start_ns, loop_seq, &dec, &tr))
-            record_fault_transition(&faults, &tr);
+            record_fault_transition(&faults, &tr,
+                                    telem_age_us, hb_age_us, prop_age_us);
+
+        if (!has_prev_dec || dec.state != prev_state ||
+            dec.action != prev_action || dec.reason != prev_reason) {
+            has_prev_dec = 1;
+            prev_state = dec.state;
+            prev_action = dec.action;
+            prev_reason = dec.reason;
+
+            uint32_t h = atomic_load_explicit(&g_dec_ring.head, memory_order_relaxed);
+            uint32_t t = atomic_load_explicit(&g_dec_ring.tail, memory_order_acquire);
+            if ((uint32_t)(h - t) >= NG_DEC_RING_LEN) {
+                atomic_fetch_add_explicit(&g_dec_ring.drops, 1ull, memory_order_relaxed);
+            } else {
+                g_dec_ring.entries[h & (NG_DEC_RING_LEN - 1u)] = dec;
+                atomic_store_explicit(&g_dec_ring.head, h + 1u, memory_order_release);
+            }
+        }
 
         if (cur_prop.has_proposal && cur_prop.write_seq != last_prop_write_seq) {
             last_prop_write_seq = cur_prop.write_seq;
@@ -745,14 +854,27 @@ static void *sender_thread(void *arg)
         uint64_t now_ns = monotonic_ns();
         uint64_t t_us = now_ns / 1000ull;
 
-        /* Log any new state transitions to slog2 and stdout. */
+        /* Log any new state transitions to slog2 and stdout, and emit event=transition STATUS frames. */
         if (snap.faults.count > logged_faults) {
             uint32_t total = snap.faults.count;
             uint32_t avail = (total < NG_RM_FAULT_RING_LEN) ? total : NG_RM_FAULT_RING_LEN;
             uint32_t missed = (total - logged_faults);
+            if (missed > NG_RM_FAULT_RING_LEN) {
+                uint32_t gap = missed - NG_RM_FAULT_RING_LEN;
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "transition ring gap: %u transitions dropped before send",
+                           (unsigned)gap);
+                }
+                printf("transition ring gap: %u transitions dropped before send\n",
+                       (unsigned)gap);
+            }
             uint32_t start = (missed < avail) ? (avail - missed) : 0u;
             for (uint32_t i = start; i < avail; i++) {
-                const ng_transition_t *tr = &snap.faults.last[i];
+                const ng_rm_fault_entry_t *fe = &snap.faults.last[i];
+                const ng_transition_t *tr = &fe->tr;
+                uint32_t tr_n = total - (avail - 1u - i);
+                unsigned long long tr_t_us = (unsigned long long)(tr->t_ns / 1000ull);
                 if (g_slog != NULL) {
                     slog2f(g_slog, 0, SLOG2_NOTICE,
                            "transition %s -> %s reason=%s t_ns=%llu",
@@ -766,12 +888,47 @@ static void *sender_thread(void *arg)
                        state_name((uint8_t)tr->to),
                        reason_name((uint16_t)tr->reason),
                        (unsigned long long)tr->t_ns);
+
+                char tr_text[320];
+                int tr_len = snprintf(tr_text, sizeof tr_text,
+                    "event=transition n=%u from=%s to=%s reason=%s t_us=%llu "
+                    "telem_age_us=%lld hb_age_us=%lld prop_age_us=%lld",
+                    (unsigned)tr_n,
+                    state_name((uint8_t)tr->from),
+                    state_name((uint8_t)tr->to),
+                    reason_name((uint16_t)tr->reason),
+                    tr_t_us,
+                    (long long)fe->telem_age_us,
+                    (long long)fe->hb_age_us,
+                    (long long)fe->prop_age_us);
+                if (tr_len > 0) {
+                    uint8_t frame[512];
+                    size_t flen = ng_encode_status(++udp_status_seq, t_us, tr_text,
+                                                   frame, sizeof frame);
+                    send_udp_frame(frame, flen);
+                }
             }
             fflush(stdout);
             logged_faults = total;
         }
 
-        if (snap.decision.loop_seq != last_dec_seq) {
+        /* First drain every unsent decision-event ring entry in order. */
+        uint32_t rt = atomic_load_explicit(&g_dec_ring.tail, memory_order_relaxed);
+        uint32_t rh = atomic_load_explicit(&g_dec_ring.head, memory_order_acquire);
+        while (rt != rh) {
+            ng_decision_t ev = g_dec_ring.entries[rt & (NG_DEC_RING_LEN - 1u)];
+            rt++;
+            atomic_store_explicit(&g_dec_ring.tail, rt, memory_order_release);
+
+            uint8_t frame[128];
+            size_t flen = ng_encode((uint8_t)NG_MSG_DECISION, ++udp_dec_seq,
+                                    t_us, &ev, frame, sizeof frame);
+            send_udp_frame(frame, flen);
+            last_dec_seq = ev.loop_seq;
+        }
+
+        if (snap.decision.loop_seq != last_dec_seq &&
+            (int32_t)(snap.decision.loop_seq - last_dec_seq) > 0) {
             uint8_t frame[128];
             size_t flen = ng_encode((uint8_t)NG_MSG_DECISION, ++udp_dec_seq,
                                     t_us, &snap.decision, frame, sizeof frame);
@@ -780,7 +937,7 @@ static void *sender_thread(void *arg)
         }
 
         if ((tick_20ms % 5u) == 0u) {
-            char text[512];
+            char text[640];
             int tlen = format_status_line(text, sizeof text, &snap, now_ns);
             if (tlen > 0) {
                 uint8_t frame[1060];
@@ -871,7 +1028,7 @@ int main(int argc, char **argv)
                 return 1;
             }
             break;
-        default:
+    default:
             usage(argv[0]);
             return 1;
         }
@@ -913,6 +1070,9 @@ int main(int argc, char **argv)
     ng_seq_init(&g_peer_slot.lock);
     ng_seq_init(&g_rxstats_slot.lock);
     g_worker_slot.alive = 1u;
+    atomic_init(&g_dec_ring.head, 0u);
+    atomic_init(&g_dec_ring.tail, 0u);
+    atomic_init(&g_dec_ring.drops, 0u);
 
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
         fprintf(stderr, "warning: mlockall failed: %s\n", strerror(errno));

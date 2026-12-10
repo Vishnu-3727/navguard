@@ -10,9 +10,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "ng_devctl.h"
+#include "ng_ipc.h"
 #include "ng_protocol.h"
 #include "ng_safety_types.h"
 
@@ -77,7 +81,8 @@ static void usage(const char *prog)
         "  telem <gps> <conf> <est>\n"
         "  hb\n"
         "  worker <alive> <restarts>\n"
-        "  reset\n",
+        "  reset\n"
+        "  timing-reset\n",
         prog);
 }
 
@@ -111,7 +116,8 @@ int main(int argc, char **argv)
     const char *cmd = argv[1];
     int flags = (strcmp(cmd, "propose") == 0) ? O_RDWR : O_RDONLY;
     if (strcmp(cmd, "telem") == 0 || strcmp(cmd, "hb") == 0 ||
-        strcmp(cmd, "worker") == 0 || strcmp(cmd, "reset") == 0) {
+        strcmp(cmd, "worker") == 0 || strcmp(cmd, "reset") == 0 ||
+        strcmp(cmd, "timing-reset") == 0) {
         flags = O_RDWR;
     }
 
@@ -170,11 +176,15 @@ int main(int argc, char **argv)
                              : NG_RM_FAULT_RING_LEN;
             printf("count=%u\n", (unsigned)f.count);
             for (uint32_t i = 0u; i < n; i++) {
-                printf("  %s -> %s reason=%s t_ns=%llu\n",
-                       state_name((uint8_t)f.last[i].from),
-                       state_name((uint8_t)f.last[i].to),
-                       reason_name((uint16_t)f.last[i].reason),
-                       (unsigned long long)f.last[i].t_ns);
+                const ng_rm_fault_entry_t *fe = &f.last[i];
+                printf("  %s -> %s reason=%s t_ns=%llu telem_age_us=%lld hb_age_us=%lld prop_age_us=%lld\n",
+                       state_name((uint8_t)fe->tr.from),
+                       state_name((uint8_t)fe->tr.to),
+                       reason_name((uint16_t)fe->tr.reason),
+                       (unsigned long long)fe->tr.t_ns,
+                       (long long)fe->telem_age_us,
+                       (long long)fe->hb_age_us,
+                       (long long)fe->prop_age_us);
             }
         }
     } else if (strcmp(cmd, "timing") == 0) {
@@ -199,7 +209,7 @@ int main(int argc, char **argv)
                    (unsigned)tm.p99_exec_ns);
         }
     } else if (strcmp(cmd, "read") == 0) {
-        char buf[512];
+        char buf[640];
         ssize_t n;
         while ((n = read(fd, buf, sizeof buf)) > 0) {
             fwrite(buf, 1u, (size_t)n, stdout);
@@ -275,14 +285,59 @@ int main(int argc, char **argv)
             }
         }
     } else if (strcmp(cmd, "reset") == 0) {
-        int err = devctl(fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL);
-        if (err == EOK) {
-            printf("OK\n");
-        } else if (err == EAGAIN) {
-            printf("REFUSED\n");
-        } else {
-            fprintf(stderr, "devctl(OPERATOR_RESET): %s\n", strerror(err));
+        int handled = 0;
+        int sup_coid = name_open(NG_SUP_NAME, 0);
+        if (sup_coid >= 0) {
+            ng_ipc_cmd_t sup_cmd;
+            memset(&sup_cmd, 0, sizeof sup_cmd);
+            sup_cmd.type = NG_IPC_TYPE;
+            sup_cmd.cmd = NG_CMD_SUP_OPERATOR_RESET;
+
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            uint64_t timeout_ns = 1500000000ull; /* 1500 ms */
+            TimerTimeout(CLOCK_MONOTONIC,
+                         _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                         &ev, &timeout_ns, NULL);
+            long s_rc = MsgSend(sup_coid, &sup_cmd, sizeof sup_cmd, NULL, 0);
+            int send_err = errno;
+            name_close(sup_coid);
+            if (s_rc == EOK) {
+                printf("OK\n");
+                handled = 1;
+            } else if (s_rc == EAGAIN) {
+                printf("REFUSED\n");
+                handled = 1;
+            } else if (s_rc != -1) {
+                fprintf(stderr, "supervisor(OPERATOR_RESET): %s\n",
+                        strerror((int)s_rc));
+                rc = 1;
+                handled = 1;
+            } else if (send_err == ETIMEDOUT) {
+                fprintf(stderr, "supervisor(OPERATOR_RESET): %s\n",
+                        strerror(send_err));
+                rc = 1;
+                handled = 1;
+            }
+        }
+        if (!handled) {
+            int err = devctl(fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL);
+            if (err == EOK) {
+                printf("OK\n");
+            } else if (err == EAGAIN) {
+                printf("REFUSED\n");
+            } else {
+                fprintf(stderr, "devctl(OPERATOR_RESET): %s\n", strerror(err));
+                rc = 1;
+            }
+        }
+    } else if (strcmp(cmd, "timing-reset") == 0) {
+        int err = devctl(fd, NG_DCMD_RESET_TIMING, NULL, 0, NULL);
+        if (err != EOK) {
+            fprintf(stderr, "devctl(RESET_TIMING): %s\n", strerror(err));
             rc = 1;
+        } else {
+            printf("OK\n");
         }
     } else {
         usage(argv[0]);

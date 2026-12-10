@@ -193,6 +193,16 @@ static void test_timing_record(void)
     NG_CHECK(tm.misses == 1u);
     NG_CHECK(tm.min_period_ns == NG_MS_TO_NS(10u));
     NG_CHECK(tm.max_period_ns == NG_MS_TO_NS(10u));
+
+    /* Re-initialising clears all counters and min/max fields. */
+    ng_timing_init(&tm);
+    NG_CHECK(tm.ticks == 0u);
+    NG_CHECK(tm.misses == 0u);
+    NG_CHECK(tm.min_period_ns == 0u);
+    NG_CHECK(tm.max_period_ns == 0u);
+    NG_CHECK(tm.max_lateness_ns == 0u);
+    NG_CHECK(tm.max_exec_ns == 0u);
+    NG_CHECK(tm.ring_head == 0u);
 }
 
 static void test_seqlock(void)

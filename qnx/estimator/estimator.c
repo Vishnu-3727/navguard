@@ -1,0 +1,541 @@
+#define _QNX_SOURCE
+/*
+ * NavGuard QNX 8.0 Navigation Estimator Worker (estimator).
+ *
+ * Runs at normal priority, reads latest telemetry from safety_rm via
+ * NG_DCMD_GET_TELEMETRY, computes a deterministic waypoint-following proposal
+ * via ng_nav_step(), writes the 24-byte proposal to /dev/navguard/control,
+ * and sends heartbeats to both safety_rm and (when present) the supervisor.
+ *
+ * Accepts fault-injection commands over QNX native IPC (name_attach NG_EST_NAME).
+ * Has no authority to bypass the safety_rm command gate.
+ */
+
+#include <devctl.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/netmgr.h>
+#include <sys/neutrino.h>
+#include <sys/procmgr.h>
+#include <sys/slog2.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "nav_estimator.h"
+#include "ng_devctl.h"
+#include "ng_ipc.h"
+#include "ng_protocol.h"
+
+#define NG_EST_DEFAULT_UID       1000u
+#define NG_EST_DEFAULT_GID       1000u
+#define NG_EST_DEFAULT_PERIOD_MS 20u
+#define NG_EST_DEFAULT_FREEZE_MS 1500u
+#define NG_EST_DEFAULT_FAULT_MS  1000u
+#define NG_SUP_OPEN_ATTEMPTS     10
+#define NG_SUP_OPEN_RETRY_MS     100u
+
+typedef union {
+    struct _pulse pulse;
+    ng_ipc_cmd_t  cmd;
+    uint16_t      type;
+} est_msg_t;
+
+static atomic_int     g_stop = 0;
+static slog2_buffer_t g_slog = NULL;
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    atomic_store(&g_stop, 1);
+}
+
+static void init_slog2(void)
+{
+    slog2_buffer_set_config_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.buffer_set_name = "navguard_estimator";
+    cfg.num_buffers = 1;
+    cfg.verbosity_level = SLOG2_INFO;
+    cfg.buffer_config[0].buffer_name = "estimator";
+    cfg.buffer_config[0].num_pages = 4;
+    if (slog2_register(&cfg, &g_slog, 0) != 0)
+        g_slog = NULL;
+}
+
+static int is_rm_disconnect_err(int err)
+{
+    return (err == EBADF || err == ENOENT || err == ENXIO ||
+            err == ESRCH || err == ECONNRESET || err == EPIPE);
+}
+
+static int try_open_rm(int *rm_fd, int *warned_disconnected)
+{
+    if (*rm_fd >= 0)
+        return 0;
+
+    int fd = open(NG_RM_PATH, O_RDWR);
+    if (fd >= 0) {
+        *rm_fd = fd;
+        if (*warned_disconnected) {
+            if (g_slog != NULL)
+                slog2f(g_slog, 0, SLOG2_INFO, "reconnected to %s", NG_RM_PATH);
+            printf("estimator: reconnected to %s\n", NG_RM_PATH);
+            fflush(stdout);
+            *warned_disconnected = 0;
+        }
+        return 0;
+    }
+
+    if (!*warned_disconnected) {
+        int e = errno;
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING, "open(%s) failed: %s",
+                   NG_RM_PATH, strerror(e));
+        }
+        *warned_disconnected = 1;
+    }
+    return -1;
+}
+
+static void drop_privileges(uid_t uid, gid_t gid)
+{
+    /*
+     * Abilities kept for non-root execution:
+     *   - PROCMGR_AID_PUBLIC_CHANNEL: needed for maintaining the registered
+     *     name_attach IPC channel.
+     *   - PROCMGR_AID_CONNECTION is intentionally NOT kept (least privilege):
+     *     connecting to a channel owned by another UID (the root-owned
+     *     supervisor NG_SUP_NAME) requires PROCMGR_AID_CONNECTION, so the
+     *     supervisor connection is opened before drop_privileges; the coid
+     *     survives the drop and MsgSendPulse on it works unprivileged.
+     *   - Unprivileged POSIX/Neutrino operations (timer_create, MsgReceive,
+     *     MsgReply, MsgSendPulse, read/write/devctl on the already-open
+     *     /dev/navguard/control fd, slog2f) do not require special abilities.
+     *
+     * Denied & locked for non-root:
+     *   SPAWN, FORK, IO, MEM_LOCK, PRIORITY, CHROOT, REBOOT, POWER,
+     *   SETUID, SETGID.
+     */
+    int ab_rc = procmgr_ability(0,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_PUBLIC_CHANNEL,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_FORK,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_IO,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_MEM_LOCK,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_PRIORITY,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_CHROOT,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_REBOOT,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_POWER,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SETUID,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SETGID,
+        PROCMGR_AID_EOL);
+
+    if (ab_rc != 0) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "procmgr_ability failed: %s (continuing)", strerror(ab_rc));
+        }
+    }
+
+    int gid_rc = setgid(gid);
+    if (gid_rc != 0) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "setgid(%u) failed: %s (continuing)",
+                   (unsigned)gid, strerror(errno));
+        }
+    }
+
+    int uid_rc = setuid(uid);
+    if (uid_rc != 0) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "setuid(%u) failed: %s (continuing)",
+                   (unsigned)uid, strerror(errno));
+        }
+    }
+
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_INFO,
+               "privilege drop: uid=%u gid=%u ability_rc=%d setgid_rc=%d setuid_rc=%d",
+               (unsigned)getuid(), (unsigned)getgid(), ab_rc, gid_rc, uid_rc);
+    }
+}
+
+static void sleep_ms_interruptible(uint32_t ms)
+{
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000u);
+    req.tv_nsec = (long)((ms % 1000u) * 1000000ul);
+    while (!atomic_load(&g_stop)) {
+        struct timespec rem = { 0, 0 };
+        if (nanosleep(&req, &rem) == 0)
+            break;
+        if (errno != EINTR)
+            break;
+        req = rem;
+    }
+}
+
+static void usage(const char *prog)
+{
+    fprintf(stderr, "usage: %s [-u uid] [-g gid] [-P period_ms]\n", prog);
+}
+
+int main(int argc, char **argv)
+{
+    uid_t uid = (uid_t)NG_EST_DEFAULT_UID;
+    gid_t gid = (gid_t)NG_EST_DEFAULT_GID;
+    uint32_t period_ms = NG_EST_DEFAULT_PERIOD_MS;
+
+    int opt;
+    while ((opt = getopt(argc, argv, "u:g:P:")) != -1) {
+        switch (opt) {
+        case 'u': {
+            long v = strtol(optarg, NULL, 10);
+            if (v < 0) {
+                fprintf(stderr, "invalid uid: %s\n", optarg);
+                return 1;
+            }
+            uid = (uid_t)v;
+            break;
+        }
+        case 'g': {
+            long v = strtol(optarg, NULL, 10);
+            if (v < 0) {
+                fprintf(stderr, "invalid gid: %s\n", optarg);
+                return 1;
+            }
+            gid = (gid_t)v;
+            break;
+        }
+        case 'P': {
+            long v = strtol(optarg, NULL, 10);
+            if (v <= 0 || v > 10000) {
+                fprintf(stderr, "invalid period_ms: %s\n", optarg);
+                return 1;
+            }
+            period_ms = (uint32_t)v;
+            break;
+        }
+        default:
+            usage(argv[0]);
+            return 1;
+        }
+    }
+
+    init_slog2();
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_INFO, "starting period_ms=%u target_uid=%u target_gid=%u",
+               (unsigned)period_ms, (unsigned)uid, (unsigned)gid);
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTERM, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL);
+
+    name_attach_t *attach = name_attach(NULL, NG_EST_NAME, 0);
+    if (attach == NULL) {
+        perror("name_attach");
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR, "name_attach(%s) failed: %s",
+                   NG_EST_NAME, strerror(errno));
+        }
+        return 1;
+    }
+
+    int rm_fd = -1;
+    int rm_warned = 0;
+    try_open_rm(&rm_fd, &rm_warned);
+
+    /*
+     * Open the supervisor connection while still root (before drop_privileges):
+     * connecting to a channel owned by a different UID requires
+     * PROCMGR_AID_CONNECTION, which is not retained after the drop.
+     */
+    int sup_coid = -1;
+    int sup_err = 0;
+    for (int attempt = 0; attempt < NG_SUP_OPEN_ATTEMPTS && !atomic_load(&g_stop); attempt++) {
+        sup_coid = name_open(NG_SUP_NAME, 0);
+        if (sup_coid >= 0)
+            break;
+        sup_err = errno;
+        if (attempt + 1 < NG_SUP_OPEN_ATTEMPTS)
+            sleep_ms_interruptible(NG_SUP_OPEN_RETRY_MS);
+    }
+    if (sup_coid >= 0) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO, "connected to supervisor %s (coid=%d)",
+                   NG_SUP_NAME, sup_coid);
+        }
+        printf("estimator: connected to supervisor %s\n", NG_SUP_NAME);
+        fflush(stdout);
+    } else {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "name_open(%s) failed after %d attempts: %s",
+                   NG_SUP_NAME, NG_SUP_OPEN_ATTEMPTS, strerror(sup_err));
+        }
+        printf("estimator: name_open(%s) failed after %d attempts: %s\n",
+               NG_SUP_NAME, NG_SUP_OPEN_ATTEMPTS, strerror(sup_err));
+        fflush(stdout);
+    }
+
+    drop_privileges(uid, gid);
+
+    int self_coid = ConnectAttach(ND_LOCAL_NODE, 0, attach->chid,
+                                  _NTO_SIDE_CHANNEL, 0);
+    if (self_coid == -1) {
+        perror("ConnectAttach");
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR, "ConnectAttach failed: %s",
+                   strerror(errno));
+        }
+        if (sup_coid >= 0)
+            name_close(sup_coid);
+        if (rm_fd >= 0)
+            close(rm_fd);
+        name_detach(attach, 0);
+        return 1;
+    }
+
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, self_coid, -1, NG_PULSE_TICK, 0);
+    timer_t timer_id;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &timer_id) != 0) {
+        perror("timer_create");
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR, "timer_create failed: %s",
+                   strerror(errno));
+        }
+        ConnectDetach(self_coid);
+        if (sup_coid >= 0)
+            name_close(sup_coid);
+        if (rm_fd >= 0)
+            close(rm_fd);
+        name_detach(attach, 0);
+        return 1;
+    }
+
+    struct itimerspec its;
+    its.it_value.tv_sec = (time_t)(period_ms / 1000u);
+    its.it_value.tv_nsec = (long)((period_ms % 1000u) * 1000000ul);
+    its.it_interval = its.it_value;
+    if (timer_settime(timer_id, 0, &its, NULL) != 0) {
+        perror("timer_settime");
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR, "timer_settime failed: %s",
+                   strerror(errno));
+        }
+        timer_delete(timer_id);
+        ConnectDetach(self_coid);
+        if (sup_coid >= 0)
+            name_close(sup_coid);
+        if (rm_fd >= 0)
+            close(rm_fd);
+        name_detach(attach, 0);
+        return 1;
+    }
+
+    ng_nav_t nav;
+    ng_nav_init(&nav);
+
+    int sup_hb_warned = 0;
+
+    printf("estimator: name=%s period_ms=%u uid=%u gid=%u\n",
+           NG_EST_NAME, (unsigned)period_ms, (unsigned)getuid(), (unsigned)getgid());
+    fflush(stdout);
+
+    while (!atomic_load(&g_stop)) {
+        est_msg_t msg;
+        int rcvid = MsgReceive(attach->chid, &msg, sizeof msg, NULL);
+        if (rcvid == -1) {
+            if (errno == EINTR)
+                continue;
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING, "MsgReceive failed: %s",
+                       strerror(errno));
+            }
+            break;
+        }
+
+        if (rcvid == 0) {
+            /* Pulse */
+            if (msg.pulse.code == NG_PULSE_TICK) {
+                uint64_t now_ns = monotonic_ns();
+
+                if (rm_fd < 0)
+                    try_open_rm(&rm_fd, &rm_warned);
+
+                ng_rm_telem_age_t ta;
+                memset(&ta, 0, sizeof ta);
+                ta.age_ns = UINT64_MAX;
+                ta.valid = 0u;
+
+                if (rm_fd >= 0) {
+                    int rc = devctl(rm_fd, NG_DCMD_GET_TELEMETRY,
+                                    &ta, sizeof ta, NULL);
+                    if (rc != EOK) {
+                        if (is_rm_disconnect_err(rc)) {
+                            close(rm_fd);
+                            rm_fd = -1;
+                            rm_warned = 1;
+                        }
+                        ta.age_ns = UINT64_MAX;
+                        ta.valid = 0u;
+                    }
+                }
+
+                ng_proposal_t prop;
+                uint8_t conf = 0u;
+                ng_nav_step(&nav, &ta.telem, ta.valid, ta.age_ns,
+                            now_ns, &prop, &conf);
+
+                if (rm_fd >= 0) {
+                    ssize_t w = write(rm_fd, &prop, sizeof prop);
+                    if (w != (ssize_t)sizeof prop) {
+                        int e = (w < 0) ? errno : EIO;
+                        if (is_rm_disconnect_err(e)) {
+                            close(rm_fd);
+                            rm_fd = -1;
+                            rm_warned = 1;
+                        }
+                    }
+                }
+
+                if (rm_fd >= 0) {
+                    int rc = devctl(rm_fd, NG_DCMD_HEARTBEAT, NULL, 0, NULL);
+                    if (rc != EOK && is_rm_disconnect_err(rc)) {
+                        close(rm_fd);
+                        rm_fd = -1;
+                        rm_warned = 1;
+                    }
+                }
+
+                if (sup_coid >= 0) {
+                    if (MsgSendPulse(sup_coid, -1, NG_PULSE_HEARTBEAT, 0) != 0) {
+                        int e = errno;
+                        if (!sup_hb_warned) {
+                            if (g_slog != NULL) {
+                                slog2f(g_slog, 0, SLOG2_WARNING,
+                                       "MsgSendPulse to supervisor failed: %s",
+                                       strerror(e));
+                            }
+                            sup_hb_warned = 1;
+                        }
+                        name_close(sup_coid);
+                        sup_coid = -1;
+                    }
+                } else if (!sup_hb_warned) {
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "supervisor heartbeat skipped: not connected");
+                    }
+                    sup_hb_warned = 1;
+                }
+            } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
+                ConnectDetach(msg.pulse.scoid);
+            }
+            continue;
+        }
+
+        /* Message */
+        if (msg.type == _IO_CONNECT) {
+            MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
+
+        if (msg.type == NG_IPC_TYPE) {
+            uint64_t now_ns = monotonic_ns();
+            switch (msg.cmd.cmd) {
+            case NG_CMD_EST_FREEZE: {
+                uint32_t ms = (msg.cmd.arg_ms > 0u)
+                                  ? msg.cmd.arg_ms
+                                  : NG_EST_DEFAULT_FREEZE_MS;
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: FREEZE %u ms", (unsigned)ms);
+                MsgReply(rcvid, EOK, NULL, 0);
+                sleep_ms_interruptible(ms);
+                break;
+            }
+            case NG_CMD_EST_CRASH:
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: CRASH");
+                MsgReply(rcvid, EOK, NULL, 0);
+                abort();
+                break;
+            case NG_CMD_EST_NAN: {
+                uint32_t ms = (msg.cmd.arg_ms > 0u)
+                                  ? msg.cmd.arg_ms
+                                  : NG_EST_DEFAULT_FAULT_MS;
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: NAN %u ms", (unsigned)ms);
+                ng_nav_set_fault(&nav, NG_NAV_FAULT_NAN, now_ns, ms);
+                MsgReply(rcvid, EOK, NULL, 0);
+                break;
+            }
+            case NG_CMD_EST_INF: {
+                uint32_t ms = (msg.cmd.arg_ms > 0u)
+                                  ? msg.cmd.arg_ms
+                                  : NG_EST_DEFAULT_FAULT_MS;
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: INF %u ms", (unsigned)ms);
+                ng_nav_set_fault(&nav, NG_NAV_FAULT_INF, now_ns, ms);
+                MsgReply(rcvid, EOK, NULL, 0);
+                break;
+            }
+            case NG_CMD_EST_EXTREME: {
+                uint32_t ms = (msg.cmd.arg_ms > 0u)
+                                  ? msg.cmd.arg_ms
+                                  : NG_EST_DEFAULT_FAULT_MS;
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: EXTREME %u ms", (unsigned)ms);
+                ng_nav_set_fault(&nav, NG_NAV_FAULT_EXTREME, now_ns, ms);
+                MsgReply(rcvid, EOK, NULL, 0);
+                break;
+            }
+            default:
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING, "unknown ipc cmd=%u",
+                           (unsigned)msg.cmd.cmd);
+                }
+                MsgReply(rcvid, ENOSYS, NULL, 0);
+                break;
+            }
+            continue;
+        }
+
+        MsgReply(rcvid, ENOSYS, NULL, 0);
+    }
+
+    timer_delete(timer_id);
+    ConnectDetach(self_coid);
+    if (sup_coid >= 0)
+        name_close(sup_coid);
+    if (rm_fd >= 0)
+        close(rm_fd);
+    name_detach(attach, 0);
+
+    if (g_slog != NULL)
+        slog2f(g_slog, 0, SLOG2_INFO, "estimator exiting cleanly");
+
+    return 0;
+}
