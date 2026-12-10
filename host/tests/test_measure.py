@@ -5,11 +5,20 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from host.tests.measure import compute_stats, nearest_rank_percentile
+from host import ngproto
+from host.tests.measure import (
+    FAULT_ID_EST_CRASH,
+    MeasurementSession,
+    compute_detected_by_counts,
+    compute_stats,
+    nearest_rank_percentile,
+)
+from host.tests.remote_target import RemoteTarget
 from tools.make_results import main as make_results_main, render_results
 
 
@@ -79,6 +88,12 @@ class TestMakeResults(unittest.TestCase):
                             "stats": compute_stats([255_000, None]),
                             "samples": [],
                         },
+                        "worker_crash": {
+                            "unit": "us",
+                            "stats": compute_stats([8_000, 12_000]),
+                            "detected_by_counts": {"WORKER_CRASH": 2},
+                            "samples": [],
+                        },
                     },
                     "resets_performed": 0,
                 },
@@ -101,6 +116,12 @@ class TestMakeResults(unittest.TestCase):
                         "heartbeat_loss": {
                             "unit": "us",
                             "stats": compute_stats([260_000, 270_000]),
+                            "samples": [],
+                        },
+                        "worker_crash": {
+                            "unit": "us",
+                            "stats": compute_stats([250_000, 255_000]),
+                            "detected_by_counts": {"HB_STALE": 2},
                             "samples": [],
                         },
                     },
@@ -157,13 +178,35 @@ class TestMakeResults(unittest.TestCase):
         self.assertIn("| Deadline misses (`misses`) | 0 | 1 |", md)
         self.assertIn("| Max execution time (`max_exec_us`, us) | 120 | 240 |", md)
         self.assertIn(
-            "| `baseline` | `telemetry_loss` | 2 | 505.0 | 515.0 | 515.0 | 515.0 |",
+            "| `baseline` | `telemetry_loss` | 2 | 505.0 | 515.0 | 515.0 | 515.0 | - |",
             md,
         )
         self.assertIn(
-            "| `baseline` | `heartbeat_loss` | 1 | 255.0 | 255.0 | 255.0 | 255.0 |",
+            "| `baseline` | `heartbeat_loss` | 1 | 255.0 | 255.0 | 255.0 | 255.0 | - |",
             md,
         )
+        self.assertIn(
+            "| `baseline` | `worker_crash` | 2 | 8.0 | 12.0 | 12.0 | 12.0 | WORKER_CRASH 2 |",
+            md,
+        )
+        self.assertIn(
+            "| `cpu_stress` | `worker_crash` | 2 | 250.0 | 255.0 | 255.0 | 255.0 | HB_STALE 2 |",
+            md,
+        )
+        self.assertIn(
+            "Under equal-priority CPU load, process teardown of the crashed worker "
+            "runs at the worker's priority, so detection can fall back to the "
+            "heartbeat deadline; the safety island reaches FAILSAFE either way.",
+            md,
+        )
+        self.assertIn("ClockPeriod", md)
+        self.assertIn("artifacts/target_tests/pidin_priorities.txt", md)
+        self.assertIn("## Fault Suite Results\n", md)
+        self.assertIn(
+            "| id | name | outcome | host-observed detect (ms) | recovery, target clock (ms) |",
+            md,
+        )
+        self.assertIn("Detection Latencies", md)
         self.assertIn("| `F01` | `gps_degradation` | `pass` | 20.0 | 1020.0 |", md)
         self.assertIn("| `F02` | `telemetry_timeout` | `pass` | 510.5 | 2020.0 |", md)
         self.assertIn("10 ms", md)
@@ -171,10 +214,182 @@ class TestMakeResults(unittest.TestCase):
         self.assertIn("500 ms", md)
         self.assertIn("No QNX-vs-Linux comparison", md)
 
+    def test_render_results_includes_fault_mode_in_heading(self):
+        faults = self._synthetic_faults()
+        faults["mode"] = "remote"
+        md = render_results(self._synthetic_measurement(), faults=faults)
+        self.assertIn("## Fault Suite Results (remote)", md)
+
     def test_render_results_without_faults(self):
         md = render_results(self._synthetic_measurement(), faults=None)
         self.assertNotIn("## Fault Suite Results", md)
         self.assertIn("## Known Limitations", md)
+
+
+class _FakeBridge:
+    def __init__(self, statuses, on_send=None, on_fault=None):
+        self.statuses = list(statuses)
+        self.t_us = 1_000_000
+        self.sent_telemetry = 0
+        self.sent_proposals = 0
+        self.sent_faults = []
+        self._on_send = on_send
+        self._on_fault = on_fault
+
+    def send_telemetry(self, telemetry, t_us=None):
+        self.sent_telemetry += 1
+        if t_us is not None:
+            self.t_us = max(self.t_us, int(t_us))
+        if self._on_send is not None:
+            self._on_send(self)
+
+    def send_proposal(self, proposal, t_us=None):
+        self.sent_proposals += 1
+        if t_us is not None:
+            self.t_us = max(self.t_us, int(t_us))
+
+    def send_fault(self, name):
+        self.sent_faults.append(name)
+        if self._on_fault is not None:
+            self._on_fault(self, name)
+
+
+class TestMeasurementSession(unittest.TestCase):
+    def test_ensure_normal_ignores_stale_periodic_status_before_transition(self):
+        initial_statuses = [
+            "t_us=1000000 state=NORMAL telem_age_us=10000 hb_age_us=10000",
+            "event=transition n=1 t_us=1510000 from=NORMAL to=FAILSAFE reason=TELEM_STALE",
+        ]
+
+        def on_send(b):
+            if b.sent_telemetry == 2:
+                b.statuses.append(
+                    "t_us=1600000 state=FAILSAFE telem_age_us=10000 hb_age_us=10000"
+                )
+            elif b.sent_telemetry == 4:
+                b.statuses.append(
+                    "event=transition n=2 t_us=2550000 from=FAILSAFE to=NORMAL reason=RECOVERY"
+                )
+            elif b.sent_telemetry == 5:
+                b.statuses.append(
+                    "t_us=2600000 state=NORMAL telem_age_us=10000 hb_age_us=10000"
+                )
+
+        bridge = _FakeBridge(initial_statuses, on_send=on_send)
+        target = RemoteTarget(bridge)
+        # Confirm the stale condition: RemoteTarget.state is still ST_NORMAL
+        # because the transition frame at index 1 does not update _state.
+        self.assertEqual(target.state, ngproto.ST_NORMAL)
+
+        session = MeasurementSession(bridge, target)
+        with mock.patch("host.tests.measure.time.sleep"):
+            resets = session.ensure_normal(max_wait_s=2.0)
+
+        self.assertEqual(resets, 0)
+        self.assertEqual(bridge.sent_telemetry, 5)
+        self.assertEqual(target.state, ngproto.ST_NORMAL)
+
+    def test_ensure_normal_times_out_when_only_stale_normal_exists(self):
+        bridge = _FakeBridge([
+            "t_us=1000000 state=NORMAL telem_age_us=10000 hb_age_us=10000",
+            "event=transition n=1 t_us=1510000 from=NORMAL to=FAILSAFE reason=TELEM_STALE",
+        ])
+        target = RemoteTarget(bridge)
+        session = MeasurementSession(bridge, target)
+        with mock.patch("host.tests.measure.time.sleep"):
+            with self.assertRaises(RuntimeError):
+                session.ensure_normal(max_wait_s=0.05)
+
+    def test_timeout_sample_records_last_three_statuses(self):
+        statuses = [
+            "t_us=1000000 state=FAILSAFE telem_age_us=510000",
+            "event=transition n=1 t_us=1500000 from=FAILSAFE to=NORMAL reason=RECOVERY",
+            "t_us=2000000 state=NORMAL telem_age_us=10000",
+            "t_us=2200000 state=NORMAL telem_age_us=10000",
+        ]
+        bridge = _FakeBridge(statuses)
+        target = RemoteTarget(bridge)
+        session = MeasurementSession(bridge, target)
+
+        with mock.patch.object(session, "wait_transition", return_value=(None, None)):
+            samples, resets = session.measure_telemetry_loss(1)
+
+        self.assertEqual(resets, 0)
+        self.assertEqual(len(samples), 1)
+        self.assertIsNone(samples[0]["value_us"])
+        self.assertEqual(samples[0]["reason"], "timeout")
+        self.assertEqual(samples[0]["last_status"], statuses[-3:])
+
+    def test_worker_crash_accepts_worker_crash_and_hb_stale(self):
+        rep_idx = [0]
+
+        def on_fault(b, name):
+            if name != "estimator_crash":
+                return
+            rep_idx[0] += 1
+            if rep_idx[0] == 1:
+                b.statuses.append(
+                    "event=transition n=10 t_us=2010000 from=NORMAL to=FAILSAFE reason=WORKER_CRASH"
+                )
+                b.statuses.append(
+                    f"t_us=2020000 state=FAILSAFE fault_id={FAULT_ID_EST_CRASH} fault_t_us=2000000"
+                )
+            else:
+                b.statuses.append(
+                    "event=transition n=11 t_us=3250000 from=NORMAL to=FAILSAFE reason=HB_STALE"
+                )
+                b.statuses.append(
+                    f"t_us=3260000 state=FAILSAFE fault_id={FAULT_ID_EST_CRASH} fault_t_us=3000000"
+                )
+
+        bridge = _FakeBridge(
+            ["t_us=1000000 state=NORMAL telem_age_us=10000 hb_age_us=10000"],
+            on_fault=on_fault,
+        )
+        target = RemoteTarget(bridge)
+        session = MeasurementSession(bridge, target)
+
+        with mock.patch.object(session, "_maybe_reset_before_supervisor_fault", return_value=0):
+            with mock.patch("host.tests.measure.time.sleep"):
+                samples, resets = session.measure_worker_crash(2)
+
+        self.assertEqual(resets, 0)
+        self.assertEqual(len(samples), 2)
+        self.assertEqual(samples[0]["value_us"], 10_000)
+        self.assertEqual(samples[0]["detected_by"], "WORKER_CRASH")
+        self.assertEqual(samples[1]["value_us"], 250_000)
+        self.assertEqual(samples[1]["detected_by"], "HB_STALE")
+        self.assertEqual(
+            compute_detected_by_counts(samples),
+            {"WORKER_CRASH": 1, "HB_STALE": 1},
+        )
+
+    def test_maybe_reset_before_supervisor_fault_threshold_one(self):
+        bridge_zero = _FakeBridge([
+            "t_us=1000000 state=NORMAL restarts=0 telem_age_us=10000 hb_age_us=10000"
+        ])
+        session_zero = MeasurementSession(bridge_zero, RemoteTarget(bridge_zero))
+        with mock.patch.object(session_zero, "ensure_normal", return_value=0) as ens:
+            session_zero._maybe_reset_before_supervisor_fault()
+        ens.assert_called_once_with(force_reset=False)
+
+        bridge_one = _FakeBridge([
+            "t_us=1000000 state=NORMAL restarts=1 telem_age_us=10000 hb_age_us=10000"
+        ])
+        session_one = MeasurementSession(bridge_one, RemoteTarget(bridge_one))
+        with mock.patch.object(session_one, "ensure_normal", return_value=1) as ens:
+            session_one._maybe_reset_before_supervisor_fault()
+        ens.assert_called_once_with(force_reset=True)
+
+        bridge_lockout = _FakeBridge([
+            "t_us=1000000 state=RECOVERY_LOCKOUT restarts=0 telem_age_us=10000 hb_age_us=10000"
+        ])
+        session_lockout = MeasurementSession(
+            bridge_lockout, RemoteTarget(bridge_lockout)
+        )
+        with mock.patch.object(session_lockout, "ensure_normal", return_value=1) as ens:
+            session_lockout._maybe_reset_before_supervisor_fault()
+        ens.assert_called_once_with(force_reset=True)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,14 @@ def _fmt_ms(value_ms):
     return f"{float(value_ms):.1f}"
 
 
+def _fmt_detected_by(metric_data):
+    counts = metric_data.get("detected_by_counts")
+    if not counts:
+        return "-"
+    parts = [f"{reason} {count}" for reason, count in counts.items() if count]
+    return ", ".join(parts) if parts else "-"
+
+
 def render_results(measurement, faults=None):
     """Render Markdown results report solely from parsed JSON dicts."""
     lines = ["# NavGuard Measurement Results", ""]
@@ -98,14 +106,22 @@ def render_results(measurement, faults=None):
             f"| {label} | {_fmt_int(baseline_lt.get(key))} | "
             f"{_fmt_int(stress_lt.get(key))} |"
         )
-    lines.append("")
+    lines.extend([
+        "",
+        "Execution time is reported in whole microseconds, so values below "
+        "1 us read `0`; release lateness is bounded by the system tick, "
+        "`ClockPeriod` 1 ms on this target "
+        "(`artifacts/target_tests/pidin_priorities.txt`), and is not a missed "
+        "deadline.",
+        "",
+    ])
 
     # 4. Latency table per metric and condition
     lines.extend([
         "## Detection Latencies",
         "",
-        "| Condition | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Condition | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Detected by |",
+        "|---|---|---:|---:|---:|---:|---:|---|",
     ])
     for cond_name, cond_data in conditions.items():
         metrics = cond_data.get("metrics", {})
@@ -117,16 +133,29 @@ def render_results(measurement, faults=None):
                 f"{_fmt_us_as_ms(stats.get('p50'))} | "
                 f"{_fmt_us_as_ms(stats.get('p95'))} | "
                 f"{_fmt_us_as_ms(stats.get('p99'))} | "
-                f"{_fmt_us_as_ms(stats.get('max'))} |"
+                f"{_fmt_us_as_ms(stats.get('max'))} | "
+                f"{_fmt_detected_by(metric_data)} |"
             )
-    lines.append("")
+    lines.extend([
+        "",
+        "Under equal-priority CPU load, process teardown of the crashed worker "
+        "runs at the worker's priority, so detection can fall back to the "
+        "heartbeat deadline; the safety island reaches FAILSAFE either way.",
+        "",
+    ])
 
     # 5. Fault suite table (optional)
     if faults is not None:
+        mode = faults.get("mode")
+        heading = (
+            f"## Fault Suite Results ({mode})"
+            if mode
+            else "## Fault Suite Results"
+        )
         lines.extend([
-            "## Fault Suite Results",
+            heading,
             "",
-            "| id | name | outcome | detect_ms | recovery_ms |",
+            "| id | name | outcome | host-observed detect (ms) | recovery, target clock (ms) |",
             "|---|---|---|---:|---:|",
         ])
         for row in faults.get("results", []):
@@ -136,7 +165,16 @@ def render_results(measurement, faults=None):
                 f"{_fmt_ms(row.get('detect_ms'))} | "
                 f"{_fmt_ms(row.get('recovery_ms'))} |"
             )
-        lines.append("")
+        lines.extend([
+            "",
+            "In remote mode, `host-observed detect (ms)` is measured on the "
+            "host from sending the fault to observing the result (including "
+            "network transit and 10 Hz `STATUS` sampling), whereas `recovery, "
+            "target clock (ms)` is measured on the target clock from "
+            "transition timestamps; see the Detection Latencies table above "
+            "for target-clock detection numbers.",
+            "",
+        ])
 
     # 6. Known limitations
     lines.extend([

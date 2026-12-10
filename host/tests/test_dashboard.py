@@ -3,6 +3,7 @@
 import http.client
 import json
 import re
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -70,6 +71,7 @@ def _read_sse_events(host, port, count=3, timeout=3.0):
 
 class DashboardTest(unittest.TestCase):
     def setUp(self):
+        self._tmp_runs_dir = tempfile.TemporaryDirectory()
         self.srv = DashboardServer(
             target_host="127.0.0.1",
             target_port=0,
@@ -77,22 +79,15 @@ class DashboardTest(unittest.TestCase):
             http_port=0,
             bridge_port=0,
             stand_in=True,
+            runs_dir=self._tmp_runs_dir.name,
         )
         self.srv.start()
         self.base_url = f"http://127.0.0.1:{self.srv.port}"
-        runs_dir = self.srv.flight_loop.runs_dir
-        self._preexisting_runs = (
-            set(p.name for p in runs_dir.iterdir()) if runs_dir.is_dir() else set()
-        )
 
     def tearDown(self):
-        runs_dir = self.srv.flight_loop.runs_dir
         self.srv.stop()
         self.assertFalse(self.srv.is_alive(), "dashboard threads still running")
-        if runs_dir.is_dir():
-            for p in runs_dir.iterdir():
-                if p.name not in self._preexisting_runs and p.is_file():
-                    p.unlink()
+        self._tmp_runs_dir.cleanup()
 
     def test_index_returns_200_with_state_element(self):
         with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
@@ -692,6 +687,60 @@ class DashboardTest(unittest.TestCase):
         for view_name in ("overview", "faults", "realtime", "map", "log"):
             self.assertIn(f'id="view-{view_name}"', body)
             self.assertIn(f'href="#{view_name}"', body)
+
+    def test_sse_source_recognizes_qnx_fake_and_unknown_target(self):
+        loop = self.srv.flight_loop
+        for status_text, expected_source in (
+            ("target=qnx state=NORMAL", "qnx"),
+            ("target=fake state=NORMAL", "dev-stand-in"),
+            ("state=NORMAL", "unknown-target"),
+        ):
+            with loop._lock:
+                loop.bridge.latest_status = status_text
+            snaps = _read_sse_events("127.0.0.1", self.srv.port, count=1, timeout=2.0)
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(snaps[0]["source"], expected_source)
+
+    def test_target_label_hides_address_in_sse_snapshots(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            srv = DashboardServer(
+                target_host="127.0.0.1",
+                target_port=0,
+                http_host="127.0.0.1",
+                http_port=0,
+                bridge_port=0,
+                stand_in=True,
+                runs_dir=tmp_dir,
+                target_label="Raspberry Pi 5",
+            )
+            srv.start()
+            try:
+                raw_addr = f"{srv.bridge.target_addr[0]}:{srv.bridge.target_addr[1]}"
+                snaps = _read_sse_events("127.0.0.1", srv.port, count=1, timeout=2.0)
+                self.assertEqual(len(snaps), 1)
+                snap = snaps[0]
+                self.assertEqual(snap["target_addr"], "Raspberry Pi 5")
+                self.assertTrue(snap.get("target_labeled"))
+                self.assertNotIn(raw_addr, json.dumps(snap))
+            finally:
+                srv.stop()
+
+    def test_runs_reads_header_and_last_line_without_full_scan(self):
+        runs_dir = self.srv.flight_loop.runs_dir
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        run_path = runs_dir / "fast_meta.jsonl"
+        header = json.dumps({"type": "header", "version": 1, "start_time": "2026-01-01T00:00:00Z"})
+        first = json.dumps({"uptime_ms": 1000, "state": {"name": "NORMAL"}})
+        middle = json.dumps({"uptime_ms": 3000, "pad": "x" * 100000})
+        last = json.dumps({"uptime_ms": 6500, "state": {"name": "NORMAL"}})
+        run_path.write_text(f"{header}\n{first}\n{middle}\n{last}\n", encoding="utf-8")
+
+        with urllib.request.urlopen(f"{self.base_url}/runs", timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+            body = json.loads(resp.read().decode("utf-8"))
+        entry = next(r for r in body["runs"] if r["name"] == "fast_meta.jsonl")
+        self.assertEqual(entry["start_time"], "2026-01-01T00:00:00Z")
+        self.assertEqual(entry["duration_s"], 5.5)
 
 
 if __name__ == "__main__":

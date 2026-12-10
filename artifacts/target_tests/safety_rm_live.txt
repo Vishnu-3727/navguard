@@ -1,5 +1,5 @@
 == startup
-safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=192.168.1.20:47911
+safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=<lan>:47911
 transition INIT -> FAILSAFE reason=TELEM_STALE t_ns=4175694002444
 == status INIT
 state=FAILSAFE fallback=HOLD worker_alive=1 restarts=0
@@ -30,9 +30,9 @@ ticks=428 misses=0 last_exec_ns=3000 max_exec_ns=5778 last_period_ns=10005000 mi
  4427807   2 ./safety_rm                   50f NANOSLEEP                                  
  4427807   3 ./safety_rm                   10r REPLY          147474                      
 == log
-safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=192.168.1.20:47911
+safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=<lan>:47911
 transition INIT -> FAILSAFE reason=TELEM_STALE t_ns=4175694002444
 transition FAILSAFE -> DEGRADED reason=NONE t_ns=4177704001870
 transition DEGRADED -> NORMAL reason=NONE t_ns=4178714001926
 transition NORMAL -> FAILSAFE reason=HB_STALE t_ns=4179194001537
-Connection to 192.168.1.20 closed.
+Connection to <lan> closed.

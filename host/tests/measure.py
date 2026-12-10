@@ -9,8 +9,8 @@ conditions (``baseline`` and ``cpu_stress``), collecting:
   - telemetry loss (``FAILSAFE`` / ``TELEM_STALE``, ``telem_age_us``)
   - heartbeat loss (``FAILSAFE`` / ``HB_STALE``, ``hb_age_us`` and
     ``t_us - fault_t_us`` when ``fault_id`` matches ``estimator_freeze``)
-  - worker crash (``FAILSAFE`` / ``WORKER_CRASH``, ``t_us - fault_t_us``
-    when ``fault_id`` matches ``estimator_crash``)
+  - worker crash (``FAILSAFE`` / ``WORKER_CRASH`` or ``HB_STALE``,
+    ``t_us - fault_t_us`` when ``fault_id`` matches ``estimator_crash``)
 
 All timing and latency numbers come exclusively from the target monotonic
 clock as reported in ``STATUS`` frames. Missing or timed-out samples are
@@ -105,6 +105,16 @@ def compute_stats(values):
     }
 
 
+def compute_detected_by_counts(samples):
+    """Count non-null ``detected_by`` reasons across worker-crash samples."""
+    counts = {}
+    for sample in samples:
+        reason = sample.get("detected_by")
+        if reason:
+            counts[reason] = counts.get(reason, 0) + 1
+    return counts
+
+
 def parse_loop_timing(pairs):
     """Extract loop timing fields from a periodic STATUS key-value dict."""
     return {key: _parse_int(pairs, key) for key in LOOP_TIMING_KEYS}
@@ -124,6 +134,7 @@ class MeasurementSession:
         self._t_origin = bridge.t_us
         self._mono_origin = time.monotonic_ns()
         self.t_us = bridge.t_us
+        self._last_transition_next_idx = 0
         self.target.keepalive = self.send_keepalive
 
     def _next_t_us(self):
@@ -172,9 +183,49 @@ class MeasurementSession:
             else:
                 time.sleep(min(POLL_STEP_S, max(0.0, deadline - now)))
 
+    def _is_fresh_normal(self):
+        """Return True iff the latest periodic STATUS is NORMAL and newer than
+        the most recent event=transition frame in ``bridge.statuses``."""
+        statuses = self.bridge.statuses
+        base = getattr(statuses, "base", 0)
+        items = (
+            statuses.slice_from(base)
+            if hasattr(statuses, "slice_from")
+            else list(statuses)
+        )
+        last_transition_idx = -1
+        last_periodic_idx = -1
+        last_periodic_state = None
+        for offset, raw in enumerate(items):
+            idx = base + offset
+            pairs = _parse_kv(raw)
+            if not pairs:
+                continue
+            if pairs.get("event") == "transition":
+                last_transition_idx = idx
+            elif is_periodic_status(pairs):
+                last_periodic_idx = idx
+                last_periodic_state = pairs.get("state")
+        return (
+            last_periodic_idx > last_transition_idx
+            and last_periodic_state == "NORMAL"
+        )
+
+    def _last_statuses(self, count=3):
+        """Return up to the last ``count`` status lines received."""
+        statuses = self.bridge.statuses
+        total = len(statuses)
+        base = getattr(statuses, "base", 0)
+        start = max(base, total - int(count))
+        if hasattr(statuses, "slice_from"):
+            return statuses.slice_from(start)
+        return list(statuses[start:])
+
     def ensure_normal(self, max_wait_s=NORMAL_TIMEOUT_S, force_reset=False):
         """Return target to NORMAL, issuing operator_reset if needed.
 
+        Only returns when a periodic STATUS received after the most recent
+        ``event=transition`` frame reports ``state=NORMAL``.
         Returns the number of operator resets performed (0 or 1).
         """
         resets = 0
@@ -183,9 +234,12 @@ class MeasurementSession:
             self.target.operator_reset()
             resets += 1
         deadline = time.monotonic() + float(max_wait_s)
-        while self.target.state != ST_NORMAL and time.monotonic() < deadline:
+        while not self._is_fresh_normal() and time.monotonic() < deadline:
+            if resets == 0 and self.target.state == ST_LOCKOUT:
+                self.target.operator_reset()
+                resets += 1
             self.healthy_step()
-        if self.target.state != ST_NORMAL:
+        if not self._is_fresh_normal():
             raise RuntimeError(
                 f"Target did not reach NORMAL within {max_wait_s:.1f}s "
                 f"(state={ngproto.state_name(self.target.state)})"
@@ -195,13 +249,20 @@ class MeasurementSession:
     def wait_transition(self, to_state_name, reason_name, start_idx,
                         timeout_s=DETECT_TIMEOUT_S, keep_telem=True):
         """Wait for a matching ``event=transition`` STATUS frame."""
+        reasons = (
+            {reason_name}
+            if isinstance(reason_name, str)
+            else set(reason_name)
+        )
         deadline = time.monotonic() + float(timeout_s)
-        idx = max(int(start_idx), self.bridge.statuses.base)
+        base = getattr(self.bridge.statuses, "base", 0)
+        idx = max(int(start_idx), base)
         last_send = time.monotonic()
         while True:
             total = len(self.bridge.statuses)
-            if idx < self.bridge.statuses.base:
-                idx = self.bridge.statuses.base
+            base = getattr(self.bridge.statuses, "base", 0)
+            if idx < base:
+                idx = base
             while idx < total:
                 raw = self.bridge.statuses[idx]
                 idx += 1
@@ -209,11 +270,13 @@ class MeasurementSession:
                 if (
                     pairs.get("event") == "transition"
                     and pairs.get("to") == to_state_name
-                    and pairs.get("reason") == reason_name
+                    and pairs.get("reason") in reasons
                 ):
+                    self._last_transition_next_idx = idx
                     return raw, pairs
             now = time.monotonic()
             if now >= deadline:
+                self._last_transition_next_idx = idx
                 return None, None
             if keep_telem and (now - last_send) >= KEEPALIVE_PERIOD_S:
                 self.send_keepalive()
@@ -225,12 +288,14 @@ class MeasurementSession:
                                   keep_telem=True):
         """Wait for the next periodic STATUS frame after ``start_idx``."""
         deadline = time.monotonic() + float(timeout_s)
-        idx = max(int(start_idx), self.bridge.statuses.base)
+        base = getattr(self.bridge.statuses, "base", 0)
+        idx = max(int(start_idx), base)
         last_send = time.monotonic()
         while True:
             total = len(self.bridge.statuses)
-            if idx < self.bridge.statuses.base:
-                idx = self.bridge.statuses.base
+            base = getattr(self.bridge.statuses, "base", 0)
+            if idx < base:
+                idx = base
             while idx < total:
                 raw = self.bridge.statuses[idx]
                 idx += 1
@@ -285,6 +350,7 @@ class MeasurementSession:
                     "value_us": None,
                     "reason": "timeout",
                     "raw": None,
+                    "last_status": self._last_statuses(3),
                 })
             else:
                 samples.append({
@@ -298,7 +364,7 @@ class MeasurementSession:
         self.target.refresh()
         need_reset = (
             self.target.state == ST_LOCKOUT
-            or (self.target.restarts_in_window or 0) >= 2
+            or (self.target.restarts_in_window or 0) >= 1
         )
         return self.ensure_normal(force_reset=need_reset)
 
@@ -316,24 +382,27 @@ class MeasurementSession:
                 timeout_s=DETECT_TIMEOUT_S, keep_telem=True,
             )
             if raw is None:
+                last_status = self._last_statuses(3)
                 hb_samples.append({
                     "rep": rep,
                     "value_us": None,
                     "reason": "timeout",
                     "raw": None,
+                    "last_status": last_status,
                 })
                 f2t_samples.append({
                     "rep": rep,
                     "value_us": None,
                     "reason": "timeout",
                     "raw": None,
+                    "last_status": last_status,
                 })
                 continue
 
             hb_age_us = _parse_int(pairs, "hb_age_us")
             tr_t_us = _parse_int(pairs, "t_us")
             _, periodic = self.wait_next_periodic_status(
-                len(self.bridge.statuses),
+                self._last_transition_next_idx,
                 timeout_s=STATUS_WAIT_S,
                 keep_telem=True,
             )
@@ -370,21 +439,24 @@ class MeasurementSession:
             start_idx = len(self.bridge.statuses)
             self.bridge.send_fault("estimator_crash")
             raw, pairs = self.wait_transition(
-                "FAILSAFE", "WORKER_CRASH", start_idx,
+                "FAILSAFE", ("WORKER_CRASH", "HB_STALE"), start_idx,
                 timeout_s=DETECT_TIMEOUT_S, keep_telem=True,
             )
             if raw is None:
                 samples.append({
                     "rep": rep,
                     "value_us": None,
+                    "detected_by": None,
                     "reason": "timeout",
                     "raw": None,
+                    "last_status": self._last_statuses(3),
                 })
                 continue
 
+            detected_by = pairs.get("reason")
             tr_t_us = _parse_int(pairs, "t_us")
             _, periodic = self.wait_next_periodic_status(
-                len(self.bridge.statuses),
+                self._last_transition_next_idx,
                 timeout_s=STATUS_WAIT_S,
                 keep_telem=True,
             )
@@ -402,6 +474,7 @@ class MeasurementSession:
             samples.append({
                 "rep": rep,
                 "value_us": value_us,
+                "detected_by": detected_by,
                 "raw": raw,
             })
         return samples, resets
@@ -442,6 +515,7 @@ class MeasurementSession:
             "worker_crash": {
                 "unit": "us",
                 "stats": compute_stats([s["value_us"] for s in crash_samples]),
+                "detected_by_counts": compute_detected_by_counts(crash_samples),
                 "samples": crash_samples,
             },
         }

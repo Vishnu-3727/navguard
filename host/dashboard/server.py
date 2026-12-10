@@ -30,13 +30,103 @@ _CONTENT_TYPES = {
 }
 
 
+def _normalize_source(source):
+    if not source:
+        return None
+    low = str(source).strip().lower()
+    if low in ("dev-stand-in", "fake") or "stand-in" in low:
+        return "dev-stand-in"
+    if low == "qnx" or low.startswith("qnx-"):
+        return source
+    if low == "unknown-target":
+        return "unknown-target"
+    return source
+
+
+def _prepare_snapshot(snap, target_label=None):
+    snap["source"] = _normalize_source(snap.get("source"))
+    if target_label:
+        raw_addr = snap.get("target_addr")
+        snap["target_addr"] = target_label
+        snap["target_labeled"] = True
+        if isinstance(raw_addr, str) and raw_addr:
+            for ev in snap.get("events", ()):
+                if isinstance(ev.get("text"), str) and raw_addr in ev["text"]:
+                    ev["text"] = ev["text"].replace(raw_addr, target_label)
+                if isinstance(ev.get("display"), str) and raw_addr in ev["display"]:
+                    ev["display"] = ev["display"].replace(raw_addr, target_label)
+    return snap
+
+
+def _read_run_metadata(path, stat):
+    start_time = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    first_uptime = None
+    last_uptime = None
+    try:
+        with path.open("rb") as f:
+            saw_first = False
+            for _ in range(5):
+                raw_line = f.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if not saw_first:
+                    saw_first = True
+                    if obj.get("type") == "header":
+                        if obj.get("start_time"):
+                            start_time = obj["start_time"]
+                        continue
+                up = obj.get("uptime_ms")
+                if isinstance(up, (int, float)):
+                    first_uptime = up
+                    break
+
+            file_size = stat.st_size
+            if file_size > 0:
+                tail_size = min(file_size, 65536)
+                while True:
+                    f.seek(file_size - tail_size, 0)
+                    data = f.read(tail_size).rstrip(b"\r\n \t")
+                    if not data:
+                        break
+                    nl = data.rfind(b"\n")
+                    if nl != -1 or tail_size >= file_size:
+                        last_bytes = data[nl + 1 :] if nl != -1 else data
+                        last_obj = json.loads(last_bytes.decode("utf-8", "replace"))
+                        if last_obj.get("type") != "header":
+                            up = last_obj.get("uptime_ms")
+                            if isinstance(up, (int, float)):
+                                last_uptime = up
+                        break
+                    tail_size = min(file_size, tail_size * 2)
+    except (OSError, ValueError, TypeError):
+        pass
+    duration_s = (
+        round(max(0.0, (last_uptime - first_uptime) / 1000.0), 1)
+        if first_uptime is not None and last_uptime is not None
+        else 0.0
+    )
+    return {
+        "name": path.name,
+        "start_time": start_time,
+        "duration_s": duration_s,
+        "size": stat.st_size,
+    }
+
+
 class _NavGuardHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, server_address, handler_cls, flight_loop, stop_event):
+    def __init__(self, server_address, handler_cls, flight_loop, stop_event, target_label=None):
         self.flight_loop = flight_loop
         self.stop_event = stop_event
+        self.target_label = target_label
         super().__init__(server_address, handler_cls)
 
     def handle_error(self, request, client_address):
@@ -86,45 +176,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        runs = []
-        for path in files:
-            stat = path.stat()
-            start_time = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).strftime(
-                "%Y-%m-%dT%H:%M:%SZ"
-            )
-            first_uptime = None
-            last_uptime = None
-            try:
-                with path.open("r", encoding="utf-8") as f:
-                    for idx, line in enumerate(f):
-                        line = line.strip()
-                        if not line:
-                            continue
-                        obj = json.loads(line)
-                        if idx == 0 and obj.get("type") == "header":
-                            if obj.get("start_time"):
-                                start_time = obj["start_time"]
-                            continue
-                        up = obj.get("uptime_ms")
-                        if isinstance(up, (int, float)):
-                            if first_uptime is None:
-                                first_uptime = up
-                            last_uptime = up
-            except (OSError, ValueError, TypeError):
-                pass
-            duration_s = (
-                round(max(0.0, (last_uptime - first_uptime) / 1000.0), 1)
-                if first_uptime is not None and last_uptime is not None
-                else 0.0
-            )
-            runs.append(
-                {
-                    "name": path.name,
-                    "start_time": start_time,
-                    "duration_s": duration_s,
-                    "size": stat.st_size,
-                }
-            )
+        runs = [_read_run_metadata(path, path.stat()) for path in files]
         self._send_json(HTTPStatus.OK, {"runs": runs})
 
     def _serve_run(self, raw_name):
@@ -258,8 +310,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
             stop_event = self.server.stop_event
             loop = self.server.flight_loop
+            target_label = self.server.target_label
             while not stop_event.is_set():
-                payload = json.dumps(loop.snapshot())
+                snap = _prepare_snapshot(loop.snapshot(), target_label=target_label)
+                payload = json.dumps(snap)
                 chunk = f"data: {payload}\n\n".encode("utf-8")
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -286,6 +340,7 @@ class DashboardServer:
         stand_in=False,
         seed=7,
         runs_dir=None,
+        target_label=None,
     ):
         self.target_host = target_host
         self.target_port = int(target_port)
@@ -294,6 +349,7 @@ class DashboardServer:
         self.bridge_port = int(bridge_port)
         self.stand_in = bool(stand_in)
         self.runs_dir = runs_dir
+        self.target_label = target_label
 
         self.target = None
         self.bridge = None
@@ -336,6 +392,7 @@ class DashboardServer:
             DashboardHandler,
             self.flight_loop,
             self._stop_event,
+            target_label=self.target_label,
         )
         self._http_thread = threading.Thread(
             target=self._httpd.serve_forever,
@@ -398,6 +455,11 @@ def main(argv=None):
         action="store_true",
         help="Start in-process DEV STAND-IN (not QNX) fake target on 127.0.0.1",
     )
+    parser.add_argument(
+        "--target-label",
+        default=None,
+        help="Optional display label for the target (default: host:port)",
+    )
     args = parser.parse_args(argv)
 
     target_host, target_port = args.target
@@ -407,6 +469,7 @@ def main(argv=None):
         http_host="0.0.0.0",
         http_port=args.port,
         stand_in=args.stand_in,
+        target_label=args.target_label,
     )
     srv.start()
     print(f"NavGuard dashboard listening on http://127.0.0.1:{srv.port}/", flush=True)

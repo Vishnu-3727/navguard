@@ -1418,21 +1418,35 @@
     el.procsGrid.replaceChildren(frag);
   }
 
+  function isStandInSource(src) {
+    const low = typeof src === "string" ? src.trim().toLowerCase() : "";
+    return low === "dev-stand-in" || low === "fake" || low.includes("stand-in");
+  }
+
+  function isQnxSource(src) {
+    const low = typeof src === "string" ? src.trim().toLowerCase() : "";
+    return low === "qnx" || low.startsWith("qnx-");
+  }
+
   function renderTopBar(liveSnap) {
     const data = liveSnap || {};
     const src = typeof data.source === "string" ? data.source : "";
-    const isStandIn = src.toLowerCase().includes("stand-in");
-    const isQnx = src.startsWith("qnx-");
+    const isStandIn = isStandInSource(src);
+    const isQnx = isQnxSource(src);
     if (isStandIn) {
       el.sourceChip.textContent = "DEV STAND-IN · not QNX";
       el.sourceChip.className = "source-chip mono is-dev";
       el.sourceChip.hidden = false;
     } else if (isQnx) {
-      el.sourceChip.textContent = `QNX 8.0 · ${src}`;
+      el.sourceChip.textContent = src.trim().toLowerCase() === "qnx" ? "QNX 8.0 target" : `QNX 8.0 · ${src}`;
       el.sourceChip.className = "source-chip mono is-qnx";
       el.sourceChip.hidden = false;
-    } else if (src) {
+    } else if (src === "unknown-target") {
       el.sourceChip.textContent = "unknown target";
+      el.sourceChip.className = "source-chip mono";
+      el.sourceChip.hidden = false;
+    } else if (src) {
+      el.sourceChip.textContent = src;
       el.sourceChip.className = "source-chip mono";
       el.sourceChip.hidden = false;
     } else {
@@ -1449,6 +1463,7 @@
     }
 
     el.topTarget.textContent = data.target_addr || data.source || EM_DASH;
+    el.topTarget.title = data.target_labeled ? "Target" : "Target address";
     const streams = data.streams || {};
     renderStreamPill(el.streamTelem, streams.telem);
     renderStreamPill(el.streamDecision, streams.decision);
@@ -1741,8 +1756,7 @@
 
   function render(snap) {
     renderTopBar(isReplaying ? lastLiveSnap : snap);
-    const src = typeof snap.source === "string" ? snap.source : "";
-    const isQnx = src.startsWith("qnx-");
+    const isQnx = isQnxSource(snap.source);
 
     currentStateName = (snap.state && snap.state.name) || null;
     lastSnap = snap;
