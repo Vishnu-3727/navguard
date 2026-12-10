@@ -178,6 +178,7 @@ FAULT_WORDS = (
     "operator_reset",
     "timing_reset",
     "safety_rm_crash",
+    "estimator_startup_hang",
 )
 
 

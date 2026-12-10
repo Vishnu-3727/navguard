@@ -1,0 +1,27 @@
+Guardian test on QNX 8.0 / Raspberry Pi 5, 2026-12-10: slay -s KILL supervisor while guardian, safety_rm and estimator run.
+Result: guardian respawned the supervisor 249 ms after the kill; the new supervisor adopted the running safety_rm and replaced the orphaned estimator; restart budget unchanged (restarts=0). FAILSAFE here only because no host telemetry was flowing.
+
+26382368 ./telemetry_rx                                                                   
+26382369 ./guardian                                                                       
+26394660 tmp/supervisor                                                                   
+26497050 tmp/safety_rm                                                                    
+26501145 tmp/estimator                                                                    
+== kill supervisor
+26382368 ./telemetry_rx                                                                   
+26382369 ./guardian                                                                       
+26497050 tmp/safety_rm                                                                    
+26562596 tmp/supervisor                                                                   
+26562597 tmp/estimator                                                                    
+state=FAILSAFE fallback=HOLD worker_alive=1 restarts=0
+Jan 01 13:00:20.341   navguard_supervisor.26394660           supervisor      0  spawned estimator /tmp/estimator pid=26492953
+Jan 01 13:00:26.541   navguard_supervisor.26394660           supervisor      0  spawned safety_rm /tmp/safety_rm pid=26497050
+Jan 01 13:00:26.562    navguard_estimator.26492953            estimator      0  reconnected to /dev/navguard/control
+Jan 01 13:00:29.741   navguard_supervisor.26394660           supervisor      0  stalled worker pid=26492953 (hb expired), sending SIGKILL
+Jan 01 13:00:29.991   navguard_supervisor.26394660           supervisor      0  spawned estimator /tmp/estimator pid=26501145
+Jan 01 13:00:41.139     navguard_guardian.26382369             guardian      0  supervisor pid=26394660 killed by signal 9
+Jan 01 13:00:41.139     navguard_guardian.26382369             guardian      0  scheduling supervisor respawn in 200 ms (respawns_60s=1 total=1)
+Jan 01 13:00:41.388     navguard_guardian.26382369             guardian      0  spawned supervisor /tmp/supervisor pid=26562596
+Jan 01 13:00:41.388   navguard_supervisor.26562596           supervisor      0  /dev/navguard/control already exists; adopting safety_rm pid=26497050 (not owned)
+Jan 01 13:00:41.388   navguard_supervisor.26562596           supervisor      0  killing existing navguard_estimator holder pid=26501145 before spawn
+Jan 01 13:00:41.389   navguard_supervisor.26562596           supervisor      0  spawned estimator /tmp/estimator pid=26562597
+Jan 01 13:00:41.439   navguard_supervisor.26562596           supervisor      0  connected to guardian navguard_guardian (coid=1073741829)

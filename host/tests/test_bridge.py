@@ -1,7 +1,9 @@
 """Task 8: bridge, dev stand-in and fault runner on localhost UDP."""
 
+import socket
 import threading
 import unittest
+from unittest import mock
 
 from host import ngproto
 from host.ngproto import (
@@ -9,12 +11,15 @@ from host.ngproto import (
     ACT_PASS,
     Proposal,
     R_NONFINITE,
+    ST_DEGRADED,
+    ST_FAILSAFE,
     ST_NORMAL,
     Telemetry,
 )
 from host.bridge.qnx_bridge import BoundedHistory, QnxBridge
 from host.dev.fake_target import DEV_BANNER, FakeTarget
 from host.tests import fault_runner
+from host.tests.remote_target import RemoteTarget
 
 HOST = "127.0.0.1"
 TARGET_PORT = 47910
@@ -146,16 +151,22 @@ class BridgeCase(unittest.TestCase):
 
     def test_fault_runner_labels_from_status(self):
         results = fault_runner.run_faults(self.bridge, self.target)
-        self.assertEqual(len(results), 19)
+        self.assertEqual(len(results), 20)
         ids = [r["id"] for r in results]
-        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 20)])
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 21)])
+        counter_ids = {"F08", "F09", "F10", "F15", "F16", "F17", "F18"}
         for result in results:
             self.assertEqual(result["target"], "dev-stand-in")
             self.assertIn(result["outcome"], ("pass", "fail", "inconclusive"))
             self.assertIn("detect_ms", result)
             self.assertIn("recovery_ms", result)
+            if result["id"] in counter_ids:
+                self.assertEqual(result["detect_ms"], "n/a (counter)")
+                self.assertIn("detect=n/a (counter)", result["observed"]["detail"])
+            else:
+                self.assertIsInstance(result["detect_ms"], float)
         by_id = {r["id"]: r for r in results}
-        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19"):
+        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19", "F20"):
             self.assertEqual(by_id[fault_id]["outcome"], "pass", fault_id)
         self.assertEqual(
             [r["id"] for r in results if r["outcome"] == "pass"], ids
@@ -173,16 +184,146 @@ class BridgeCase(unittest.TestCase):
         self.assertTrue(res["recovery"]["ok"])
         self.assertLessEqual(res["recovery_ms"], 6000.0)
 
+    def test_f20_worker_hang_restart_passes_on_stand_in(self):
+        self.assertIn("estimator_startup_hang", ngproto.FAULT_WORDS)
+        f20 = [f for f in fault_runner.FAULTS if f.id == "F20"]
+        self.assertEqual(len(f20), 1)
+        results = fault_runner.run_faults(self.bridge, self.target, faults=f20)
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res["id"], "F20")
+        self.assertEqual(res["outcome"], "pass", res)
+        self.assertEqual(res["observed"]["state"], "FAILSAFE")
+        self.assertEqual(res["observed"]["action"], "HOLD")
+        self.assertEqual(res["observed"]["reason"], "HB_STALE")
+        self.assertTrue(res["recovery"]["ok"])
+        self.assertIn("restarts=0->1", res["observed"]["detail"])
+        self.assertIsInstance(res.get("first_healthy_status_ms"), float)
+        self.assertGreaterEqual(res["first_healthy_status_ms"], 600.0)
+        self.assertLessEqual(res["recovery_ms"], 6000.0)
+
+    def test_estimator_startup_hang_stand_in_hb_stale_kill_and_respawn(self):
+        self.warm()
+        self.assertTrue(self.target.worker_alive)
+        self.assertEqual(self.target.restarts_in_window, 0)
+
+        t0 = self.t_us
+        self.bridge.send_fault("estimator_startup_hang", t_us=t0)
+
+        # Even when proposals arrive, heartbeat must stay frozen until respawn.
+        for step_ms in (100, 200, 300):
+            self.t_us = t0 + step_ms * 1000
+            self.bridge.send_telemetry(
+                Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                          flight_mode=ngproto.MODE_MISSION),
+                t_us=self.t_us,
+            )
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+
+        self.assertTrue(
+            self.target.wait_until(
+                lambda: self.target.state == ngproto.ST_FAILSAFE, timeout=TIMEOUT
+            ),
+            "hung worker did not trigger FAILSAFE/HB_STALE",
+        )
+        self.assertEqual(self.target.last_transition.reason, ngproto.R_HB_STALE)
+        self.assertTrue(self.target.worker_alive)
+
+        # The supervisor kills the worker once its last heartbeat (t0) is more
+        # than 400 ms old, then respawns it 200 ms after the kill.
+        self.t_us = t0 + 500_000
+        self.bridge.send_telemetry(
+            Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                      flight_mode=ngproto.MODE_MISSION),
+            t_us=self.t_us,
+        )
+        self.assertTrue(
+            self.target.wait_until(lambda: not self.target.worker_alive, timeout=TIMEOUT),
+            "supervisor did not kill hung worker after 400 ms",
+        )
+
+        self.t_us = t0 + 700_000
+        self.bridge.send_telemetry(
+            Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                      flight_mode=ngproto.MODE_MISSION),
+            t_us=self.t_us,
+        )
+        self.assertTrue(
+            self.target.wait_until(
+                lambda: self.target.worker_alive and self.target.restarts_in_window == 1,
+                timeout=TIMEOUT,
+            ),
+            "supervisor did not respawn worker and increment restarts to 1",
+        )
+
+        # Healthy ticks bring the state back to NORMAL.
+        self.warm(ticks=25, require_normal=True)
+        self.assertEqual(self.target.state, ST_NORMAL)
+
+    def test_remote_detect_ms_measured_from_host_monotonic_before_inject(self):
+        class _RemoteStub:
+            is_remote = True
+            keepalive = None
+            state = ST_NORMAL
+            restarts_in_window = 0
+            transition_count = 0
+            transitions = []
+            last_telem_us = None
+
+            def refresh(self):
+                pass
+
+            def set_worker_alive(self, alive):
+                pass
+
+            def set_restarts(self, count, step_fn=None):
+                pass
+
+        stub = _RemoteStub()
+        runner = fault_runner.FaultRunner(self.bridge, target=stub)
+        f05 = next(f for f in fault_runner.FAULTS if f.id == "F05")
+        fake_dec = ngproto.Decision(
+            state=ST_NORMAL, action=ACT_HOLD, reason=R_NONFINITE, loop_seq=1
+        )
+        # Simulated host monotonic clock advances 17.5 ms between inject and detect,
+        # while runner.t_us stays constant (the scenario that used to yield 0.0 ms).
+        mono_ns_ticks = iter([
+            1_000_000_000,  # tick()
+            2_000_000_000,  # inject_mono_ns immediately before send_fault
+            2_017_500_000,  # detect_mono_ns when decision arrives
+            2_020_000_000,  # extra fallback calls if any
+            2_025_000_000,
+        ])
+        with mock.patch.object(
+            fault_runner.time, "monotonic_ns", side_effect=lambda: next(mono_ns_ticks, 2_030_000_000)
+        ), mock.patch.object(
+            runner, "_detect_decision",
+            return_value={
+                "transition": None,
+                "decision": fake_dec,
+                "detect_mono_ns": 2_017_500_000,
+            },
+        ), mock.patch.object(
+            runner, "_recover",
+            return_value={"required": "no state change", "ok": True, "recovery_ms": 0.0, "detail": "ok"},
+        ):
+            observed = runner.execute(f05)
+            evaluated = runner.evaluate(f05, observed)
+
+        self.assertAlmostEqual(evaluated["detect_ms"], 17.5, places=3)
+        self.assertIn("detect=18 ms (host-observed)", evaluated["observed"]["detail"])
+
     def test_label_option_is_not_accepted(self):
         with self.assertRaises(SystemExit):
             fault_runner.main(["--dry-list", "--label", "lies"])
 
-    def test_dry_list_prints_f01_to_f19(self):
+    def test_dry_list_prints_f01_to_f20(self):
         text = fault_runner.format_dry_list()
-        for i in range(1, 20):
+        for i in range(1, 21):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
         self.assertIn("SIGKILLs safety_rm", text)
+        self.assertIn("hung worker fails heartbeat", text)
 
     def test_concurrent_send_proposal_unique_seqs(self):
         barrier = threading.Barrier(2)
@@ -269,6 +410,200 @@ class FaultRunnerMainCase(unittest.TestCase):
         # Covers the CLI path (banner, target setup, report) that
         # run_faults() tests skip; a lost import once broke it.
         self.assertEqual(fault_runner.main(["--only", "F16"]), 0)
+
+
+class RemoteF20Case(unittest.TestCase):
+    def test_f20_remote_detects_hb_stale_respawn_and_recovery_after_rm_restart(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.bind((HOST, 0))
+        sock.settimeout(0.05)
+        target_port = sock.getsockname()[1]
+
+        bridge = QnxBridge(
+            target_host=HOST,
+            target_port=target_port,
+            bind_host=HOST,
+            listen_port=0,
+        )
+        bridge.start()
+        target = RemoteTarget(bridge)
+        stop = threading.Event()
+        responder_errors = []
+
+        # Seed transitions n=1..4 from before an F19 safety_rm restart, then
+        # n=1 from the restarted safety_rm (INIT -> NORMAL) at a higher t_us.
+        pre_statuses = [
+            "event=transition n=1 from=INIT to=NORMAL reason=NONE t_us=1000000",
+            "event=transition n=2 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=2000000",
+            "event=transition n=3 from=FAILSAFE to=DEGRADED reason=NONE t_us=3500000",
+            "event=transition n=4 from=DEGRADED to=NORMAL reason=NONE t_us=4600000",
+            "event=transition n=1 from=INIT to=NORMAL reason=NONE t_us=10000000",
+            "target=qnx state=NORMAL gps=95 conf=95 est=0 worker_alive=1 "
+            "restarts=0 hb_age_ms=10 t_us=10100000",
+        ]
+        for idx, text in enumerate(pre_statuses, start=1):
+            bridge._dispatch(
+                ngproto.encode_variable(
+                    ngproto.MSG_STATUS, idx, 10_100_000, text.encode("utf-8")
+                )
+            )
+        bridge._dispatch(
+            ngproto.encode_decision(
+                1,
+                10_100_000,
+                ngproto.Decision(
+                    state=ST_NORMAL,
+                    action=ACT_PASS,
+                    reason=ngproto.R_NONE,
+                    loop_seq=1,
+                ),
+            )
+        )
+        target.refresh()
+        self.assertEqual(target.transition_count, 5)
+        self.assertEqual(target.state, ST_NORMAL)
+
+        def responder():
+            status_seq = 100
+            dec_seq = 100
+            loop_seq = 100
+            phase = "warmup"
+            cur_state = ST_NORMAL
+            respawn_sent = False
+            degraded_sent = False
+            normal_sent = False
+
+            def send_status(text, t_us):
+                nonlocal status_seq
+                status_seq += 1
+                frame = ngproto.encode_variable(
+                    ngproto.MSG_STATUS, status_seq, t_us, text.encode("utf-8")
+                )
+                sock.sendto(frame, bridge.bind_addr)
+
+            def send_decision(state, action, reason, t_us):
+                nonlocal dec_seq, loop_seq
+                dec_seq += 1
+                loop_seq += 1
+                frame = ngproto.encode_decision(
+                    dec_seq,
+                    t_us,
+                    ngproto.Decision(
+                        state=state,
+                        action=action,
+                        reason=reason,
+                        loop_seq=loop_seq,
+                    ),
+                )
+                sock.sendto(frame, bridge.bind_addr)
+
+            try:
+                while not stop.is_set():
+                    try:
+                        data, _ = sock.recvfrom(65535)
+                    except socket.timeout:
+                        continue
+                    except OSError:
+                        break
+                    hdr, payload = ngproto.decode(data)
+                    if hdr.msg_type == ngproto.MSG_FAULT:
+                        cmd = payload.decode("utf-8", "replace").strip()
+                        if cmd == "estimator_startup_hang":
+                            phase = "hang"
+                            cur_state = ST_FAILSAFE
+                            send_status(
+                                "event=transition n=2 from=NORMAL to=FAILSAFE "
+                                "reason=HB_STALE t_us=20262000",
+                                20_262_000,
+                            )
+                            send_decision(
+                                ST_FAILSAFE, ACT_HOLD, ngproto.R_STATE, 20_262_000
+                            )
+                        elif cmd == "operator_reset":
+                            cur_state = ST_NORMAL
+                            send_status(
+                                "target=qnx state=NORMAL gps=95 conf=95 est=0 "
+                                "worker_alive=1 restarts=0 hb_age_ms=10 t_us=23000000",
+                                23_000_000,
+                            )
+                    elif hdr.msg_type == ngproto.MSG_TELEMETRY:
+                        if phase == "hang" and not respawn_sent:
+                            respawn_sent = True
+                            send_status(
+                                "target=qnx state=FAILSAFE gps=95 conf=95 est=0 "
+                                "worker_alive=1 restarts=1 hb_age_ms=20 "
+                                "fault_t_us=20000000 fault_id=12 t_us=20807700",
+                                20_807_700,
+                            )
+                    elif hdr.msg_type == ngproto.MSG_PROPOSAL:
+                        if phase == "hang" and respawn_sent and not degraded_sent:
+                            degraded_sent = True
+                            cur_state = ST_DEGRADED
+                            send_status(
+                                "event=transition n=3 from=FAILSAFE to=DEGRADED "
+                                "reason=NONE t_us=21732000",
+                                21_732_000,
+                            )
+                            send_decision(
+                                ST_DEGRADED,
+                                ngproto.ACT_CLAMP,
+                                ngproto.R_NONE,
+                                21_732_000,
+                            )
+                        elif phase == "hang" and degraded_sent and not normal_sent:
+                            normal_sent = True
+                            cur_state = ST_NORMAL
+                            send_status(
+                                "event=transition n=4 from=DEGRADED to=NORMAL "
+                                "reason=NONE t_us=22740000",
+                                22_740_000,
+                            )
+                            send_decision(
+                                ST_NORMAL, ACT_PASS, ngproto.R_NONE, 22_740_000
+                            )
+                        else:
+                            act = (
+                                ACT_PASS
+                                if cur_state == ST_NORMAL
+                                else (
+                                    ngproto.ACT_CLAMP
+                                    if cur_state == ST_DEGRADED
+                                    else ACT_HOLD
+                                )
+                            )
+                            rsn = (
+                                ngproto.R_STATE
+                                if cur_state == ST_FAILSAFE
+                                else ngproto.R_NONE
+                            )
+                            send_decision(cur_state, act, rsn, 20_000_000)
+            except Exception as exc:  # pragma: no cover - failure path
+                responder_errors.append(exc)
+
+        thread = threading.Thread(target=responder, daemon=True)
+        thread.start()
+        try:
+            f20 = next(f for f in fault_runner.FAULTS if f.id == "F20")
+            results = fault_runner.run_faults(bridge, target=target, faults=[f20])
+        finally:
+            stop.set()
+            thread.join(timeout=TIMEOUT)
+            bridge.stop()
+            sock.close()
+
+        self.assertEqual(responder_errors, [])
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res["id"], "F20")
+        self.assertEqual(res["outcome"], "pass", res)
+        self.assertEqual(res["observed"]["state"], "FAILSAFE")
+        self.assertEqual(res["observed"]["action"], "HOLD")
+        self.assertEqual(res["observed"]["reason"], "HB_STALE")
+        self.assertIn("restarts=0->1", res["observed"]["detail"])
+        self.assertIn("(target-clock)", res["observed"]["detail"])
+        self.assertAlmostEqual(res["first_healthy_status_ms"], 807.7, places=1)
+        self.assertTrue(res["recovery"]["ok"], res["recovery"])
+        self.assertEqual(res["recovery"]["path"], ["DEGRADED", "NORMAL"])
 
 
 if __name__ == "__main__":

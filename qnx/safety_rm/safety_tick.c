@@ -104,6 +104,7 @@ void ng_timing_record(ng_timing_t *t, uint64_t period_ns,
         return;
 
     t->ticks++;
+    t->window_ticks++;
     if (lateness_ns > NG_LOOP_PERIOD_NS ||
         exec_ns > NG_LOOP_PERIOD_NS - lateness_ns) {
         t->misses++;

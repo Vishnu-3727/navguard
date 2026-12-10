@@ -23,6 +23,7 @@ EXPECTED_FAULT_CODES = [
     ("comm_interrupt", "F11"),
     ("worker_restart", "F14"),
     ("safety_rm_crash", "F19"),
+    ("estimator_startup_hang", "F20"),
 ]
 
 REQUIRED_KEYS = (

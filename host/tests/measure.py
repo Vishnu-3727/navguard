@@ -60,7 +60,10 @@ LOOP_TIMING_KEYS = (
     "max_per_us",
     "max_late_us",
     "max_exec_us",
+    "max_exec_ns",
     "p99_exec_us",
+    "p99_exec_ns",
+    "window_ticks",
     "loop_seq",
 )
 
@@ -550,19 +553,20 @@ def print_summary(document):
         f"window={document['window_s']}s"
     )
     print(
-        f"{'condition':<12} {'misses':>7} {'min_per':>9} {'max_per':>9} "
-        f"{'max_late':>9} {'p99_exec':>9} {'max_exec':>9}"
+        f"{'condition':<12} {'misses':>7} {'window':>8} {'min_per':>9} {'max_per':>9} "
+        f"{'max_late':>9} {'p99_ns':>9} {'max_ns':>9}"
     )
     for cond, cdata in document["conditions"].items():
         lt = cdata["loop_timing"]
         print(
             f"{cond:<12} "
             f"{str(lt.get('misses')):>7} "
+            f"{str(lt.get('window_ticks')):>8} "
             f"{str(lt.get('min_per_us')):>9} "
             f"{str(lt.get('max_per_us')):>9} "
             f"{str(lt.get('max_late_us')):>9} "
-            f"{str(lt.get('p99_exec_us')):>9} "
-            f"{str(lt.get('max_exec_us')):>9}"
+            f"{str(lt.get('p99_exec_ns')):>9} "
+            f"{str(lt.get('max_exec_ns')):>9}"
         )
     print(
         f"\n{'condition':<12} {'metric':<34} {'n':>4} "

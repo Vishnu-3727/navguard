@@ -40,6 +40,7 @@ typedef struct {
     uint64_t late_hist[6]; /* <100, 100-249, 250-499, 500-749, 750-999, >=1000 us */
     uint32_t ring[NG_TIMING_RING_LEN]; /* exec times in ns, saturated at UINT32_MAX */
     uint32_t ring_head;
+    uint64_t window_ticks; /* ticks since last NG_DCMD_RESET_TIMING */
 } ng_timing_t;
 
 /*

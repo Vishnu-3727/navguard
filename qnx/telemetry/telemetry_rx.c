@@ -670,6 +670,9 @@ static void *rx_thread(void *arg)
             } else if (strcmp(word, "estimator_crash") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_EST_CRASH;
                 send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_CRASH, word);
+            } else if (strcmp(word, "estimator_startup_hang") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_EST_STARTUP_HANG;
+                send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_STARTUP_HANG, word);
             } else if (strcmp(word, "estimator_nan") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_EST_NAN;
                 send_ipc_cmd(&est_coid, NG_EST_NAME, NG_CMD_EST_NAN, word);

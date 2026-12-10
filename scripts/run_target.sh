@@ -7,14 +7,14 @@ cd -- "$SCRIPT_DIR"
 # Runs on the QNX target as root from /tmp (or any directory).
 # Usage: ./run_target.sh start|stop|status
 
-PROCS="safety_rm telemetry_rx supervisor estimator cpu_hog"
+PROCS="guardian safety_rm telemetry_rx supervisor estimator cpu_hog"
 
 is_running() {
     pidin -p "$1" 2>/dev/null | grep -q "$1"
 }
 
 cmd_start() {
-    for p in safety_rm telemetry_rx supervisor estimator; do
+    for p in guardian safety_rm telemetry_rx supervisor estimator; do
         if is_running "$p"; then
             echo "NavGuard already running ($p is active)."
             exit 0
@@ -24,11 +24,13 @@ cmd_start() {
     ./telemetry_rx -K > /tmp/telemetry_rx.log 2>&1 &
     rx_pid=$!
 
-    ./supervisor > /tmp/supervisor.log 2>&1 &
-    sup_pid=$!
+    # The guardian spawns the supervisor, which spawns safety_rm and the
+    # estimator; "$PWD/supervisor" matches the binary next to this script.
+    ./guardian -s "$PWD/supervisor" > /tmp/guardian.log 2>&1 &
+    gd_pid=$!
 
     i=0
-    while [ "$i" -lt 4 ]; do
+    while [ "$i" -lt 5 ]; do
         if [ -e /dev/navguard/control ]; then
             break
         fi
@@ -37,15 +39,16 @@ cmd_start() {
     done
 
     if [ ! -e /dev/navguard/control ]; then
-        echo "error: /dev/navguard/control did not appear within 4 s" >&2
+        echo "error: /dev/navguard/control did not appear within 5 s" >&2
         exit 1
     fi
 
-    echo "started: supervisor=$sup_pid telemetry_rx=$rx_pid"
+    echo "started: guardian=$gd_pid telemetry_rx=$rx_pid"
 }
 
 cmd_stop() {
-    for p in supervisor telemetry_rx safety_rm estimator cpu_hog; do
+    # guardian first so it cannot respawn the supervisor we are about to slay.
+    for p in guardian supervisor telemetry_rx safety_rm estimator cpu_hog; do
         slay -f "$p" >/dev/null 2>&1 || true
     done
     echo "stopped NavGuard processes"

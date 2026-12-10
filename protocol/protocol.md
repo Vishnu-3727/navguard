@@ -125,13 +125,16 @@ A STATUS payload is a single line of space-separated `key=value` pairs (under 64
 | `fault_rx` | Received `NG_MSG_FAULT` frames |
 | `transitions` | Total state transitions |
 | `misses` | Safety loop deadline misses |
+| `window_ticks` | Number of safety loop ticks since the last `NG_DCMD_RESET_TIMING` (reset to `0` there) |
 | `ring_drops` | Decision event ring drops (non-blocking SPSC overflow count) |
 | `max_exec_us` | Maximum safety loop execution time in microseconds |
+| `max_exec_ns` | Maximum safety loop execution time in nanoseconds |
 | `t_us` | Sender `CLOCK_MONOTONIC` timestamp in microseconds |
 | `min_per_us` | Minimum safety loop period in microseconds (`0` until 2nd tick) |
 | `max_per_us` | Maximum safety loop period in microseconds (`0` until 2nd tick) |
 | `max_late_us` | Maximum safety loop release lateness in microseconds |
 | `p99_exec_us` | 99th-percentile safety loop execution time over the 256-sample exec ring in microseconds |
+| `p99_exec_ns` | 99th-percentile safety loop execution time over the 256-sample exec ring in nanoseconds |
 | `fault_t_us` | Target `CLOCK_MONOTONIC` timestamp (microseconds) when `telemetry_rx` received the most recent `NG_MSG_FAULT` frame (`0` if none) |
 | `fault_id` | Numeric fault word ID (`NG_FAULT_ID_*` in `ng_devctl.h`) of the most recent `NG_MSG_FAULT` frame (`0` if none/unknown) |
 | `late_hist` | Six comma-separated release lateness bucket counts in microseconds (`<100`, `100-249`, `250-499`, `500-749`, `750-999`, `>=1000`) |

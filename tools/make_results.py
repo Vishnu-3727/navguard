@@ -13,13 +13,14 @@ import sys
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "docs" / "RESULTS.md"
 
 LOOP_TIMING_ROWS = (
-    ("loop_seq", "Loop ticks (`loop_seq`)"),
+    ("window_ticks", "Window ticks since timing reset (`window_ticks`)"),
+    ("loop_seq", "Lifetime loop_seq (`loop_seq`)"),
     ("misses", "Deadline misses (`misses`)"),
     ("min_per_us", "Min period (`min_per_us`, us)"),
     ("max_per_us", "Max period (`max_per_us`, us)"),
     ("max_late_us", "Max release lateness (`max_late_us`, us)"),
-    ("max_exec_us", "Max execution time (`max_exec_us`, us)"),
-    ("p99_exec_us", "p99 execution time (`p99_exec_us`, us)"),
+    ("max_exec_ns", "Max execution time (`max_exec_ns`, ns)"),
+    ("p99_exec_ns", "p99 execution time (`p99_exec_ns`, ns)"),
 )
 
 
@@ -35,10 +36,24 @@ def _fmt_us_as_ms(value_us):
     return f"{float(value_us) / 1000.0:.1f}"
 
 
+COUNTER_FAULT_IDS = frozenset(("F08", "F09", "F10", "F15", "F16", "F17", "F18"))
+
+
 def _fmt_ms(value_ms):
     if value_ms is None:
         return "N/A"
     return f"{float(value_ms):.1f}"
+
+
+def _fmt_detect_ms(row):
+    value_ms = row.get("detect_ms")
+    if (
+        row.get("reason_source") == "counter"
+        or row.get("id") in COUNTER_FAULT_IDS
+        or isinstance(value_ms, str)
+    ):
+        return "n/a"
+    return _fmt_ms(value_ms)
 
 
 def _fmt_detected_by(metric_data):
@@ -111,8 +126,9 @@ def render_results(measurement, faults=None, trace=None):
     late_max = _fmt_int(max(late)) if late else "n/a"
     lines.extend([
         "",
-        "Execution time is reported in whole microseconds, so values below "
-        f"1 us read `0`; the measured maximum release lateness was {late_max} us, below "
+        "Execution time is reported in nanoseconds (and also in whole microseconds in "
+        f"STATUS for compatibility), so sub-microsecond execution is visible; the measured "
+        f"maximum release lateness was {late_max} us, below "
         "the 1 ms system tick (`ClockPeriod` 1 ms on this target, "
         "`artifacts/target_tests/pidin_priorities.txt`), and is not a missed "
         "deadline.",
@@ -165,7 +181,7 @@ def render_results(measurement, faults=None, trace=None):
             lines.append(
                 f"| `{row.get('id', '')}` | `{row.get('name', '')}` | "
                 f"`{row.get('outcome', '')}` | "
-                f"{_fmt_ms(row.get('detect_ms'))} | "
+                f"{_fmt_detect_ms(row)} | "
                 f"{_fmt_ms(row.get('recovery_ms'))} |"
             )
         lines.extend([

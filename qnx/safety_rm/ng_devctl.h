@@ -37,6 +37,7 @@ typedef struct {
     uint32_t proposals_rejected;
     uint32_t telem_accepted;
     uint32_t transitions;
+    int32_t  pid;             /* safety_rm pid, for supervisor adoption */
 } ng_rm_status_t;
 
 typedef struct {
@@ -79,6 +80,7 @@ typedef struct {
     uint64_t max_lateness_ns;
     uint32_t p50_exec_ns;
     uint32_t p99_exec_ns;
+    uint64_t window_ticks;
 } ng_rm_timing_t;
 
 typedef struct {

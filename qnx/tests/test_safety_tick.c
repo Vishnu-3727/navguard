@@ -183,6 +183,7 @@ static void test_timing_record(void)
     /* First tick: period 0 ignored in min/max; lateness+exec == 10 ms -> not a miss. */
     ng_timing_record(&tm, 0u, NG_MS_TO_NS(4u), NG_MS_TO_NS(6u));
     NG_CHECK(tm.ticks == 1u);
+    NG_CHECK(tm.window_ticks == 1u);
     NG_CHECK(tm.misses == 0u);
     NG_CHECK(tm.min_period_ns == 0u);
     NG_CHECK(tm.max_period_ns == 0u);
@@ -190,6 +191,7 @@ static void test_timing_record(void)
     /* Second tick: lateness+exec > 10 ms -> miss; period counted in min/max. */
     ng_timing_record(&tm, NG_MS_TO_NS(10u), NG_MS_TO_NS(5u), NG_MS_TO_NS(5u) + 1u);
     NG_CHECK(tm.ticks == 2u);
+    NG_CHECK(tm.window_ticks == 2u);
     NG_CHECK(tm.misses == 1u);
     NG_CHECK(tm.min_period_ns == NG_MS_TO_NS(10u));
     NG_CHECK(tm.max_period_ns == NG_MS_TO_NS(10u));
@@ -197,6 +199,7 @@ static void test_timing_record(void)
     /* Re-initialising clears all counters and min/max fields. */
     ng_timing_init(&tm);
     NG_CHECK(tm.ticks == 0u);
+    NG_CHECK(tm.window_ticks == 0u);
     NG_CHECK(tm.misses == 0u);
     NG_CHECK(tm.min_period_ns == 0u);
     NG_CHECK(tm.max_period_ns == 0u);

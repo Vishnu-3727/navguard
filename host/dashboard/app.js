@@ -30,6 +30,7 @@
     "comm_interrupt",
     "worker_restart",
     "safety_rm_crash",
+    "estimator_startup_hang",
   ];
 
   const FAULT_CODES = {
@@ -44,6 +45,7 @@
     comm_interrupt: "F11",
     worker_restart: "F14",
     safety_rm_crash: "F19",
+    estimator_startup_hang: "F20",
   };
 
   const FAULT_LABELS = {
@@ -58,6 +60,7 @@
     comm_interrupt: "comm drop",
     worker_restart: "wkr restart",
     safety_rm_crash: "safety_rm crash",
+    estimator_startup_hang: "wkr hang",
   };
 
   const STATE_CLASS = {
@@ -366,10 +369,10 @@
       const spec = faults[name] || {
         name,
         code: FAULT_CODES[name] || `F${String(idx + 1).padStart(2, "0")}`,
-        label: name,
+        label: FAULT_LABELS[name] || name,
       };
-      // Only indices 0..9 have shortcuts (keys 1..9 and 0); F19 has none.
-      const shortcut = idx === 10 ? "" : idx === 9 ? "0" : String(idx + 1);
+      // Only indices 0..9 have shortcuts (keys 1..9 and 0); F19+ have none.
+      const shortcut = idx >= 10 ? "" : idx === 9 ? "0" : String(idx + 1);
 
       const row = document.createElement("div");
       row.className = "fault-row";
@@ -1288,7 +1291,8 @@
     }
   }
 
-  function renderRtBar(valEl, barEl, value, budget) {
+  function renderRtBar(valEl, barEl, value, budget, unit) {
+    const suffix = unit || "µs";
     if (value === null || value === undefined) {
       valEl.textContent = EM_DASH;
       valEl.className = "rt-val muted";
@@ -1296,7 +1300,7 @@
       barEl.style.background = COLORS.state.INIT;
       return;
     }
-    valEl.textContent = `${value} µs`;
+    valEl.textContent = `${value} ${suffix}`;
     const pct = Math.max(0, Math.min(100, (value / budget) * 100));
     barEl.style.width = `${pct.toFixed(1)}%`;
     if (value > budget) {
@@ -1405,8 +1409,12 @@
     } else if (el.rtLate && el.rtLateBar) {
       renderRtBar(el.rtLate, el.rtLateBar, data.max_late_us, budget);
     }
-    renderRtBar(el.rtP99, el.rtP99Bar, data.loop_p99_us, budget);
-    renderRtBar(el.rtMax, el.rtMaxBar, data.loop_max_us, budget);
+    const useNsP99 = data.p99_exec_ns !== null && data.p99_exec_ns !== undefined;
+    const useNsMax = data.max_exec_ns !== null && data.max_exec_ns !== undefined;
+    const p99Val = useNsP99 ? data.p99_exec_ns : data.loop_p99_us;
+    const maxVal = useNsMax ? data.max_exec_ns : data.loop_max_us;
+    renderRtBar(el.rtP99, el.rtP99Bar, p99Val, useNsP99 ? budget * 1000 : budget, useNsP99 ? "ns" : "µs");
+    renderRtBar(el.rtMax, el.rtMaxBar, maxVal, useNsMax ? budget * 1000 : budget, useNsMax ? "ns" : "µs");
 
     if (el.rtPeriod) {
       if (data.min_per_us != null && data.max_per_us != null) {
@@ -1419,8 +1427,11 @@
     }
 
     if (el.rtTicks) {
-      if (data.loop_seq != null) {
-        el.rtTicks.textContent = String(data.loop_seq);
+      const ticksVal = (data.window_ticks !== null && data.window_ticks !== undefined)
+        ? data.window_ticks
+        : data.loop_seq;
+      if (ticksVal !== null && ticksVal !== undefined) {
+        el.rtTicks.textContent = String(ticksVal);
         el.rtTicks.className = "ink";
       } else {
         el.rtTicks.textContent = EM_DASH;
@@ -1433,11 +1444,14 @@
       data.loop_p95_us,
       data.loop_p99_us,
       data.loop_max_us,
+      data.p99_exec_ns,
+      data.max_exec_ns,
       data.loop_miss,
       data.max_late_us,
       data.min_per_us,
       data.max_per_us,
       data.loop_seq,
+      data.window_ticks,
     ].some((v) => v !== null && v !== undefined);
     el.rtUnavailable.hidden = hasTiming;
 

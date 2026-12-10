@@ -57,6 +57,10 @@ extern char **environ;
 #define NG_RM_MAX_RESTARTS        5u
 #define NG_EST_NAME_WAIT_MS       50u
 #define NG_SUP_EXIT_RING_CAP      16
+#define NG_SUP_GUARDIAN_RETRY_MS  1000u
+#define NG_RM_ADOPT_GONE_MS       300u
+#define NG_SUP_IGNORE_CAP         4u
+#define NG_SUP_IGNORE_TTL_NS      NG_MS_TO_NS(5000u)
 
 typedef union {
     struct _pulse pulse;
@@ -85,6 +89,47 @@ static uint64_t monotonic_ns(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/*
+ * Estimators killed by kill_existing_estimator() are orphans from a previous
+ * supervisor instance. Their exit must never consume the bounded worker
+ * restart budget, so their pids are remembered briefly (main thread only).
+ */
+typedef struct {
+    pid_t    pid;
+    uint64_t at_ns;
+} ignored_exit_t;
+
+static ignored_exit_t g_ignored_exits[NG_SUP_IGNORE_CAP];
+static unsigned       g_ignored_next = 0u;
+
+static void note_ignored_exit(pid_t pid)
+{
+    if (pid <= 0)
+        return;
+    g_ignored_exits[g_ignored_next].pid = pid;
+    g_ignored_exits[g_ignored_next].at_ns = monotonic_ns();
+    g_ignored_next = (g_ignored_next + 1u) % NG_SUP_IGNORE_CAP;
+}
+
+static int take_ignored_exit(pid_t pid)
+{
+    uint64_t now_ns = monotonic_ns();
+    for (unsigned i = 0u; i < NG_SUP_IGNORE_CAP; i++) {
+        if (g_ignored_exits[i].pid == 0)
+            continue;
+        if (now_ns >= g_ignored_exits[i].at_ns &&
+            (now_ns - g_ignored_exits[i].at_ns) > NG_SUP_IGNORE_TTL_NS) {
+            g_ignored_exits[i].pid = 0;
+            continue;
+        }
+        if (g_ignored_exits[i].pid == pid) {
+            g_ignored_exits[i].pid = 0;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void on_signal(int sig)
@@ -255,6 +300,53 @@ static void report_worker_to_rm(int *rm_fd, uint8_t alive, uint8_t restarts,
     }
 }
 
+/*
+ * Tell the guardian the supervisor is alive. name_open is retried at most
+ * once per second while it fails; the supervisor keeps working with no
+ * guardian, and the open is retried again after a send failure.
+ */
+static void guardian_heartbeat(int *coid, uint64_t now_ns,
+                               uint64_t *retry_ns, int *warned)
+{
+    if (*coid < 0) {
+        if (*retry_ns != 0u && now_ns < *retry_ns)
+            return;
+        *retry_ns = now_ns + NG_MS_TO_NS(NG_SUP_GUARDIAN_RETRY_MS);
+        int c = name_open(NG_GUARDIAN_NAME, 0);
+        if (c < 0) {
+            if (g_slog != NULL && *warned == 0) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "guardian %s unavailable: %s (running without guardian)",
+                       NG_GUARDIAN_NAME, strerror(errno));
+                *warned = 1;
+            }
+            return;
+        }
+        *coid = c;
+        *warned = 0;
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO,
+                   "connected to guardian %s (coid=%d)", NG_GUARDIAN_NAME, c);
+        }
+    }
+
+    if (MsgSendPulse(*coid, -1, NG_PULSE_GUARDIAN_HB, 0) != 0) {
+        int err = errno;
+        if (name_close(*coid) != 0 && g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "name_close(guardian coid=%d) failed: %s",
+                   *coid, strerror(errno));
+        }
+        *coid = -1;
+        *retry_ns = now_ns + NG_MS_TO_NS(NG_SUP_GUARDIAN_RETRY_MS);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "guardian heartbeat failed: %s; reopening in %u ms",
+                   strerror(err), (unsigned)NG_SUP_GUARDIAN_RETRY_MS);
+        }
+    }
+}
+
 static void drop_privileges(void)
 {
     /*
@@ -375,9 +467,11 @@ static void kill_existing_estimator(void)
     if (coid < 0)
         return;
 
-    struct _client_info info;
+    /* coid is our client connection: ConnectServerInfo gives the pid of
+     * the process that owns the name (ConnectClientInfo needs an scoid). */
+    struct _server_info info;
     memset(&info, 0, sizeof info);
-    if (ConnectClientInfo(coid, &info, 0) == 0) {
+    if (ConnectServerInfo(0, coid, &info) == coid) {
         pid_t pid = (pid_t)info.pid;
         if (pid > 0 && pid != getpid()) {
             if (g_slog != NULL) {
@@ -385,7 +479,12 @@ static void kill_existing_estimator(void)
                        "killing existing %s holder pid=%d before spawn",
                        NG_EST_NAME, (int)pid);
             }
-            kill(pid, SIGKILL);
+            note_ignored_exit(pid);
+            if (kill(pid, SIGKILL) != 0 && g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "kill(%d, SIGKILL) failed: %s",
+                       (int)pid, strerror(errno));
+            }
         }
     }
     name_close(coid);
@@ -644,6 +743,29 @@ static void handle_child_exit(sup_state_t *s, pid_t exited_pid,
 
     if (*s->worker_pid > 0 && exited_pid == *s->worker_pid) {
         uint64_t now_ns = monotonic_ns();
+        if (take_ignored_exit(exited_pid)) {
+            /*
+             * Orphaned estimator killed by kill_existing_estimator(): drop
+             * it and respawn without charging the restart policy.
+             */
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_INFO,
+                       "orphaned estimator pid=%d reaped; restart budget not charged",
+                       (int)exited_pid);
+            }
+            *s->worker_pid = -1;
+            *s->worker_alive = 0u;
+            *s->last_hb_ns = 0u;
+            *s->worker_spawn_ns = 0u;
+            *s->stall_killed = 0;
+            report_worker_to_rm(s->rm_fd, 0u,
+                                ng_restart_count(s->policy, now_ns), -1);
+            if (!atomic_load(&g_stop)) {
+                *s->pending_respawn = 1;
+                *s->respawn_at_ns = now_ns + NG_MS_TO_NS(s->restart_delay_ms);
+            }
+            return;
+        }
         *s->worker_pid = -1;
         *s->worker_alive = 0u;
         *s->last_hb_ns = 0u;
@@ -823,10 +945,27 @@ int main(int argc, char **argv)
     int rm_spawn_errno = 0;
     if (rm_fd >= 0) {
         rm_owned = 0;
-        if (g_slog != NULL) {
+        /*
+         * A previous supervisor died but its safety_rm survived. Adopt it:
+         * learn its pid from GET_STATUS so stall detection can kill it, and
+         * take ownership (spawning a new one) only when it really goes away.
+         */
+        ng_rm_status_t adopted;
+        memset(&adopted, 0, sizeof adopted);
+        int st_rc = rm_devctl(rm_fd, NG_DCMD_GET_STATUS,
+                              &adopted, sizeof adopted, NULL);
+        if (st_rc == EOK && adopted.pid > 0) {
+            rm_pid = (pid_t)adopted.pid;
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_INFO,
+                       "%s already exists; adopting safety_rm pid=%d (not owned)",
+                       NG_RM_PATH, (int)rm_pid);
+            }
+        } else if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_INFO,
-                   "%s already exists; monitoring external safety_rm (not owned)",
-                   NG_RM_PATH);
+                   "%s already exists; monitoring external safety_rm "
+                   "(pid unknown: %s)", NG_RM_PATH,
+                   (st_rc == EOK) ? "GET_STATUS pid=0" : strerror(st_rc));
         }
     } else {
         rm_owned = 1;
@@ -1021,6 +1160,11 @@ int main(int argc, char **argv)
     uint32_t rm_poll_fail_streak = 0u;
     uint32_t rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
     uint64_t rm_spawn_log_ns = 0u;
+    uint64_t rm_gone_since_ns = 0u;
+
+    int guardian_coid = -1;
+    uint64_t guardian_open_retry_ns = 0u;
+    int guardian_warned = 0;
 
     if (rm_owned && rm_pid <= 0) {
         uint64_t now_ns = monotonic_ns();
@@ -1116,6 +1260,9 @@ int main(int argc, char **argv)
                 }
             } else if (msg.pulse.code == NG_PULSE_TICK) {
                 uint64_t now_ns = monotonic_ns();
+
+                guardian_heartbeat(&guardian_coid, now_ns,
+                                   &guardian_open_retry_ns, &guardian_warned);
 
                 /*
                  * The reaper may have failed to deliver CHILD_EXIT (for
@@ -1226,6 +1373,14 @@ int main(int argc, char **argv)
                             }
                         } else {
                             rm_poll_fail_streak = 0u;
+                            if (!rm_owned && rm_pid <= 0 && rm_st.pid > 0) {
+                                rm_pid = (pid_t)rm_st.pid;
+                                if (g_slog != NULL) {
+                                    slog2f(g_slog, 0, SLOG2_INFO,
+                                           "adopted safety_rm pid=%d from GET_STATUS",
+                                           (int)rm_pid);
+                                }
+                            }
                             if (!rm_has_loop_seq ||
                                 rm_st.loop_seq != rm_last_loop_seq) {
                                 rm_last_loop_seq = rm_st.loop_seq;
@@ -1238,7 +1393,7 @@ int main(int argc, char **argv)
                         }
                     }
                 }
-                if (rm_stalled && rm_owned && rm_pid > 0 && !rm_stall_killed) {
+                if (rm_stalled && rm_pid > 0 && !rm_stall_killed) {
                     if (g_slog != NULL) {
                         slog2f(g_slog, 0, SLOG2_WARNING,
                                "stalled safety_rm pid=%d (%s, loop_seq=%u), "
@@ -1246,8 +1401,62 @@ int main(int argc, char **argv)
                                (int)rm_pid, rm_stall_why,
                                (unsigned)rm_last_loop_seq);
                     }
-                    kill(rm_pid, SIGKILL);
+                    if (kill(rm_pid, SIGKILL) != 0 && g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "kill(%d, SIGKILL) failed: %s",
+                               (int)rm_pid, strerror(errno));
+                    }
                     rm_stall_killed = 1;
+                }
+
+                /*
+                 * An adopted safety_rm is not our child, so waitpid() will
+                 * never report it. Once it is persistently gone (300 ms of
+                 * disconnected devctl or a kill), take ownership and spawn
+                 * our own.
+                 */
+                if (!rm_owned) {
+                    int rm_gone = 0;
+                    if (rm_fd < 0) {
+                        rm_gone = 1;
+                    } else if (rm_pid > 0 &&
+                               kill(rm_pid, 0) != 0 && errno == ESRCH) {
+                        rm_gone = 1;
+                    }
+                    if (rm_gone && rm_gone_since_ns == 0u)
+                        rm_gone_since_ns = now_ns;
+                    else if (!rm_gone)
+                        rm_gone_since_ns = 0u;
+
+                    if (rm_gone_since_ns != 0u &&
+                        (now_ns - rm_gone_since_ns) >=
+                            NG_MS_TO_NS(NG_RM_ADOPT_GONE_MS)) {
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "adopted safety_rm pid=%d is gone; taking "
+                                   "ownership and respawning",
+                                   (int)rm_pid);
+                        }
+                        rm_owned = 1;
+                        state.rm_owned = 1;
+                        rm_pid = -1;
+                        rm_stall_killed = 0;
+                        rm_has_loop_seq = 0;
+                        rm_seq_stale_since_ns = 0u;
+                        rm_poll_fail_streak = 0u;
+                        rm_gone_since_ns = 0u;
+                        memset(&rm_restarts, 0, sizeof rm_restarts);
+                        if (rm_fd >= 0) {
+                            close(rm_fd);
+                            rm_fd = -1;
+                        }
+                        rm_restart_capped = 0;
+                        rm_pending_respawn = 1;
+                        rm_respawn_at_ns =
+                            now_ns + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+                        rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+                        rm_spawn_log_ns = 0u;
+                    }
                 }
 
                 if (rm_fd < 0)
@@ -1385,17 +1594,15 @@ int main(int argc, char **argv)
                 break;
 
             case NG_CMD_SUP_RM_CRASH:
-                if (!rm_owned) {
-                    MsgReply(rcvid, EAGAIN, NULL, 0);
-                } else if (rm_pid > 0) {
+                if (rm_pid > 0) {
                     if (g_slog != NULL) {
                         slog2f(g_slog, 0, SLOG2_WARNING,
-                               "cmd RM_CRASH: sending SIGKILL to safety_rm pid=%d",
-                               (int)rm_pid);
+                               "cmd RM_CRASH: sending SIGKILL to %ssafety_rm pid=%d",
+                               rm_owned ? "" : "adopted ", (int)rm_pid);
                     }
                     kill(rm_pid, SIGKILL);
                     MsgReply(rcvid, EOK, NULL, 0);
-                } else if (rm_restart_capped) {
+                } else if (rm_owned && rm_restart_capped) {
                     /*
                      * Explicit re-arm: clear the window so the operator can
                      * bring safety_rm back after fixing the cause.
@@ -1447,6 +1654,11 @@ int main(int argc, char **argv)
 
     ConnectDetach(reaper_coid);
     ConnectDetach(self_coid);
+    if (guardian_coid >= 0 && name_close(guardian_coid) != 0 && g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING,
+               "name_close(guardian coid=%d) failed: %s",
+               guardian_coid, strerror(errno));
+    }
     if (rm_fd >= 0)
         close(rm_fd);
     name_detach(attach, 0);

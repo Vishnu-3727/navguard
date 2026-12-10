@@ -291,6 +291,8 @@ class FakeTarget:
         self._pending_restarts = 0
         self._frozen_until_us = None
         self._crash_until_us = None
+        self._hang_kill_us = None
+        self._hang_respawn_us = None
 
         self._gps = 0
         self._conf = 0
@@ -387,6 +389,9 @@ class FakeTarget:
         with self._lock:
             self.restarts_in_window = int(count)
             self._pending_restarts = 0
+            if int(count) == 0:
+                self._hang_kill_us = None
+                self._hang_respawn_us = None
 
     def operator_reset(self):
         with self._lock:
@@ -514,6 +519,7 @@ class FakeTarget:
             # Count each injected restart once, at the worker's comeback.
             self.restarts_in_window += self._pending_restarts
             self._pending_restarts = 0
+        self._advance_hang(header.t_us)
 
         self._advance_state(header.t_us, addr)
 
@@ -567,9 +573,11 @@ class FakeTarget:
 
         proposal = ngproto.decode_proposal(payload)
         self._counters["accepted_frames"] += 1
-        self.last_proposal_us = header.t_us
-        self._last_proposal = proposal
         self.last_now_us = header.t_us
+        self._advance_hang(header.t_us)
+        if self._hang_kill_us is None and self._hang_respawn_us is None:
+            self.last_proposal_us = header.t_us
+            self._last_proposal = proposal
 
         self._advance_state(header.t_us, addr)
 
@@ -594,6 +602,18 @@ class FakeTarget:
             self._advance_state(t_us, addr)
             self._send_status(t_us, addr)
             self._emit_decision(t_us, ACT_HOLD, R_WORKER_CRASH, None, addr)
+        elif cmd == "estimator_startup_hang":
+            last_hb_us = (
+                self.last_proposal_us
+                if self.last_proposal_us is not None
+                else t_us
+            )
+            self._hang_kill_us = last_hb_us + 400_000
+            self._hang_respawn_us = None
+            self._pending_restarts += 1
+            self._advance_hang(t_us)
+            self._advance_state(t_us, addr)
+            self._send_status(t_us, addr)
         elif cmd == "worker_restart":
             self.worker_alive = False
             self._crash_until_us = t_us + 250_000
@@ -637,12 +657,28 @@ class FakeTarget:
             self._pending_restarts = 0
             self._frozen_until_us = None
             self._crash_until_us = None
+            self._hang_kill_us = None
+            self._hang_respawn_us = None
         elif cmd in ("cpu_stress_on", "cpu_stress_off"):
             pass
 
     # ------------------------------------------------------------------
     # State, decisions, status
     # ------------------------------------------------------------------
+
+    def _advance_hang(self, t_us):
+        if self._hang_kill_us is not None and t_us > self._hang_kill_us:
+            self._hang_kill_us = None
+            self.worker_alive = False
+            self._hang_respawn_us = t_us + 200_000
+        if self._hang_respawn_us is not None and t_us >= self._hang_respawn_us:
+            self._hang_respawn_us = None
+            self._hang_kill_us = None
+            self.worker_alive = True
+            self.last_proposal_us = t_us
+            self.restarts_in_window += self._pending_restarts
+            self._pending_restarts = 0
+            self._last_status_us = None
 
     def _health(self, now_us):
         if self.last_telem_us is None:

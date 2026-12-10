@@ -63,7 +63,8 @@ enum ng_ipc_cmd_id {
     NG_CMD_SUP_STRESS_ON      = 7u,
     NG_CMD_SUP_STRESS_OFF     = 8u,
     NG_CMD_SUP_OPERATOR_RESET = 9u,
-    NG_CMD_SUP_RM_CRASH       = 10u
+    NG_CMD_SUP_RM_CRASH       = 10u,
+    NG_CMD_EST_STARTUP_HANG   = 11u
 };
 
 #endif /* NG_IPC_H */

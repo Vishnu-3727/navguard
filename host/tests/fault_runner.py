@@ -1,4 +1,4 @@
-"""F01-F19 fault definitions, execution, recovery checks and the JSON report.
+"""F01-F20 fault definitions, execution, recovery checks and the JSON report.
 
 The definitions are data: id, injection, expected state/action/reason, the
 recovery path the design requires and a per-fault detection timeout.
@@ -67,6 +67,7 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "results"
 RECOVERY_HOLD_US = 1_000_000
 STEP_US = 100_000
 STEP_US_REMOTE = 20_000
+FAULT_ID_EST_STARTUP_HANG = 12
 
 STATE_NORMAL = ngproto.state_name(ST_NORMAL)
 STATE_DEGRADED = ngproto.state_name(ST_DEGRADED)
@@ -144,6 +145,10 @@ FAULTS = (
     Fault("F19", "safety_rm_restart", "supervisor SIGKILLs safety_rm",
           "NORMAL", "PASS|CLAMP", "NONE",
           timeout_s=6.0, reason_source="restart", recovery="restart"),
+    Fault("F20", "worker_hang_restart",
+          "hung worker fails heartbeat; supervisor kills and respawns",
+          "FAILSAFE", "HOLD", "HB_STALE",
+          timeout_s=6.0, reason_source="transition", recovery="failsafe"),
 )
 
 
@@ -353,6 +358,7 @@ class FaultRunner:
         want_reason = None
         if fault.reason_source == "transition":
             want_reason = REASON_VALUES[fault.expected_reason]
+        d_start = self._d_index
 
         def predicate(decisions, transitions):
             transition = None
@@ -376,12 +382,15 @@ class FaultRunner:
 
         timeout_s = max(fault.timeout_s, 4.0) if self.is_remote else fault.timeout_s
         hit = self._wait(predicate, timeout_s, keep_telem=keep_telem)
+        if hit is not None:
+            hit["detect_mono_ns"] = time.monotonic_ns()
         if hit is not None and hit["decision"] is None:
-            # The decision for the transition frame may be in flight.
+            # The decision for the transition frame may be in flight (or
+            # arrived in an earlier _wait batch before the transition frame).
             deadline = time.monotonic() + 0.5
             last_keepalive = time.monotonic()
             while time.monotonic() < deadline:
-                for decision in reversed(self.bridge.decisions):
+                for decision in reversed(self.bridge.decisions[d_start:]):
                     if decision.state == want_state:
                         hit["decision"] = decision
                         break
@@ -409,9 +418,12 @@ class FaultRunner:
             return None
 
         timeout_s = max(fault.timeout_s, 4.0) if self.is_remote else fault.timeout_s
-        return self._wait(predicate, timeout_s)
+        hit = self._wait(predicate, timeout_s)
+        if hit is not None:
+            hit["detect_mono_ns"] = time.monotonic_ns()
+        return hit
 
-    def _observe_transition(self, fault, hit, inject_us):
+    def _observe_transition(self, fault, hit, inject_us, inject_mono_ns=None):
         self._fault_entry_us = None
         detect_us = self.t_us
         if hit is None:
@@ -419,6 +431,8 @@ class FaultRunner:
                 "detected": False,
                 "inject_us": inject_us,
                 "detect_us": detect_us,
+                "inject_mono_ns": inject_mono_ns,
+                "detect_mono_ns": time.monotonic_ns(),
                 "observed": {
                     "state": None, "action": None, "reason": None,
                     "detail": (f"no {fault.expected_state}/"
@@ -427,6 +441,7 @@ class FaultRunner:
                 },
             }
 
+        detect_mono_ns = hit.get("detect_mono_ns") or time.monotonic_ns()
         transition = hit["transition"]
         decision = hit["decision"]
         if transition is not None:
@@ -468,6 +483,8 @@ class FaultRunner:
             "detected": True,
             "inject_us": inject_us,
             "detect_us": detect_us,
+            "inject_mono_ns": inject_mono_ns,
+            "detect_mono_ns": detect_mono_ns,
             "reason_unobservable": reason_unobservable,
             "observed": {
                 "state": state, "action": action, "reason": reason,
@@ -475,13 +492,15 @@ class FaultRunner:
             },
         }
 
-    def _observe_decision(self, fault, hit, inject_us):
+    def _observe_decision(self, fault, hit, inject_us, inject_mono_ns=None):
         detect_us = self.t_us
         if hit is None:
             return {
                 "detected": False,
                 "inject_us": inject_us,
                 "detect_us": detect_us,
+                "inject_mono_ns": inject_mono_ns,
+                "detect_mono_ns": time.monotonic_ns(),
                 "observed": {
                     "state": None, "action": None, "reason": None,
                     "detail": (f"no {fault.expected_action}/"
@@ -489,6 +508,7 @@ class FaultRunner:
                                f"{fault.timeout_s:.1f} s"),
                 },
             }
+        detect_mono_ns = hit.get("detect_mono_ns") or time.monotonic_ns()
         decision = hit["decision"]
         state = ngproto.state_name(decision.state)
         action = ngproto.action_name(decision.action)
@@ -497,6 +517,8 @@ class FaultRunner:
             "detected": True,
             "inject_us": inject_us,
             "detect_us": detect_us,
+            "inject_mono_ns": inject_mono_ns,
+            "detect_mono_ns": detect_mono_ns,
             "observed": {
                 "state": state, "action": action, "reason": reason,
                 "detail": f"decision={state}/{action}/{reason}",
@@ -556,35 +578,43 @@ class FaultRunner:
 
     def _run_f01(self, fault):
         t = self.tick()
+        inject_mono_ns = time.monotonic_ns()
         self.bridge.send_telemetry(
             self.healthy_telemetry(gps_quality=40), t_us=t
         )
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
         return self._observe_transition(
-            fault, self._detect_transition(fault), t
+            fault, self._detect_transition(fault), t,
+            inject_mono_ns=inject_mono_ns,
         )
 
     def _run_f02(self, fault):
         inject_us = self.t_us
+        inject_mono_ns = time.monotonic_ns()
         self._advance(600_000)
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
         return self._observe_transition(
-            fault, self._detect_transition(fault, keep_telem=False), inject_us
+            fault, self._detect_transition(fault, keep_telem=False), inject_us,
+            inject_mono_ns=inject_mono_ns,
         )
 
     def _run_f03(self, fault):
         inject_us = self.t_us
         if self.is_remote:
+            inject_mono_ns = time.monotonic_ns()
             self.bridge.send_fault("estimator_freeze", t_us=inject_us)
             return self._observe_transition(
                 fault,
                 self._detect_transition(fault, keep_telem=True),
                 inject_us,
+                inject_mono_ns=inject_mono_ns,
             )
+        inject_mono_ns = time.monotonic_ns()
         self._advance(300_000)
         self.bridge.send_telemetry(self.healthy_telemetry(), t_us=self.t_us)
         return self._observe_transition(
-            fault, self._detect_transition(fault), inject_us
+            fault, self._detect_transition(fault), inject_us,
+            inject_mono_ns=inject_mono_ns,
         )
 
     def _run_f04(self, fault):
@@ -593,6 +623,7 @@ class FaultRunner:
                 "needs the in-process dev stand-in worker controls"
             )
         t = self.tick()
+        inject_mono_ns = time.monotonic_ns()
         self.target.set_worker_alive(False)
         try:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
@@ -600,19 +631,27 @@ class FaultRunner:
             hit = self._detect_transition(fault, keep_telem=self.is_remote)
         finally:
             self.target.set_worker_alive(True)
-        return self._observe_transition(fault, hit, t)
+        return self._observe_transition(
+            fault, hit, t, inject_mono_ns=inject_mono_ns
+        )
 
     def _run_estimator_fault(self, fault, remote_fault_name, dev_inject):
         t = self.tick()
         if self.is_remote:
+            inject_mono_ns = time.monotonic_ns()
             self.bridge.send_fault(remote_fault_name, t_us=t)
             observed = self._observe_decision(
-                fault, self._detect_decision(fault), t
+                fault, self._detect_decision(fault), t,
+                inject_mono_ns=inject_mono_ns,
             )
             observed["observed"]["detail"] += " source=qnx-estimator"
             return observed
+        inject_mono_ns = time.monotonic_ns()
         dev_inject(t)
-        return self._observe_decision(fault, self._detect_decision(fault), t)
+        return self._observe_decision(
+            fault, self._detect_decision(fault), t,
+            inject_mono_ns=inject_mono_ns,
+        )
 
     def _run_f05(self, fault):
         return self._run_estimator_fault(
@@ -669,10 +708,12 @@ class FaultRunner:
 
     def _run_f11(self, fault):
         inject_us = self.t_us
+        inject_mono_ns = time.monotonic_ns()
         self._advance(1_000_000)
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
         return self._observe_transition(
-            fault, self._detect_transition(fault, keep_telem=False), inject_us
+            fault, self._detect_transition(fault, keep_telem=False), inject_us,
+            inject_mono_ns=inject_mono_ns,
         )
 
     def _run_f12(self, fault):
@@ -682,15 +723,19 @@ class FaultRunner:
             )
         if self.is_remote:
             t = self.t_us
+            inject_mono_ns = time.monotonic_ns()
             self.target.set_restarts(3, step_fn=self.healthy_step)
             return self._observe_transition(
-                fault, self._detect_transition(fault, keep_telem=True), t
+                fault, self._detect_transition(fault, keep_telem=True), t,
+                inject_mono_ns=inject_mono_ns,
             )
         self.target.set_restarts(3)
         t = self.tick()
+        inject_mono_ns = time.monotonic_ns()
         self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
         return self._observe_transition(
-            fault, self._detect_transition(fault), t
+            fault, self._detect_transition(fault), t,
+            inject_mono_ns=inject_mono_ns,
         )
 
     def _run_f13(self, fault):
@@ -700,14 +745,18 @@ class FaultRunner:
             )
         if self.is_remote:
             t = self.t_us
+            inject_mono_ns = time.monotonic_ns()
             self.target.set_restarts(3, step_fn=self.healthy_step)
             hit = self._detect_transition(fault, keep_telem=True)
         else:
             self.target.set_restarts(3)
             t = self.tick()
+            inject_mono_ns = time.monotonic_ns()
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             hit = self._detect_transition(fault)
-        observed = self._observe_transition(fault, hit, t)
+        observed = self._observe_transition(
+            fault, hit, t, inject_mono_ns=inject_mono_ns
+        )
 
         held = True
         if hit is not None:
@@ -732,6 +781,7 @@ class FaultRunner:
                 "needs the in-process dev stand-in worker controls"
             )
         t = self.tick()
+        inject_mono_ns = time.monotonic_ns()
         self.target.set_worker_alive(False)
         try:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
@@ -749,7 +799,9 @@ class FaultRunner:
                 ),
                 timeout=1.5,
             )
-        observed = self._observe_transition(fault, hit, t)
+        observed = self._observe_transition(
+            fault, hit, t, inject_mono_ns=inject_mono_ns
+        )
         observed["restart_count"] = self.target.restarts_in_window
         return observed
 
@@ -932,6 +984,174 @@ class FaultRunner:
                 "detail": detail,
             },
         }
+
+    def _run_f20(self, fault):
+        if self.target is None:
+            return self._inconclusive(
+                "needs the in-process dev stand-in or RemoteTarget controls"
+            )
+
+        if self.is_remote:
+            self.target.refresh()
+        before_restarts = self.target.restarts_in_window or 0
+        s_idx = len(self.bridge.statuses)
+
+        inject_us = self.t_us
+        inject_mono_ns = time.monotonic_ns()
+        self.bridge.send_fault("estimator_startup_hang", t_us=inject_us)
+
+        if self.is_remote:
+            hit = self._detect_transition(fault, keep_telem=True)
+        else:
+            hit = None
+            steps = 0
+            while steps < 20:
+                t = self.tick()
+                want = len(self.bridge.decisions) + 1
+                self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+                self.bridge.wait_decisions(want, timeout=0.5)
+                steps += 1
+                new_tr = self.target.transitions[self._t_index:]
+                new_dec = self.bridge.decisions[self._d_index:]
+                tr_hit = next(
+                    (
+                        tr for tr in new_tr
+                        if tr.to_state == ST_FAILSAFE
+                        and tr.reason == ngproto.R_HB_STALE
+                    ),
+                    None,
+                )
+                dec_hit = next(
+                    (d for d in new_dec if d.state == ST_FAILSAFE),
+                    None,
+                )
+                if tr_hit is not None and dec_hit is not None:
+                    hit = {
+                        "transition": tr_hit,
+                        "decision": dec_hit,
+                        "detect_mono_ns": time.monotonic_ns(),
+                    }
+                    self._t_index = len(self.target.transitions)
+                    self._d_index = len(self.bridge.decisions)
+                    break
+
+        observed = self._observe_transition(
+            fault, hit, inject_us, inject_mono_ns=inject_mono_ns
+        )
+
+        respawn_ok = False
+        first_healthy_ms = None
+        first_healthy_clock = "host-clock"
+        after_restarts = self.target.restarts_in_window or 0
+
+        respawn_deadline = time.monotonic() + 4.0
+        last_keepalive = time.monotonic()
+        while time.monotonic() < respawn_deadline:
+            if self.is_remote:
+                self.target.refresh()
+            new_statuses = self.bridge.statuses[s_idx:]
+            s_idx = len(self.bridge.statuses)
+            for status_text in new_statuses:
+                pairs = ngproto.parse_kv(status_text)
+                if not pairs or pairs.get("event") == "transition":
+                    continue
+                try:
+                    w_alive = (
+                        int(pairs["worker_alive"])
+                        if "worker_alive" in pairs else None
+                    )
+                    restarts_val = (
+                        int(pairs["restarts"])
+                        if "restarts" in pairs else None
+                    )
+                    hb_age_val = (
+                        int(pairs["hb_age_ms"])
+                        if "hb_age_ms" in pairs else None
+                    )
+                    t_us_val = (
+                        int(pairs["t_us"]) if "t_us" in pairs else None
+                    )
+                    fault_t_us = (
+                        int(pairs["fault_t_us"])
+                        if "fault_t_us" in pairs else 0
+                    )
+                    fault_id_val = (
+                        int(pairs["fault_id"])
+                        if "fault_id" in pairs else 0
+                    )
+                except ValueError:
+                    continue
+                if (
+                    w_alive == 1
+                    and restarts_val is not None
+                    and restarts_val >= before_restarts + 1
+                    and hb_age_val is not None
+                    and hb_age_val <= 250
+                ):
+                    healthy_mono_ns = time.monotonic_ns()
+                    after_restarts = restarts_val
+                    respawn_ok = True
+                    if self.is_remote:
+                        if (
+                            fault_id_val == FAULT_ID_EST_STARTUP_HANG
+                            and fault_t_us > 0
+                            and t_us_val is not None
+                            and t_us_val >= fault_t_us
+                        ):
+                            first_healthy_ms = (t_us_val - fault_t_us) / 1000.0
+                            first_healthy_clock = "target-clock"
+                        else:
+                            first_healthy_ms = (
+                                (healthy_mono_ns - inject_mono_ns) / 1_000_000.0
+                            )
+                            first_healthy_clock = "host-clock"
+                    else:
+                        first_healthy_ms = (
+                            (t_us_val - inject_us) / 1000.0
+                            if t_us_val is not None
+                            else (self.t_us - inject_us) / 1000.0
+                        )
+                        first_healthy_clock = "sim-clock"
+                    break
+            if respawn_ok:
+                break
+
+            if self.is_remote:
+                now = time.monotonic()
+                if (now - last_keepalive) >= 0.02:
+                    self._keepalive()
+                    last_keepalive = time.monotonic()
+                else:
+                    time.sleep(0.005)
+            else:
+                t = self.tick()
+                want = len(self.bridge.decisions) + 1
+                self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+                self.bridge.wait_decisions(want, timeout=0.5)
+
+        if not respawn_ok:
+            after_restarts = self.target.restarts_in_window or 0
+
+        if not self.is_remote:
+            self._t_index = len(self.target.transitions)
+            self._d_index = len(self.bridge.decisions)
+
+        restart_delta = after_restarts - before_restarts
+        observed["_inject_mono_ns"] = inject_mono_ns
+        observed["max_total_ms"] = 6000.0
+        observed["respawn_ok"] = respawn_ok
+        observed["restart_delta"] = restart_delta
+        observed["first_healthy_status_ms"] = first_healthy_ms
+        observed["first_healthy_clock"] = first_healthy_clock
+        fh_str = (
+            f"{first_healthy_ms:.1f} ms"
+            if first_healthy_ms is not None else "none"
+        )
+        observed["observed"]["detail"] += (
+            f" restarts={before_restarts}->{after_restarts}"
+            f" first_healthy_status={fh_str} ({first_healthy_clock})"
+        )
+        return observed
 
     # ------------------------------------------------------------------
     # Recovery verification
@@ -1172,7 +1392,11 @@ class FaultRunner:
     def _recover_failsafe(self):
         if self.is_remote:
             return self._recover_failsafe_remote()
-        clear_us = self.t_us
+        clear_us = (
+            self._fault_entry_us
+            if self._fault_entry_us is not None
+            else self.t_us
+        )
         budget_us = 4_000_000
         first = self._drive_healthy_until(
             {STATE_DEGRADED}, budget_us, forbid={STATE_NORMAL}
@@ -1282,12 +1506,11 @@ class FaultRunner:
                 "detail": f"operator reset did not enter FAILSAFE/OPERATOR"
                           f"{attempts_tag}: {transition!r}",
             }
-        if self.is_remote:
-            self._fault_entry_us = (
-                transition.t_ns // 1000
-                if getattr(transition, "t_ns", None) is not None
-                else None
-            )
+        self._fault_entry_us = (
+            transition.t_ns // 1000
+            if getattr(transition, "t_ns", None) is not None
+            else (None if self.is_remote else self.t_us)
+        )
         inner = self._recover_failsafe()
         return {
             "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
@@ -1331,6 +1554,7 @@ class FaultRunner:
         if observed.get("inconclusive"):
             return observed
 
+        inject_mono_ns = observed.pop("_inject_mono_ns", None)
         try:
             if "recovery" not in observed:
                 observed["recovery"] = self._recover(fault)
@@ -1338,15 +1562,25 @@ class FaultRunner:
             if self.target is not None:
                 self.target.set_worker_alive(True)
                 self.target.set_restarts(0)
+        if "max_total_ms" in observed:
+            if self.is_remote and inject_mono_ns is not None:
+                observed["total_to_normal_ms"] = (
+                    (time.monotonic_ns() - inject_mono_ns) / 1_000_000.0
+                )
+            elif observed.get("inject_us") is not None:
+                observed["total_to_normal_ms"] = (
+                    (self.t_us - observed["inject_us"]) / 1000.0
+                )
         return observed
 
     def evaluate(self, fault, observed):
+        is_counter = fault.reason_source == "counter"
         if observed.get("inconclusive"):
             return {
                 "observed": {"state": None, "action": None, "reason": None,
                              "detail": observed.get("detail", "")},
                 "outcome": "inconclusive",
-                "detect_ms": 0.0,
+                "detect_ms": "n/a (counter)" if is_counter else 0.0,
                 "recovery": {"required": fault.recovery, "ok": None,
                              "detail": "not exercised"},
                 "recovery_ms": 0.0,
@@ -1357,14 +1591,26 @@ class FaultRunner:
         }
         inject_us = observed.get("inject_us")
         detect_us = observed.get("detect_us")
-        if inject_us is None or detect_us is None:
+        inject_mono_ns = observed.get("inject_mono_ns")
+        detect_mono_ns = observed.get("detect_mono_ns")
+        if is_counter:
+            detect_ms = "n/a (counter)"
+        elif (
+            self.is_remote
+            and inject_mono_ns is not None
+            and detect_mono_ns is not None
+        ):
+            detect_ms = max(
+                0.0, (detect_mono_ns - inject_mono_ns) / 1_000_000.0
+            )
+        elif inject_us is None or detect_us is None:
             detect_ms = 0.0
         else:
             detect_ms = max(0, detect_us - inject_us) / 1000.0
         recovery_ms = float(recovery.get("recovery_ms") or 0.0)
 
         info = observed["observed"]
-        if fault.reason_source == "counter":
+        if is_counter:
             detection_ok = bool(observed.get("detected"))
             outcome_detail = info.get("detail", "")
             assertions_ok = detection_ok
@@ -1385,6 +1631,16 @@ class FaultRunner:
             restart_count = observed.get("restart_count")
             if restart_count is not None:
                 extra_ok = extra_ok and restart_count == 1
+            if "respawn_ok" in observed:
+                extra_ok = extra_ok and bool(observed["respawn_ok"])
+            if "restart_delta" in observed:
+                extra_ok = extra_ok and observed["restart_delta"] == 1
+            if "max_total_ms" in observed:
+                total_ms = observed.get("total_to_normal_ms")
+                extra_ok = extra_ok and (
+                    total_ms is not None
+                    and total_ms <= observed["max_total_ms"]
+                )
             detection_ok = bool(observed.get("detected"))
             outcome_detail = info.get("detail", "")
             outcome_detail += (
@@ -1398,13 +1654,15 @@ class FaultRunner:
 
         ok = assertions_ok and recovery.get("ok", False)
         detail = outcome_detail
-        if self.is_remote:
+        if is_counter:
+            detail += f" detect={detect_ms}"
+        elif self.is_remote:
             detail += f" detect={detect_ms:.0f} ms (host-observed)"
         else:
             detail += f" detect={detect_ms:.0f} ms"
         if recovery.get("detail"):
             detail += f" recovery={recovery['detail']}"
-        return {
+        eval_out = {
             "observed": {
                 "state": info.get("state"),
                 "action": info.get("action"),
@@ -1416,6 +1674,11 @@ class FaultRunner:
             "recovery": recovery,
             "recovery_ms": recovery_ms,
         }
+        if "first_healthy_status_ms" in observed:
+            eval_out["first_healthy_status_ms"] = observed[
+                "first_healthy_status_ms"
+            ]
+        return eval_out
 
 
 def run_faults(bridge, target=None, faults=None):
@@ -1446,7 +1709,7 @@ def run_faults(bridge, target=None, faults=None):
             or runner.target.state != ST_NORMAL
         ):
             runner.ensure_normal(max_wait_s=6.0)
-        results.append({
+        entry = {
             "id": fault.id,
             "name": fault.name,
             "injection": fault.injection,
@@ -1464,7 +1727,12 @@ def run_faults(bridge, target=None, faults=None):
             "recovery_ms": result["recovery_ms"],
             "outcome": result["outcome"],
             "target": label or "unknown-target",
-        })
+        }
+        if "first_healthy_status_ms" in result:
+            entry["first_healthy_status_ms"] = result[
+                "first_healthy_status_ms"
+            ]
+        results.append(entry)
     return results
 
 
@@ -1487,7 +1755,7 @@ def write_results(results, label, directory=None, mode="dev"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="NavGuard F01-F19 fault runner with recovery checks"
+        description="NavGuard F01-F20 fault runner with recovery checks"
     )
     parser.add_argument(
         "--target",
@@ -1499,7 +1767,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--dry-list", action="store_true",
-        help="print F01-F19 with expected outcomes and exit",
+        help="print F01-F20 with expected outcomes and exit",
     )
     args = parser.parse_args(argv)
 
@@ -1552,11 +1820,13 @@ def main(argv=None):
     print(f"{label}: {passed}/{len(results)} passed -> {path}")
     for result in results:
         observed = result["observed"]
+        det_val = result["detect_ms"]
+        det_str = det_val if isinstance(det_val, str) else f"{det_val:.0f}ms"
         print(
             f"{result['id']} {result['outcome']:<12} "
             f"state={observed['state']} action={observed['action']} "
             f"reason={observed['reason']} "
-            f"detect={result['detect_ms']:.0f}ms "
+            f"detect={det_str} "
             f"recovery={result['recovery_ms']:.0f}ms "
             f"[{result['recovery']['detail']}] {observed['detail']}"
         )

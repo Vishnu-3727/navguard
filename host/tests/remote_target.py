@@ -132,9 +132,14 @@ class RemoteTarget:
             or reason is None
         ):
             return
-        if n in self._seen_transition_ns:
+        # Key by full transition identity (including target monotonic t_us):
+        # if safety_rm restarts (e.g. F19), its per-process counter `n` resets
+        # to 1 while `t_us` keeps advancing, so keying by `n` alone would drop
+        # post-restart transitions (e.g. F20).
+        key = (n, t_us, from_state, to_state, reason)
+        if key in self._seen_transition_ns:
             return
-        self._seen_transition_ns.add(n)
+        self._seen_transition_ns.add(key)
         self.transitions.append(
             Transition(
                 from_state=from_state,

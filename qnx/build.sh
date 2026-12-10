@@ -69,6 +69,10 @@ for ARCH in aarch64le x86_64; do
     echo "build/qnx/supervisor_$ARCH"
     count=$((count + 1))
 
+    qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/supervisor qnx/guardian/guardian.c -o build/qnx/guardian_$ARCH -lslog2
+    echo "build/qnx/guardian_$ARCH"
+    count=$((count + 1))
+
     qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 qnx/tests/cpu_hog.c -o build/qnx/cpu_hog_$ARCH
     echo "build/qnx/cpu_hog_$ARCH"
     count=$((count + 1))

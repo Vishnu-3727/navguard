@@ -13,13 +13,40 @@ if __package__ in (None, ""):
 from host import ngproto
 from host.tests.measure import (
     FAULT_ID_EST_CRASH,
+    LOOP_TIMING_KEYS,
     MeasurementSession,
     compute_detected_by_counts,
     compute_stats,
     nearest_rank_percentile,
+    parse_loop_timing,
 )
 from host.tests.remote_target import RemoteTarget
 from tools.make_results import main as make_results_main, render_results
+
+
+class TestLoopTimingParsing(unittest.TestCase):
+    def test_parse_loop_timing_includes_window_and_ns_fields(self):
+        pairs = {
+            "misses": "1",
+            "min_per_us": "9900",
+            "max_per_us": "10100",
+            "max_late_us": "50",
+            "max_exec_us": "12",
+            "max_exec_ns": "12345",
+            "p99_exec_us": "9",
+            "p99_exec_ns": "9876",
+            "window_ticks": "4321",
+            "loop_seq": "99999",
+        }
+        timing = parse_loop_timing(pairs)
+        self.assertEqual(timing["window_ticks"], 4321)
+        self.assertEqual(timing["max_exec_ns"], 12345)
+        self.assertEqual(timing["p99_exec_ns"], 9876)
+        self.assertEqual(timing["max_exec_us"], 12)
+        self.assertEqual(timing["p99_exec_us"], 9)
+        self.assertEqual(timing["loop_seq"], 99999)
+        for key in ("window_ticks", "max_exec_ns", "p99_exec_ns", "loop_seq"):
+            self.assertIn(key, LOOP_TIMING_KEYS)
 
 
 class TestPercentileAndStats(unittest.TestCase):
@@ -74,8 +101,11 @@ class TestMakeResults(unittest.TestCase):
                         "max_per_us": 10050,
                         "max_late_us": 45,
                         "max_exec_us": 120,
+                        "max_exec_ns": 120000,
                         "p99_exec_us": 95,
-                        "loop_seq": 500,
+                        "p99_exec_ns": 95000,
+                        "window_ticks": 500,
+                        "loop_seq": 5000,
                     },
                     "metrics": {
                         "telemetry_loss": {
@@ -104,8 +134,11 @@ class TestMakeResults(unittest.TestCase):
                         "max_per_us": 10200,
                         "max_late_us": 180,
                         "max_exec_us": 240,
+                        "max_exec_ns": 240000,
                         "p99_exec_us": 210,
-                        "loop_seq": 1000,
+                        "p99_exec_ns": 210000,
+                        "window_ticks": 1000,
+                        "loop_seq": 10000,
                     },
                     "metrics": {
                         "telemetry_loss": {
@@ -175,8 +208,11 @@ class TestMakeResults(unittest.TestCase):
             md = out_path.read_text(encoding="utf-8")
 
         self.assertIn("`qnx-pi5`", md)
+        self.assertIn("| Window ticks since timing reset (`window_ticks`) | 500 | 1000 |", md)
+        self.assertIn("| Lifetime loop_seq (`loop_seq`) | 5000 | 10000 |", md)
         self.assertIn("| Deadline misses (`misses`) | 0 | 1 |", md)
-        self.assertIn("| Max execution time (`max_exec_us`, us) | 120 | 240 |", md)
+        self.assertIn("| Max execution time (`max_exec_ns`, ns) | 120000 | 240000 |", md)
+        self.assertIn("| p99 execution time (`p99_exec_ns`, ns) | 95000 | 210000 |", md)
         self.assertIn(
             "| `baseline` | `telemetry_loss` | 2 | 505.0 | 515.0 | 515.0 | 515.0 | - |",
             md,
@@ -224,6 +260,40 @@ class TestMakeResults(unittest.TestCase):
         md = render_results(self._synthetic_measurement(), faults=None)
         self.assertNotIn("## Fault Suite Results", md)
         self.assertIn("## Known Limitations", md)
+
+    def test_render_results_prints_na_for_counter_only_faults(self):
+        faults = self._synthetic_faults()
+        faults["mode"] = "remote"
+        faults["results"].extend([
+            {
+                "id": "F08",
+                "name": "duplicate_telemetry",
+                "reason_source": "counter",
+                "outcome": "pass",
+                "detect_ms": "n/a (counter)",
+                "recovery_ms": 0.0,
+            },
+            {
+                "id": "F09",
+                "name": "out_of_order_telemetry",
+                "outcome": "pass",
+                "detect_ms": 0.0,
+                "recovery_ms": 0.0,
+            },
+            {
+                "id": "F17",
+                "name": "truncated_datagram",
+                "reason_source": "counter",
+                "outcome": "pass",
+                "detect_ms": "n/a (counter)",
+                "recovery_ms": 0.0,
+            },
+        ])
+        md = render_results(self._synthetic_measurement(), faults=faults)
+        self.assertIn("| `F01` | `gps_degradation` | `pass` | 20.0 | 1020.0 |", md)
+        self.assertIn("| `F08` | `duplicate_telemetry` | `pass` | n/a | 0.0 |", md)
+        self.assertIn("| `F09` | `out_of_order_telemetry` | `pass` | n/a | 0.0 |", md)
+        self.assertIn("| `F17` | `truncated_datagram` | `pass` | n/a | 0.0 |", md)
 
     def test_make_results_cli_includes_kernel_trace_when_trace_given(self):
         with tempfile.TemporaryDirectory() as tmpdir:

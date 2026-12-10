@@ -110,6 +110,7 @@ static int check_est_msg_auth(const struct _msg_info *msg_info,
 {
     static atomic_int warned_freeze = 0;
     static atomic_int warned_crash = 0;
+    static atomic_int warned_startup_hang = 0;
     static atomic_int warned_nan = 0;
     static atomic_int warned_inf = 0;
     static atomic_int warned_extreme = 0;
@@ -128,6 +129,10 @@ static int check_est_msg_auth(const struct _msg_info *msg_info,
         case NG_CMD_EST_CRASH:
             cmd_name = "CRASH";
             warned_flag = &warned_crash;
+            break;
+        case NG_CMD_EST_STARTUP_HANG:
+            cmd_name = "STARTUP_HANG";
+            warned_flag = &warned_startup_hang;
             break;
         case NG_CMD_EST_NAN:
             cmd_name = "NAN";
@@ -494,6 +499,7 @@ int main(int argc, char **argv)
 
     int sup_hb_last_errno = 0;
     int sup_not_conn_warned = 0;
+    int hb_hung = 0;
 
     printf("estimator: name=%s period_ms=%u uid=%u gid=%u\n",
            NG_EST_NAME, (unsigned)period_ms, (unsigned)getuid(), (unsigned)getgid());
@@ -558,7 +564,7 @@ int main(int argc, char **argv)
                     }
                 }
 
-                if (rm_fd >= 0) {
+                if (!hb_hung && rm_fd >= 0) {
                     int rc = rm_devctl_once(rm_fd, NG_DCMD_HEARTBEAT, NULL, 0);
                     if (rc != EOK && is_rm_disconnect_err(rc)) {
                         close(rm_fd);
@@ -567,52 +573,54 @@ int main(int argc, char **argv)
                     }
                 }
 
-                if (sup_coid < 0) {
-                    sup_coid = name_open(NG_SUP_NAME, 0);
-                    if (sup_coid >= 0) {
-                        sup_hb_last_errno = 0;
-                        sup_not_conn_warned = 0;
-                        if (g_slog != NULL) {
-                            slog2f(g_slog, 0, SLOG2_INFO,
-                                   "reconnected to supervisor %s (coid=%d)",
-                                   NG_SUP_NAME, sup_coid);
-                        }
-                    }
-                }
-
-                if (sup_coid >= 0) {
-                    if (MsgSendPulse(sup_coid, NG_HB_PULSE_PRIO,
-                                     NG_PULSE_HEARTBEAT, 0) != 0) {
-                        int e = errno;
-                        if (e != sup_hb_last_errno) {
-                            int policy = 0;
-                            struct sched_param sp;
-                            memset(&sp, 0, sizeof sp);
-                            int p_rc = pthread_getschedparam(pthread_self(),
-                                                             &policy, &sp);
-                            int cur_prio = (p_rc == 0) ? sp.sched_priority : -1;
+                if (!hb_hung) {
+                    if (sup_coid < 0) {
+                        sup_coid = name_open(NG_SUP_NAME, 0);
+                        if (sup_coid >= 0) {
+                            sup_hb_last_errno = 0;
+                            sup_not_conn_warned = 0;
                             if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_WARNING,
-                                       "MsgSendPulse to supervisor failed: "
-                                       "errno=%d (%s) cur_prio=%d",
-                                       e, strerror(e), cur_prio);
+                                slog2f(g_slog, 0, SLOG2_INFO,
+                                       "reconnected to supervisor %s (coid=%d)",
+                                       NG_SUP_NAME, sup_coid);
                             }
-                            sup_hb_last_errno = e;
                         }
-                        if (e == ESRCH || e == EBADF) {
-                            name_close(sup_coid);
-                            sup_coid = -1;
+                    }
+
+                    if (sup_coid >= 0) {
+                        if (MsgSendPulse(sup_coid, NG_HB_PULSE_PRIO,
+                                         NG_PULSE_HEARTBEAT, 0) != 0) {
+                            int e = errno;
+                            if (e != sup_hb_last_errno) {
+                                int policy = 0;
+                                struct sched_param sp;
+                                memset(&sp, 0, sizeof sp);
+                                int p_rc = pthread_getschedparam(pthread_self(),
+                                                                 &policy, &sp);
+                                int cur_prio = (p_rc == 0) ? sp.sched_priority : -1;
+                                if (g_slog != NULL) {
+                                    slog2f(g_slog, 0, SLOG2_WARNING,
+                                           "MsgSendPulse to supervisor failed: "
+                                           "errno=%d (%s) cur_prio=%d",
+                                           e, strerror(e), cur_prio);
+                                }
+                                sup_hb_last_errno = e;
+                            }
+                            if (e == ESRCH || e == EBADF) {
+                                name_close(sup_coid);
+                                sup_coid = -1;
+                            }
+                        } else {
+                            sup_hb_last_errno = 0;
+                            sup_not_conn_warned = 0;
                         }
-                    } else {
-                        sup_hb_last_errno = 0;
-                        sup_not_conn_warned = 0;
+                    } else if (!sup_not_conn_warned) {
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "supervisor heartbeat skipped: not connected");
+                        }
+                        sup_not_conn_warned = 1;
                     }
-                } else if (!sup_not_conn_warned) {
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, SLOG2_WARNING,
-                               "supervisor heartbeat skipped: not connected");
-                    }
-                    sup_not_conn_warned = 1;
                 }
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(msg.pulse.scoid);
@@ -651,6 +659,15 @@ int main(int argc, char **argv)
                     slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: CRASH");
                 MsgReply(rcvid, EOK, NULL, 0);
                 abort();
+                break;
+            case NG_CMD_EST_STARTUP_HANG:
+                if (g_slog != NULL)
+                    slog2f(g_slog, 0, SLOG2_WARNING, "fault cmd: STARTUP_HANG");
+                hb_hung = 1;
+                if (MsgReply(rcvid, EOK, NULL, 0) == -1 && g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "MsgReply(STARTUP_HANG) failed: %s", strerror(errno));
+                }
                 break;
             case NG_CMD_EST_NAN: {
                 uint32_t ms = (msg.cmd.arg_ms > 0u)

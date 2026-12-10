@@ -12,6 +12,8 @@
 
 #include <stdint.h>
 
+#include "ng_ipc.h"
+
 #define NG_MS_TO_NS(ms) ((uint64_t)(ms) * 1000000ull)
 
 /* Telemetry older than 500 ms -> FAILSAFE. */
@@ -60,6 +62,32 @@
 /* Supervisor scheduling priority (SCHED_FIFO): above load 10, below
  * telemetry_rx 30 and the safety loop 50. */
 #define NG_SUPERVISOR_PRIO 20
+
+/* Guardian scheduling priority (SCHED_FIFO): just above the supervisor so it
+ * can preempt a hung supervisor to kill it. */
+#define NG_GUARDIAN_PRIO 22
+
+/* Registered name_attach/name_open service name for the guardian. */
+#define NG_GUARDIAN_NAME "navguard_guardian"
+
+/* Default supervisor path used by guardian when -s is not given. */
+#define NG_GUARDIAN_DEFAULT_SUP_PATH "/tmp/supervisor"
+
+/* Guardian policy: 200 ms respawn delay, 5 respawns per 60 s, SIGKILL after
+ * 500 ms without the supervisor heartbeat pulse, and a 1500 ms startup grace
+ * before the first heartbeat must arrive. */
+#define NG_GUARDIAN_TICK_MS             50u
+#define NG_GUARDIAN_RESPAWN_DELAY_MS    200u
+#define NG_GUARDIAN_MAX_RESPAWNS        5u
+#define NG_GUARDIAN_HB_STALE_MS         500u
+#define NG_GUARDIAN_STARTUP_GRACE_MS    1500u
+#define NG_GUARDIAN_RESPAWN_DELAY_NS    NG_MS_TO_NS(NG_GUARDIAN_RESPAWN_DELAY_MS)
+#define NG_GUARDIAN_HB_STALE_NS         NG_MS_TO_NS(NG_GUARDIAN_HB_STALE_MS)
+#define NG_GUARDIAN_STARTUP_GRACE_NS    NG_MS_TO_NS(NG_GUARDIAN_STARTUP_GRACE_MS)
+
+/* Supervisor -> guardian heartbeat pulse: next free code after
+ * NG_PULSE_CHILD_EXIT in ng_ipc.h. */
+#define NG_PULSE_GUARDIAN_HB (_PULSE_CODE_MINAVAIL + 3)
 
 /* Default executable path for safety_rm spawned by supervisor. */
 #define NG_RM_EXE_PATH "/tmp/safety_rm"

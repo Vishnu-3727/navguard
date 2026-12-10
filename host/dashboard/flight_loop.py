@@ -48,11 +48,12 @@ FAULT_SPECS = (
     ("comm_interrupt", "F11", "comm drop"),
     ("worker_restart", "F14", "wkr restart"),
     ("safety_rm_crash", "F19", "safety_rm crash"),
+    ("estimator_startup_hang", "F20", "wkr hang"),
 )
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
 STAGES = ("requested", "injected", "detected", "response", "recovery")
-RESTART_FAULTS = frozenset(("estimator_crash", "worker_restart"))
+RESTART_FAULTS = frozenset(("estimator_crash", "worker_restart", "estimator_startup_hang"))
 # Per-fault (detect_timeout_s, recovery_timeout_s) exceeding expected times with margin.
 FAULT_TIMEOUTS = {
     "gps_degrade": (2.5, 6.5),
@@ -66,6 +67,7 @@ FAULT_TIMEOUTS = {
     "comm_interrupt": (3.0, 7.0),
     "worker_restart": (2.5, 6.5),
     "safety_rm_crash": (3.0, 6.5),
+    "estimator_startup_hang": (2.5, 7.0),
 }
 
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
@@ -91,10 +93,13 @@ _KV_INT_RE = {
     "loop_miss": re.compile(r"(?:^|\s)loop_miss=(\d+)"),
     "misses": re.compile(r"(?:^|\s)misses=(\d+)"),
     "max_exec_us": re.compile(r"(?:^|\s)max_exec_us=(\d+)"),
+    "max_exec_ns": re.compile(r"(?:^|\s)max_exec_ns=(\d+)"),
     "p99_exec_us": re.compile(r"(?:^|\s)p99_exec_us=(\d+)"),
+    "p99_exec_ns": re.compile(r"(?:^|\s)p99_exec_ns=(\d+)"),
     "min_per_us": re.compile(r"(?:^|\s)min_per_us=(\d+)"),
     "max_per_us": re.compile(r"(?:^|\s)max_per_us=(\d+)"),
     "max_late_us": re.compile(r"(?:^|\s)max_late_us=(\d+)"),
+    "window_ticks": re.compile(r"(?:^|\s)window_ticks=(\d+)"),
     "loop_seq": re.compile(r"(?:^|\s)loop_seq=(\d+)"),
     "loop_prio": re.compile(r"(?:^|\s)loop_prio=(\d+)"),
     "stress": re.compile(r"(?:^|\s)stress=(\d+)"),
@@ -425,7 +430,7 @@ class FlightLoop:
             if not frame:
                 raise RuntimeError("failed to send extreme proposal")
             entry["stages"]["injected"] = "reached"
-        elif name in ("estimator_freeze", "estimator_crash", "worker_restart", "safety_rm_crash"):
+        elif name in ("estimator_freeze", "estimator_crash", "worker_restart", "safety_rm_crash", "estimator_startup_hang"):
             frame = self.bridge.send_fault(name)
             if not frame:
                 raise RuntimeError(f"failed to send {name} frame")
@@ -1093,7 +1098,7 @@ class FlightLoop:
             return any(
                 d.state == ST_FAILSAFE or d.reason == R_TELEM_STALE for d in new_decs
             ) or any("state=FAILSAFE" in s for s in new_stats)
-        if name == "estimator_freeze":
+        if name in ("estimator_freeze", "estimator_startup_hang"):
             return any(
                 d.state == ST_FAILSAFE or d.reason in (R_EST_FAILED, R_HB_STALE)
                 for d in new_decs
@@ -1163,6 +1168,7 @@ class FlightLoop:
                 "comm_interrupt",
                 "estimator_freeze",
                 "estimator_crash",
+                "estimator_startup_hang",
             ) and d.state == ST_FAILSAFE and d.action == ACT_HOLD:
                 return i
             if name == "worker_restart" and d.action == ACT_HOLD:
@@ -1434,6 +1440,8 @@ class FlightLoop:
                     "loop_max_us": status_fields.get(
                         "loop_max_us", status_fields.get("max_exec_us")
                     ),
+                    "p99_exec_ns": status_fields.get("p99_exec_ns"),
+                    "max_exec_ns": status_fields.get("max_exec_ns"),
                     "loop_miss": status_fields.get(
                         "loop_miss", status_fields.get("misses")
                     ),
@@ -1444,6 +1452,7 @@ class FlightLoop:
                     "loop_prio": status_fields.get("loop_prio"),
                     "loop_policy": status_fields.get("loop_policy"),
                     "loop_seq": status_fields.get("loop_seq"),
+                    "window_ticks": status_fields.get("window_ticks"),
                     "stress": (
                         bool(status_fields["stress"])
                         if "stress" in status_fields

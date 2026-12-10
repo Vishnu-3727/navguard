@@ -39,6 +39,7 @@
 #include "state_machine.h"
 
 #define NG_FLIGHT_MODE_MAX 5
+#define NG_SENDER_PRIO 25
 
 /* --- Shared seqlock slots --- */
 
@@ -236,6 +237,7 @@ static void fill_status_struct(const output_slot_t *out, uint64_t now_ns,
     st->proposals_rejected = out->proposals_rejected;
     st->telem_accepted = out->telem_accepted;
     st->transitions = out->faults.count;
+    st->pid = (int32_t)getpid();
 }
 
 static void sort_u32(uint32_t *a, size_t n);
@@ -250,10 +252,13 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     unsigned long long prop_age_ms;
     unsigned long hold_ms;
     unsigned long max_exec_us;
+    unsigned long long max_exec_ns;
     unsigned long long min_per_us;
     unsigned long long max_per_us;
     unsigned long long max_late_us;
     unsigned long p99_exec_us;
+    unsigned long p99_exec_ns;
+    unsigned long long window_ticks;
     unsigned long long t_us;
     ng_rm_timing_t tm;
 
@@ -280,11 +285,14 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     }
 
     max_exec_us = (unsigned long)(out->timing.max_exec_ns / 1000ull);
+    max_exec_ns = (unsigned long long)out->timing.max_exec_ns;
     min_per_us = (unsigned long long)(out->timing.min_period_ns / 1000ull);
     max_per_us = (unsigned long long)(out->timing.max_period_ns / 1000ull);
     max_late_us = (unsigned long long)(out->timing.max_lateness_ns / 1000ull);
     fill_timing_struct(&out->timing, &tm);
     p99_exec_us = (unsigned long)(tm.p99_exec_ns / 1000u);
+    p99_exec_ns = (unsigned long)tm.p99_exec_ns;
+    window_ticks = (unsigned long long)tm.window_ticks;
     t_us = (unsigned long long)(now_ns / 1000ull);
 
     rxstats_slot_t rx;
@@ -302,8 +310,10 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         "loop_seq=%u prop_ok=%u prop_rej=%u telem_rx=%u "
         "rx_ok=%u dup_rej=%u old_rej=%u stale_rej=%u crc_rej=%u range_rej=%u "
         "bad_rej=%u rej_last=%d fault_rx=%u "
-        "transitions=%u misses=%llu ring_drops=%llu max_exec_us=%lu t_us=%llu "
-        "min_per_us=%llu max_per_us=%llu max_late_us=%llu p99_exec_us=%lu "
+        "transitions=%u misses=%llu window_ticks=%llu ring_drops=%llu "
+        "max_exec_us=%lu max_exec_ns=%llu t_us=%llu "
+        "min_per_us=%llu max_per_us=%llu max_late_us=%llu "
+        "p99_exec_us=%lu p99_exec_ns=%lu "
         "fault_t_us=%llu fault_id=%u "
         "late_hist=%llu,%llu,%llu,%llu,%llu,%llu "
         "loop_prio=%d loop_policy=FIFO\n",
@@ -321,8 +331,10 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         (unsigned)rx.stats.bad_rej, (int)rx.stats.last_err,
         (unsigned)rx.stats.fault_rx,
         (unsigned)st.transitions,
-        (unsigned long long)out->timing.misses, ring_drops, max_exec_us, t_us,
-        min_per_us, max_per_us, max_late_us, p99_exec_us,
+        (unsigned long long)out->timing.misses, window_ticks, ring_drops,
+        max_exec_us, max_exec_ns, t_us,
+        min_per_us, max_per_us, max_late_us,
+        p99_exec_us, p99_exec_ns,
         (unsigned long long)rx.stats.last_fault_t_us,
         (unsigned)rx.stats.last_fault_id,
         (unsigned long long)out->timing.late_hist[0],
@@ -366,6 +378,7 @@ static void fill_timing_struct(const ng_timing_t *src, ng_rm_timing_t *dst)
     dst->min_period_ns = src->min_period_ns;
     dst->max_period_ns = src->max_period_ns;
     dst->max_lateness_ns = src->max_lateness_ns;
+    dst->window_ticks = src->window_ticks;
 
     n = (src->ticks < NG_TIMING_RING_LEN)
             ? (size_t)src->ticks
@@ -1276,7 +1289,37 @@ int main(int argc, char **argv)
     }
 
     pthread_t send_tid;
-    prc = pthread_create(&send_tid, NULL, sender_thread, NULL);
+    {
+        pthread_attr_t sattr;
+        struct sched_param ssp;
+
+        pthread_attr_init(&sattr);
+        pthread_attr_setinheritsched(&sattr, PTHREAD_EXPLICIT_SCHED);
+        pthread_attr_setschedpolicy(&sattr, SCHED_FIFO);
+        memset(&ssp, 0, sizeof ssp);
+        ssp.sched_priority = NG_SENDER_PRIO;
+        pthread_attr_setschedparam(&sattr, &ssp);
+
+        prc = pthread_create(&send_tid, &sattr, sender_thread, NULL);
+        if (prc != 0) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "pthread_create(sender prio=%d policy=FIFO): %s; falling back to default",
+                       NG_SENDER_PRIO, strerror(prc));
+            }
+            fprintf(stderr,
+                    "warning: pthread_create(sender prio=%d): %s; falling back to default\n",
+                    NG_SENDER_PRIO, strerror(prc));
+            prc = pthread_create(&send_tid, NULL, sender_thread, NULL);
+        } else {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_INFO,
+                       "sender thread started prio=%d policy=FIFO",
+                       NG_SENDER_PRIO);
+            }
+        }
+        pthread_attr_destroy(&sattr);
+    }
     if (prc != 0) {
         fprintf(stderr, "pthread_create(sender): %s\n", strerror(prc));
         atomic_store(&g_stop, 1);

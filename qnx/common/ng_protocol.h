@@ -35,6 +35,7 @@ enum ng_msg_type {
 };
 
 #define NG_FAULT_ID_RM_CRASH 11u
+#define NG_FAULT_ID_EST_STARTUP_HANG 12u
 
 /* Wire header layout (offset: field)
  *   0  magic        u16
