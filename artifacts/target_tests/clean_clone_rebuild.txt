@@ -1,11 +1,11 @@
-Clean-clone rebuild, 2026-12-10, commit 42d62f4
-git clone <repo> clean && bash qnx/build.sh  ->  build OK, 28 binaries.
+Clean-clone rebuild, 2026-12-10, commit 0a1b28e
+git clone <repo> clean && bash qnx/build.sh  ->  build OK, 30 binaries.
 make -f qnx/tests/Makefile.host test (WSL Ubuntu 22.04, gcc, -Werror -Wconversion):
 test_protocol: 58 checks, 0 failures
 test_validation: 38 checks, 0 failures
 test_gate: 50 checks, 0 failures
-test_state_machine: 1091 checks, 0 failures
-test_safety_tick: 307 checks, 0 failures
+test_state_machine: 1122 checks, 0 failures
+test_safety_tick: 310 checks, 0 failures
 test_estimator: 46 checks, 0 failures
 test_restart_policy: 38 checks, 0 failures
-python -m unittest discover -s host/tests -t .  ->  Ran 87 tests in 39.257s, OK
+python -m unittest discover -s host/tests -t .  ->  Ran 98 tests in 48.373s, OK

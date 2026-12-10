@@ -9,7 +9,7 @@ NavGuard separates untrusted navigation planning from the authoritative safety-c
 | `guardian` | main (`MsgReceive`) | `SCHED_FIFO`, priority `22` (`NG_GUARDIAN_PRIO`) | `root` (`procmgr_ability` keeps `SPAWN`, `PUBLIC_CHANNEL`, `SETUID`, `SETGID`, and root `MEM_LOCK`/`PRIORITY`; denies & locks `FORK`, `IO`, `CHROOT`, `REBOOT`, `POWER`, plus non-root `MEM_LOCK`/`PRIORITY`) | Spawns `supervisor` (`-s` path, default `/tmp/supervisor`); 50 ms tick; accepts `NG_PULSE_GUARDIAN_HB` only from the supervisor pid; `SIGKILL` after 500 ms without heartbeat (1500 ms startup grace); respawn 200 ms after any exit, capped at 5 per 60 s and re-armed when the window drains |
 | `guardian` | `reaper_thread` | `SCHED_FIFO`, priority `22` (`NG_GUARDIAN_PRIO`) | `root` | Calls `waitpid(-1, &status, 0)`, records the exit, and sends `NG_PULSE_TICK` to the guardian channel |
 | `safety_rm` | `safety_loop_thread` | `SCHED_FIFO`, priority `50` (default `-p 50`) | `root` (with `mlockall`) | 10 ms periodic safety tick, state machine, command gate, timing ring |
-| `safety_rm` | `sender_thread` | Normal (default) | `root` | Drains SPSC decision ring & fault transitions every 20 ms; sends UDP `DECISION`/`STATUS` and `slog2f` |
+| `safety_rm` | `sender_thread` | `SCHED_FIFO`, priority `25` (`NG_SENDER_PRIO`; falls back to default if `pthread_create` fails) | `root` | Drains SPSC decision ring & fault transitions every 20 ms; sends UDP `DECISION`/`STATUS` and `slog2f` |
 | `safety_rm` | main (`dispatch_block`) | Normal (default) | `root` | Serves `/dev/navguard/control` `read`, `write`, `devctl` |
 | `telemetry_rx` | `rx_thread` | `SCHED_FIFO`, priority `30` (default `-p 30`) | `root` | Owns UDP `47910`, validates frames, pushes telemetry/proposals/stats to `safety_rm`, relays fault IPC |
 | `telemetry_rx` | main | Normal (default) | `root` | Signal handling and thread join |
@@ -33,10 +33,10 @@ Optional stress tool: `cpu_hog` spawns 4 threads at `SCHED_RR` priority `10` (be
   - `NG_DCMD_GET_STATUS` (`__DIOF`): returns `ng_rm_status_t`
   - `NG_DCMD_GET_DECISION` (`__DIOF`): returns `ng_decision_t`
   - `NG_DCMD_GET_FAULTS` (`__DIOF`): returns `ng_rm_faults_t` (up to 16 recent transitions)
-  - `NG_DCMD_GET_TIMING` (`__DIOF`): returns `ng_rm_timing_t` (ticks, misses, exec/period/lateness, p50/p99)
+  - `NG_DCMD_GET_TIMING` (`__DIOF`): returns `ng_rm_timing_t` (`ticks`, `window_ticks`, `misses`, exec/period/lateness, p50/p99)
   - `NG_DCMD_GET_TELEMETRY` (`__DIOF`): returns `ng_rm_telem_age_t` (latest telemetry + age + valid flag)
-  - `NG_DCMD_SET_TELEMETRY` (`__DIOT`): `telemetry_rx` pushes validated `ng_rm_telem_t`
-  - `NG_DCMD_HEARTBEAT` (`__DION`): `estimator` updates `g_hb_slot`
+  - `NG_DCMD_SET_TELEMETRY` (`__DIOT`): `telemetry_rx` pushes validated `ng_rm_telem_t` (`safety_rm` rejects out-of-range fields with `EINVAL`)
+  - `NG_DCMD_HEARTBEAT` (`__DION`): `estimator` updates `g_hb_slot` (accepted only from the registered `worker_pid`, or `euid == 0` while `worker_pid == 0`)
   - `NG_DCMD_SET_WORKER` (`__DIOT`): `supervisor` updates `worker_alive` and `restarts_in_window`
   - `NG_DCMD_SET_PEER` (`__DIOT`): `telemetry_rx` updates host return IPv4/port
   - `NG_DCMD_SET_RX_STATS` (`__DIOT`): `telemetry_rx` pushes rx/reject counters and last fault id/timestamp
@@ -58,7 +58,7 @@ To keep `safety_loop_thread` free of mutexes and unbounded blocking, `safety_rm`
 - `estimator` opens `NG_SUP_NAME` via `name_open()` **before** `drop_privileges()`, and keeps `PROCMGR_AID_CONNECTION` (allowed and locked for `NONROOT`) across `setuid(1000)` because QNX 8.0 requires `PROCMGR_AID_CONNECTION` at `MsgSendPulse()` time to send a pulse to a channel owned by another uid (`supervisor` runs as `uid 0`).
 - `supervisor`'s `reaper_thread` sends `NG_PULSE_CHILD_EXIT` with the exited `pid` via `MsgSendPulse()`.
 - `supervisor` sends `NG_PULSE_GUARDIAN_HB` to `NG_GUARDIAN_NAME` on every 50 ms tick (`name_open()` retried at most once per second while absent); `guardian` validates the pulse sender with `ConnectClientInfo()` because `MsgReceive()` does not fill `_msg_info` for pulses.
-- `telemetry_rx` relays `NG_MSG_FAULT` commands to `estimator` or `supervisor` using `name_open()` and `MsgSend()` bounded by `TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, ...)` with a 100 ms timeout (`1000 ms` for `NG_CMD_SUP_OPERATOR_RESET`).
+- `telemetry_rx` relays `NG_MSG_FAULT` commands to `estimator` or `supervisor` using `name_open()` and `MsgSend()` bounded by `TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY, ...)` with a 100 ms timeout (`1500 ms` for `NG_CMD_SUP_OPERATOR_RESET`).
 
 ## 3. Message Formats
 
@@ -68,7 +68,7 @@ All UDP wire framing, byte order, CRC32, message types, field offsets, and valid
 
 `scripts/run_target.sh start` brings up the target processes in order:
 
-1. Start `telemetry_rx -K` in the background (`-K` allows `supervisor` to remain the sole heartbeat authority or disables `telemetry_rx` synthetic heartbeat if configured).
+1. Start `telemetry_rx -K` in the background (`-K` is accepted as a compatibility no-op; `estimator` is the sole `NG_DCMD_HEARTBEAT` writer).
 2. Start `guardian -s "$PWD/supervisor"` in the background; `guardian` becomes the parent of `supervisor`, which becomes the parent of both `safety_rm` (via `posix_spawn()` when `/dev/navguard/control` does not already exist, otherwise adopted) and `estimator` (via `posix_spawn()`).
 3. Poll up to 5 seconds for `/dev/navguard/control` to appear.
 
@@ -77,6 +77,6 @@ The process tree is `guardian > supervisor > safety_rm + estimator`; `telemetry_
 ## 5. Failure Handling
 
 - **Supervisor hang or crash:** `guardian` SIGKILLs a supervisor that stops sending `NG_PULSE_GUARDIAN_HB` for 500 ms (after a 1500 ms startup grace) and respawns it 200 ms after any exit, capped at 5 respawns per 60 s (re-armed when the window drains). The new supervisor adopts a surviving `safety_rm` (pid from `NG_DCMD_GET_STATUS`) and kills the orphaned `estimator` without charging the worker restart budget, so `safety_rm` never has to stop running. The remaining single point of failure is `guardian` itself (about 200 lines of policy logic, no network inputs, no control commands), with the board watchdog (`wdtkick`) as the last resort.
-- **Planner hang or crash:** `safety_loop_thread` never waits on `estimator`. Stale heartbeat (> 250 ms) or `worker_alive == 0` transitions `safety_rm` to `FAILSAFE` (`HOLD`, `LAND`, `RTL`, or `DISARM`). `supervisor` kills hung workers (`SIGKILL` after 400 ms heartbeat deadline, or after `NG_WORKER_STARTUP_GRACE_MS` 1000 ms if a newly spawned worker never sends an initial heartbeat) and respawns up to 3 times in 60 s before entering `RECOVERY_LOCKOUT`.
+- **Planner hang or crash:** `safety_loop_thread` never waits on `estimator`. Stale heartbeat (> 250 ms) or `worker_alive == 0` transitions `safety_rm` to `FAILSAFE` (`HOLD`, `LAND`, or `RTL`; `DISARM` is a host-simulator action only). `supervisor` kills hung workers (`SIGKILL` after 400 ms heartbeat deadline, or after `NG_WORKER_STARTUP_GRACE_MS` 1000 ms if a newly spawned worker never sends an initial heartbeat) and respawns up to 3 times in 60 s before entering `RECOVERY_LOCKOUT`.
 - **Telemetry loss or corruption:** Malformed, bad-CRC, duplicate, out-of-order, or stale frames are rejected in `telemetry_rx` without touching `g_telem_slot`. Link silence > 500 ms transitions `safety_rm` to `FAILSAFE`. After `1000 ms` (`NG_SESSION_GAP_NS`) without accepted telemetry or proposals, `telemetry_rx` resets its sequence tracker for a new session while `safety_rm` remains in `FAILSAFE` until the full recovery hold completes.
 - **Resource manager disconnect:** `telemetry_rx`, `estimator`, and `supervisor` detect disconnect `errno` values (`EBADF`, `ENOENT`, `ENXIO`, `ESRCH`, `ECONNRESET`, `EPIPE`), close the fd, and retry opening `/dev/navguard/control`.

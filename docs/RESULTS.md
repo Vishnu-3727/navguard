@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Target | `qnx` |
-| Date (UTC) | `2026-12-10T11:47:13.935248+00:00` |
+| Date (UTC) | `2026-12-10T14:40:32.289634+00:00` |
 | Repetitions per metric | `20` |
 | Loop timing window (s) | `60.0` |
 
@@ -24,28 +24,29 @@ All timing and detection-latency metrics are measured on the target using its mo
 
 | Metric | baseline | cpu_stress |
 |---|---:|---:|
-| Loop ticks (`loop_seq`) | 1104326 | 1126654 |
+| Window ticks since timing reset (`window_ticks`) | 6003 | 6010 |
+| Lifetime loop_seq (`loop_seq`) | 13733 | 36004 |
 | Deadline misses (`misses`) | 0 | 0 |
 | Min period (`min_per_us`, us) | 9998 | 9997 |
 | Max period (`max_per_us`, us) | 10001 | 10002 |
-| Max release lateness (`max_late_us`, us) | 814 | 814 |
-| Max execution time (`max_exec_us`, us) | 0 | 0 |
-| p99 execution time (`p99_exec_us`, us) | 0 | 0 |
+| Max release lateness (`max_late_us`, us) | 824 | 825 |
+| Max execution time (`max_exec_ns`, ns) | 981 | 2926 |
+| p99 execution time (`p99_exec_ns`, ns) | 556 | 518 |
 
-Execution time is reported in whole microseconds, so values below 1 us read `0`; the measured maximum release lateness was 814 us, below the 1 ms system tick (`ClockPeriod` 1 ms on this target, `artifacts/target_tests/pidin_priorities.txt`), and is not a missed deadline.
+Execution time is reported in nanoseconds (and also in whole microseconds in STATUS for compatibility), so sub-microsecond execution is visible; the measured maximum release lateness was 825 us, below the 1 ms system tick (`ClockPeriod` 1 ms on this target, `artifacts/target_tests/pidin_priorities.txt`), and is not a missed deadline.
 
 ## Detection Latencies
 
 | Condition | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Detected by |
 |---|---|---:|---:|---:|---:|---:|---|
-| `baseline` | `telemetry_loss` | 20 | 505.1 | 507.2 | 509.6 | 509.6 | - |
-| `baseline` | `heartbeat_loss` | 20 | 251.0 | 251.0 | 260.0 | 260.0 | - |
-| `baseline` | `heartbeat_loss_fault_to_transition` | 20 | 241.2 | 249.2 | 250.2 | 250.2 | - |
-| `baseline` | `worker_crash` | 20 | 8.8 | 12.7 | 13.0 | 13.0 | WORKER_CRASH 20 |
-| `cpu_stress` | `telemetry_loss` | 20 | 504.4 | 509.3 | 509.7 | 509.7 | - |
-| `cpu_stress` | `heartbeat_loss` | 20 | 253.7 | 260.0 | 260.0 | 260.0 | - |
-| `cpu_stress` | `heartbeat_loss_fault_to_transition` | 20 | 250.5 | 254.9 | 256.2 | 256.2 | - |
-| `cpu_stress` | `worker_crash` | 20 | 247.6 | 258.3 | 259.2 | 259.2 | HB_STALE 20 |
+| `baseline` | `telemetry_loss` | 20 | 503.6 | 509.2 | 509.5 | 509.5 | - |
+| `baseline` | `heartbeat_loss` | 20 | 253.0 | 253.0 | 253.0 | 253.0 | - |
+| `baseline` | `heartbeat_loss_fault_to_transition` | 20 | 245.7 | 251.8 | 252.8 | 252.8 | - |
+| `baseline` | `worker_crash` | 20 | 6.2 | 12.4 | 12.6 | 12.6 | WORKER_CRASH 20 |
+| `cpu_stress` | `telemetry_loss` | 20 | 504.3 | 508.8 | 508.9 | 508.9 | - |
+| `cpu_stress` | `heartbeat_loss` | 20 | 255.0 | 260.0 | 260.0 | 260.0 | - |
+| `cpu_stress` | `heartbeat_loss_fault_to_transition` | 20 | 247.7 | 258.7 | 259.6 | 259.6 | - |
+| `cpu_stress` | `worker_crash` | 20 | 248.0 | 256.9 | 259.5 | 259.5 | HB_STALE 20 |
 
 Under equal-priority CPU load, process teardown of the crashed worker runs at the worker's priority, so detection can fall back to the heartbeat deadline; the safety island reaches FAILSAFE either way.
 
@@ -53,25 +54,26 @@ Under equal-priority CPU load, process teardown of the crashed worker runs at th
 
 | id | name | outcome | host-observed detect (ms) | recovery, target clock (ms) |
 |---|---|---|---:|---:|
-| `F01` | `gps_degradation` | `pass` | 0.0 | 1050.0 |
-| `F02` | `telemetry_timeout` | `pass` | 631.1 | 2170.0 |
-| `F03` | `estimator_heartbeat_timeout` | `pass` | 239.7 | 2470.0 |
-| `F04` | `estimator_crash` | `pass` | 0.0 | 2280.0 |
-| `F05` | `nan_command` | `pass` | 0.0 | 0.0 |
+| `F01` | `gps_degradation` | `pass` | 21.8 | 1050.0 |
+| `F02` | `telemetry_timeout` | `pass` | 601.2 | 2140.0 |
+| `F03` | `estimator_heartbeat_timeout` | `pass` | 256.9 | 2470.0 |
+| `F04` | `estimator_crash` | `pass` | 43.9 | 2290.0 |
+| `F05` | `nan_command` | `pass` | 42.8 | 0.0 |
 | `F06` | `infinity_command` | `pass` | 21.6 | 0.0 |
-| `F07` | `extreme_velocity` | `pass` | 0.0 | 0.0 |
-| `F08` | `duplicate_telemetry` | `pass` | 21.3 | 0.0 |
-| `F09` | `out_of_order_telemetry` | `pass` | 0.0 | 0.0 |
-| `F10` | `stale_telemetry` | `pass` | 84.2 | 0.0 |
-| `F11` | `udp_link_interruption` | `pass` | 1002.1 | 2560.0 |
-| `F12` | `repeated_worker_crashes` | `pass` | 840.6 | 2030.0 |
-| `F13` | `recovery_lockout` | `pass` | 839.5 | 2020.0 |
-| `F14` | `worker_restart` | `pass` | 286.2 | 2280.0 |
-| `F15` | `invalid_protocol_version` | `pass` | 22.0 | 0.0 |
-| `F16` | `bad_crc` | `pass` | 44.1 | 0.0 |
-| `F17` | `truncated_datagram` | `pass` | 0.0 | 0.0 |
-| `F18` | `duplicate_proposal` | `pass` | 85.7 | 0.0 |
-| `F19` | `safety_rm_restart` | `pass` | 252.1 | 2230.8 |
+| `F07` | `extreme_velocity` | `pass` | 49.5 | 0.0 |
+| `F08` | `duplicate_telemetry` | `pass` | n/a | 0.0 |
+| `F09` | `out_of_order_telemetry` | `pass` | n/a | 0.0 |
+| `F10` | `stale_telemetry` | `pass` | n/a | 0.0 |
+| `F11` | `udp_link_interruption` | `pass` | 1001.3 | 2540.0 |
+| `F12` | `repeated_worker_crashes` | `pass` | 865.1 | 2030.0 |
+| `F13` | `recovery_lockout` | `pass` | 862.4 | 2030.0 |
+| `F14` | `worker_restart` | `pass` | 22.1 | 2240.0 |
+| `F15` | `invalid_protocol_version` | `pass` | n/a | 0.0 |
+| `F16` | `bad_crc` | `pass` | n/a | 0.0 |
+| `F17` | `truncated_datagram` | `pass` | n/a | 0.0 |
+| `F18` | `duplicate_proposal` | `pass` | n/a | 0.0 |
+| `F19` | `safety_rm_restart` | `pass` | 218.5 | 2259.1 |
+| `F20` | `worker_hang_restart` | `pass` | 253.9 | 2480.0 |
 
 In remote mode, `host-observed detect (ms)` is measured on the host from sending the fault to observing the result (including network transit and 10 Hz `STATUS` sampling), whereas `recovery, target clock (ms)` is measured on the target clock from transition timestamps; see the Detection Latencies table above for target-clock detection numbers.
 

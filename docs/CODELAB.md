@@ -1,6 +1,6 @@
 # NavGuard Codelab: QNX 8.0 Real-Time Safety Island (~90 minutes)
 
-In this codelab you will run NavGuard first in **no-hardware dev stand-in mode** on your laptop, then cross-compile and deploy the four-process **QNX Neutrino 8.0** safety island (`safety_rm`, `telemetry_rx`, `supervisor`, `estimator`) to a Raspberry Pi 5, inspect QNX kernel scheduling, resource managers, message passing, pulses, and `procmgr_ability` confinement, and run live fault-injection and CPU-stress experiments.
+In this codelab you will run NavGuard first in **no-hardware dev stand-in mode** on your laptop, then cross-compile and deploy the five-process **QNX Neutrino 8.0** safety island (`guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, `estimator`) to a Raspberry Pi 5, inspect QNX kernel scheduling, resource managers, message passing, pulses, and `procmgr_ability` confinement, and run live fault-injection and CPU-stress experiments.
 
 Run all host commands from the repository root (`navguard/`).
 
@@ -24,13 +24,13 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
 
    Open `http://127.0.0.1:8080/` in your browser. The top bar displays `DEV STAND-IN · not QNX` and the 2D canvas animates the square mission in `NORMAL` state.
 
-2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 19-scenario fault suite against the stand-in:
+2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 20-scenario fault suite against the stand-in:
 
    ```sh
    python -m host.tests.fault_runner
    ```
 
-   **What you should see:** All 19 scenarios (`F01`–`F19`) report `pass`, and a JSON report is written to `artifacts/results/`.
+   **What you should see:** All 20 scenarios (`F01`–`F20`) report `pass`, and a JSON report is written to `artifacts/results/`.
 
 > **Concept — Decoupled Safety Architecture:**
 > Even in stand-in mode, the host simulator and dashboard never clamp or gate commands themselves. All validation happens inside the safety state machine ([qnx/safety_rm/state_machine.c](../qnx/safety_rm/state_machine.c)) and command gate ([qnx/safety_rm/command_gate.c](../qnx/safety_rm/command_gate.c)), which compile identically on host (`gcc`) and target (`qcc`).
@@ -57,7 +57,7 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
    ```
 
 > **Concept — `qcc` Cross-Compilation Targets:**
-> `qcc` wraps GCC 12.2.0 and selects the target architecture via `-Vgcc_nto<arch>` (`aarch64le` for Raspberry Pi 5, `x86_64` for QEMU/x86). In [qnx/build.sh](../qnx/build.sh#L41-L52), every binary is built with `-std=c11 -Wall -Wextra -Werror -O2` and linked against QNX system libraries such as `-lslog2` and `-lsocket`.
+> `qcc` wraps GCC 12.2.0 and selects the target architecture via `-Vgcc_nto<arch>` (`aarch64le` for Raspberry Pi 5, `x86_64` for QEMU/x86). In [qnx/build.sh](../qnx/build.sh#L41-L79), every binary is built with `-std=c11 -Wall -Wextra -Werror -O2` and linked against QNX system libraries such as `-lslog2` and `-lsocket`.
 
 ---
 
@@ -96,7 +96,7 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
 
 ## Step 3: Cross-Compile and Deploy NavGuard (~10 minutes)
 
-1. From the repository root in Linux/WSL (with `qnxsdp-env.sh` sourced, or `QNX_SDP` pointing to your SDP root), build all 28 binaries and deploy every `*_aarch64le` binary to `/tmp` on the Pi 5:
+1. From the repository root in Linux/WSL (with `qnxsdp-env.sh` sourced, or `QNX_SDP` pointing to your SDP root), build all 30 binaries (15 per architecture) and deploy every `*_aarch64le` binary to `/tmp` on the Pi 5:
 
    ```sh
    ./qnx/build.sh --deploy <target-host>
@@ -108,9 +108,10 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
    build/qnx/hello_aarch64le
    ...
    build/qnx/cpu_hog_x86_64
-   build OK, 28 binaries.
+   build OK, 30 binaries.
    deployed /tmp/cpu_hog to qnxuser@<target-host>
    deployed /tmp/estimator to qnxuser@<target-host>
+   deployed /tmp/guardian to qnxuser@<target-host>
    deployed /tmp/hello to qnxuser@<target-host>
    deployed /tmp/ngctl to qnxuser@<target-host>
    deployed /tmp/safety_rm to qnxuser@<target-host>
@@ -164,8 +165,8 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 | `/tmp/test_protocol` | 58 checks, 0 failures |
 | `/tmp/test_validation` | 38 checks, 0 failures |
 | `/tmp/test_gate` | 50 checks, 0 failures |
-| `/tmp/test_state_machine` | 1091 checks, 0 failures |
-| `/tmp/test_safety_tick` | 307 checks, 0 failures |
+| `/tmp/test_state_machine` | 1122 checks, 0 failures (`artifacts/target_tests/test_state_machine.txt`) |
+| `/tmp/test_safety_tick` | 310 checks, 0 failures (`artifacts/target_tests/test_safety_tick.txt`) |
 | `/tmp/test_estimator` | 46 checks, 0 failures |
 | `/tmp/test_restart_policy` | 38 checks, 0 failures |
 
@@ -189,10 +190,10 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    **What you should see from `./run_target.sh start`:**
 
    ```
-   started: supervisor=<pid> telemetry_rx=<pid>
+   started: guardian=<pid> telemetry_rx=<pid>
    ```
 
-   `run_target.sh start` launches `telemetry_rx -K` and `supervisor` (which in turn spawns `safety_rm` and `estimator`), then waits up to 4 s for `/dev/navguard/control`. Passing `-K` to `telemetry_rx` disables its interim synthetic heartbeat (`g_disable_hb = 1` in [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L664-L666)) so `estimator` and `supervisor` remain the sole heartbeat authority.
+   `run_target.sh start` launches `telemetry_rx -K` and `guardian` (which spawns `supervisor`, which in turn spawns `safety_rm` and `estimator`), then waits up to 5 s for `/dev/navguard/control`. `telemetry_rx` no longer sends an interim heartbeat (`-K` is kept as a compatibility no-op in [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L796-L798)): `estimator` is the sole `NG_DCMD_HEARTBEAT` writer ([qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L567-L574)), `safety_rm` accepts `NG_DCMD_HEARTBEAT` only from the registered `worker_pid` (or `euid == 0` when `worker_pid == 0`), and `supervisor` monitors worker `NG_PULSE_HEARTBEAT` pulses.
 
 2. Verify QNX resource manager, scheduling priorities, privilege drop, and structured logging on the target (as `root`):
 
@@ -211,70 +212,71 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    - `./ngctl -U 1000 telem 3 90 0` failing with `Operation not permitted` (`EPERM`), proving an unprivileged caller cannot forge telemetry `devctl`s.
 
 > **Concept — QNX Resource Manager (`/dev/navguard/control`):**
-> `safety_rm` registers `/dev/navguard/control` in the QNX pathname space so any process can `open()`, `read()`, `write()` 24-byte proposals, and send structured `devctl()` queries.
+> `safety_rm` registers `/dev/navguard/control` with mode `0660` owned by `root:<worker-gid>` (default `gid 1000`). Root and worker-group members can `open()` it: the unprivileged `estimator` (`uid 1000`) can `read()` state, send `NG_DCMD_HEARTBEAT` (verified against the registered `worker_pid`), and `write()` 24-byte proposals, while privileged `devctl()` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`) require `euid == 0`.
 > ```c
-> // qnx/safety_rm/safety_rm.c:1176-1185
+> // qnx/safety_rm/safety_rm.c:1241-1256
 > iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs,
 >                  _RESMGR_IO_NFUNCS, &ifuncs);
 > ifuncs.read = io_read;
 > ifuncs.write = io_write;
 > ifuncs.devctl = io_devctl;
 > iofunc_attr_init(&attr, S_IFNAM | 0660, NULL, NULL);
+> attr.gid = g_gid;
 >
 > int rm_id = resmgr_attach(dpp, &rattr, NG_RM_PATH, _FTYPE_ANY, 0,
 >                           &cfuncs, &ifuncs, &attr);
 > ```
-> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L1176-L1185).
+> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L1241-L1256).
 
 > **Concept — Native Message Passing (`name_attach`, `MsgSend`, `MsgReceive`, `MsgReply`):**
-> `estimator` and `supervisor` attach named channels (`NG_EST_NAME`, `NG_SUP_NAME`) and receive commands synchronously in a `MsgReceive()` loop, while `telemetry_rx` sends fault commands with `TimerTimeout()` + `MsgSend()`.
+> `estimator`, `supervisor`, and `guardian` attach named channels (`NG_EST_NAME`, `NG_SUP_NAME`, `NG_GUARDIAN_NAME`) and receive messages/pulses in a `MsgReceive()` loop, while `telemetry_rx` sends fault commands with `TimerTimeout()` + `MsgSend()`.
 > ```c
-> // qnx/telemetry/telemetry_rx.c:201-204
+> // qnx/telemetry/telemetry_rx.c:280-283
 > uint64_t timeout_ns = timeout_ms * 1000000ull;
 > TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
 >              &ev, &timeout_ns, NULL);
 > long rc = MsgSend(*coid, &cmd, sizeof cmd, NULL, 0);
 > ```
-> See [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L201-L204) and [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L360-L477).
+> See [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L278-L283) and [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L508-L645).
 
 > **Concept — Pulses & Periodic Timers (`SIGEV_PULSE_INIT`, `MsgSendPulse`):**
 > Non-blocking periodic ticks and cross-process heartbeats use fixed-size QNX pulses. `estimator` arms a `CLOCK_MONOTONIC` timer to deliver `NG_PULSE_TICK` to itself and sends `NG_PULSE_HEARTBEAT` to `supervisor` via `MsgSendPulse()`.
 > ```c
-> // qnx/estimator/estimator.c:426-428
+> // qnx/estimator/estimator.c:460-462
 > SIGEV_PULSE_INIT(&ev, self_coid, NG_HB_PULSE_PRIO, NG_PULSE_TICK, 0);
 > timer_t timer_id;
 > if (timer_create(CLOCK_MONOTONIC, &ev, &timer_id) != 0) {
 > ```
-> See [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L426-L428) and [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L555-L556).
+> See [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L460-L462) and [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L591-L592).
 
 > **Concept — `SCHED_FIFO` Priorities & Preemption:**
-> NavGuard orders real-time priorities so the safety loop always preempts telemetry ingress, supervision, and the estimator: `safety_loop_thread` at `SCHED_FIFO 50`, `telemetry_rx` at `SCHED_FIFO 30`, `supervisor` at `SCHED_FIFO 20`, and `estimator` / `cpu_hog` at `SCHED_RR 10`.
+> NavGuard orders real-time priorities so the safety loop always preempts telemetry ingress, supervision, and the estimator: `safety_loop_thread` at `SCHED_FIFO 50`, `telemetry_rx` at `SCHED_FIFO 30`, `safety_rm` `sender_thread` at `SCHED_FIFO 25`, `guardian` at `SCHED_FIFO 22`, `supervisor` at `SCHED_FIFO 20`, and `estimator` / `cpu_hog` at `SCHED_RR 10`.
 > ```c
-> // qnx/safety_rm/safety_rm.c:1202-1206
+> // qnx/safety_rm/safety_rm.c:1274-1278
 > pthread_attr_setinheritsched(&lattr, PTHREAD_EXPLICIT_SCHED);
 > pthread_attr_setschedpolicy(&lattr, SCHED_FIFO);
 > memset(&sp, 0, sizeof sp);
 > sp.sched_priority = g_prio; /* 50 */
 > pthread_attr_setschedparam(&lattr, &sp);
 > ```
-> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L1202-L1209).
+> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L1273-L1281).
 
 > **Concept — Least Privilege (`procmgr_ability` + `uid 1000` Drop):**
 > Before entering its event loop, `estimator` locks down its QNX process abilities—keeping `PROCMGR_AID_PUBLIC_CHANNEL` and `PROCMGR_AID_CONNECTION` (required for cross-UID `MsgSendPulse` to `uid 0` `supervisor`) while denying and locking `SPAWN`, `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `CHROOT`, `REBOOT`, `POWER`, `SETUID`, and `SETGID`—and drops to `uid 1000` / `gid 1000`.
 > ```c
-> // qnx/estimator/estimator.c:211-215
+> // qnx/estimator/estimator.c:245-249
 > if (procmgr_ability(0,
 >     PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_PUBLIC_CHANNEL,
 >     PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
 >     PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN,
 >     PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_FORK,
 > ```
-> See [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L211-L224).
+> See [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L245-L258).
 
 > **Concept — Structured Logging (`slog2`):**
-> Every QNX service registers a `slog2` buffer (`navguard_safety_rm`, `navguard_telemetry_rx`, `navguard_supervisor`, `navguard_estimator`) and logs state transitions, rejections, and restarts with `slog2f()` outside the critical safety loop.
+> Every QNX service registers a `slog2` buffer (`navguard_safety_rm`, `navguard_telemetry_rx`, `navguard_supervisor`, `navguard_guardian`, `navguard_estimator`) and logs state transitions, rejections, and restarts with `slog2f()` outside the critical safety loop.
 > ```c
-> // qnx/safety_rm/safety_rm.c:958-963
+> // qnx/safety_rm/safety_rm.c:1010-1015
 > slog2f(g_slog, 0, SLOG2_NOTICE,
 >        "transition %s -> %s reason=%s t_ns=%llu",
 >        state_name((uint8_t)tr->from),
@@ -282,7 +284,7 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 >        reason_name((uint16_t)tr->reason),
 >        (unsigned long long)tr->t_ns);
 > ```
-> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L958-L963).
+> See [qnx/safety_rm/safety_rm.c](../qnx/safety_rm/safety_rm.c#L1010-L1015).
 
 ---
 
@@ -304,10 +306,22 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    Watch the dashboard **Events** and **State** panels: `safety_rm` transitions immediately to `FAILSAFE` with reason `WORKER_CRASH`, `supervisor` reaps the exit and respawns `estimator` after 200 ms, and `safety_rm` steps through `FAILSAFE -> DEGRADED -> NORMAL` (1000 ms hold per step). Check `slog2info -b navguard_supervisor | tail -n 10` to see the reap and respawn entries.
 
 3. **Guided Experiment B — CPU Stress & Release Lateness Histogram:**
-   Click **CPU Stress** in the dashboard (or run `/tmp/cpu_hog -t 4` on the target). Open the dashboard **Real-time** view and watch the **Release Lateness** histogram and **Deadline Misses** counter: `safety_loop_thread` runs at `SCHED_FIFO 50` above `cpu_hog` (`SCHED_RR 10`); in the recorded run, deadline misses were `0` and maximum release lateness was `814 us` (below the 1 ms system tick). Stop CPU stress before moving on.
+   Click **CPU Stress** in the dashboard (or run `/tmp/cpu_hog -t 4` on the target). Open the dashboard **Real-time** view and watch the **Release Lateness** histogram and **Deadline Misses** counter: `safety_loop_thread` runs at `SCHED_FIFO 50` above `cpu_hog` (`SCHED_RR 10`); in the recorded run, deadline misses were `0` and maximum release lateness was `825 us` (`824 us` baseline, below the 1 ms system tick). Stop CPU stress before moving on.
 
 4. **Guided Experiment C — Crash the Safety Monitor (`safety_rm`):**
-   Trigger a `safety_rm` crash via `ngctl` or the dashboard **`SAFETY_RM CRASH`** button, or run `slay -s KILL safety_rm` as `root` on the target. Watch `slog2info` (`slog2info -b navguard_supervisor` and `slog2info -b navguard_estimator`) for `spawned safety_rm` and `reconnected`. Expected: `safety_rm` respawns, `estimator` reconnects, and the system returns to `NORMAL` within a few seconds with healthy telemetry.
+   Trigger a `safety_rm` crash via the dashboard **`F19 safety_rm crash`** button (on `#faults`), or run `slay -s KILL safety_rm` as `root` on the target. Watch `slog2info` (`slog2info -b navguard_supervisor` and `slog2info -b navguard_estimator`) for `spawned safety_rm` and `reconnected`. Expected: `safety_rm` respawns, `estimator` reconnects, and the system returns to `NORMAL` within a few seconds with healthy telemetry.
+
+5. **Guided Experiment D — Kill the Supervisor and Watch the Guardian:**
+   In your `root` SSH session on the Pi 5 while telemetry is flowing (or checking `./ngctl status`), kill `supervisor`:
+   ```sh
+   slay -s KILL supervisor
+   ```
+   Inspect `guardian` and `supervisor` logs:
+   ```sh
+   slog2info -b navguard_guardian | tail -n 10
+   slog2info -b navguard_supervisor | tail -n 10
+   ```
+   **What you should see:** `guardian` detects the exit and respawns `supervisor` ~200 ms after the kill (`249 ms` in [guardian_supervisor_kill.txt](../artifacts/target_tests/guardian_supervisor_kill.txt)); the new `supervisor` adopts the surviving `safety_rm` (`/dev/navguard/control already exists; adopting safety_rm ...`), kills and replaces the orphaned `estimator` without charging the worker restart budget (`restarts=0`), and reconnects `NG_PULSE_GUARDIAN_HB`. Note that `safety_rm` keeps serving `/dev/navguard/control` throughout.
 
 ---
 
@@ -315,13 +329,13 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 
 1. **Stop the dashboard first (`Ctrl+C`)**—both `host.dashboard.server` and `host/tests/fault_runner.py` bind local UDP port `47911`.
 
-2. Run the 19-scenario fault suite against the QNX target:
+2. Run the 20-scenario fault suite against the QNX target:
 
    ```sh
    python -m host.tests.fault_runner --target <target-host>:47910
    ```
 
-   **What you should see:** All 19 scenarios (`F01`–`F19`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
+   **What you should see:** All 20 scenarios (`F01`–`F20`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
 
 3. Optionally collect fresh `baseline` and `cpu_stress` target-clock timing measurements (~2–3 minutes):
 
@@ -355,13 +369,13 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 
 ## Success Checklist
 
-- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`19/19`) with no QNX hardware.
-- [ ] `qcc -V` succeeds and `./qnx/build.sh --deploy <target-host>` builds 28 binaries and deploys 14 `aarch64le` binaries to `/tmp`.
+- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`20/20`) with no QNX hardware.
+- [ ] `qcc -V` succeeds and `./qnx/build.sh --deploy <target-host>` builds 30 binaries (15 per architecture) and deploys 15 `aarch64le` binaries to `/tmp`.
 - [ ] All 7 on-target unit-test binaries pass (`0` failures) on the Pi 5.
-- [ ] `./run_target.sh start` starts `safety_rm`, `telemetry_rx`, `supervisor`, and `estimator` (`uid 1000`).
+- [ ] `./run_target.sh start` starts `guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, and `estimator` (`uid 1000`).
 - [ ] `ngctl -U 1000 telem 3 90 0` is rejected with `EPERM`.
-- [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; CPU stress records `0` deadline misses.
-- [ ] Remote `fault_runner.py` passes `19/19` and `make_results.py` generates `docs/RESULTS.md`.
+- [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; `slay -s KILL supervisor` triggers `guardian` respawn (~200 ms) and `safety_rm` adoption; CPU stress records `0` deadline misses.
+- [ ] Remote `fault_runner.py` passes `20/20` and `make_results.py` generates `docs/RESULTS.md`.
 
 ## Common Mistakes
 

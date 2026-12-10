@@ -47,7 +47,7 @@ Load Archivo (600, 800) and JetBrains Mono (400, 600) from Google Fonts with the
 │ FAULTS            req  inj  det  resp  rec    │ METRICS  p50  p95  p99  max     │
 │ [F01 gps degrade]  ●    ●    ●    ●     ○     │ loop     …    …    …    …   µs  │
 │ [F02 telem loss ]  ○    ○    ○    ○     ○     │ misses … · restarts … · rejects…│
-│ … all 10 controls                             ├─────────────────────────────────┤
+│ … all 12 controls                             ├─────────────────────────────────┤
 │                                               │ EVENTS (mono, newest first)     │
 │                                               │ 00:12.4 NORMAL→FAILSAFE TELEM.. │
 └──────────────────────────────────────────────┴─────────────────────────────────┘
@@ -63,7 +63,7 @@ Load Archivo (600, 800) and JetBrains Mono (400, 600) from Google Fonts with the
 
 - Buttons: 8 states (default, hover, focus-visible ring 2px `--color-ink`, active 1px press, disabled while a fault is running, loading = row pips animating, error, success = silent, pips are the feedback).
 - Motion: only the pip fill (150 ms opacity) and the map redraw. `prefers-reduced-motion` drops the pip fade.
-- Keyboard: every fault button reachable by Tab, `1`–`0` keys trigger F-controls only when the page has focus and no input is focused.
+- Keyboard: every fault button reachable by Tab, `1`–`0` keys trigger the first 10 F-controls (`F01`–`F05`, `F07`, `F08`, `F10`, `F11`, `F14`; `F19` and `F20` use their buttons) only when the page has focus and no input is focused.
 
 ## Responsive
 

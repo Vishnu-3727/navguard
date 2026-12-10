@@ -48,7 +48,7 @@ All thresholds from `qnx/common/ng_config.h`:
 2. **State check:** In `INIT`, `FAILSAFE`, or `RECOVERY_LOCKOUT`, proposals are rejected (`NG_ACT_HOLD` / `NG_R_STATE`; `safety_tick.c` emits `sm->fallback` in `FAILSAFE` and `NG_ACT_HOLD` / `NG_R_LOCKOUT` in `RECOVERY_LOCKOUT`).
 3. **Stale proposal check:** In `NORMAL` or `DEGRADED`, if no proposal has been received or `proposal_age > 100 ms`, `safety_tick.c` outputs `NG_ACT_HOLD` / `NG_R_STALE_PROPOSAL`.
 4. **Excessive attitude rejection:** If `|roll| > 2 * max_att` or `|pitch| > 2 * max_att`, the proposal is rejected (not clamped) -> `NG_ACT_HOLD` / `NG_R_ATTITUDE`.
-5. **Clamping:** Horizontal velocity `(vx, vy)` is scaled preserving direction if `hypot(vx, vy) > max_h`; `vz`, `yaw_rate`, `roll`, and `pitch` are clamped to `[-limit, +limit]`. First clamped axis sets `reason` (`SPEED`, `YAW`, `ATTITUDE`) and returns `NG_ACT_CLAMP`; otherwise `NG_ACT_PASS`.
+5. **Clamping:** Horizontal velocity `(vx, vy)` is scaled preserving direction if `hypot(vx, vy) > max_h`; `vz`, `yaw_rate`, `roll`, and `pitch` are clamped to `[-limit, +limit]` inside `ng_gate_check()`'s `out` struct. First clamped axis sets `reason` (`SPEED`, `YAW`, `ATTITUDE`) and returns `NG_ACT_CLAMP`; otherwise `NG_ACT_PASS`. Note: `ng_decision_t` emitted by `ng_safety_tick()` carries `vx`, `vy`, `vz`, and `yaw_rate` only—it has no `roll` or `pitch` fields, so `ng_safety_tick()` drops clamped attitude values after `ng_gate_check()` (while still enforcing `> 2 * max_att` rejection and setting `CLAMP` / `NG_R_ATTITUDE`).
 
 | Limit | `NORMAL` (`NG_LIMITS_NORMAL`) | `DEGRADED` (`NG_LIMITS_DEGRADED`) |
 |---|---|---|
@@ -64,7 +64,7 @@ Configured at `safety_rm` startup via `-f hold|land|rtl` (default `hold`) and ex
 - `HOLD` (`NG_ACT_HOLD`): zero velocity hover.
 - `LAND` (`NG_ACT_LAND`): descend at 1 m/s to altitude 0, then `GROUND`.
 - `RTL` (`NG_ACT_RTL`): fly to `(0, 0)` at 3 m/s, then `LAND`.
-- `DISARM` (`NG_ACT_DISARM`): only allowed when `alt <= 0.2 m`.
+- `DISARM` (`NG_ACT_DISARM`): host-simulator action only (`alt <= 0.2 m`); not a `safety_rm -f` option and never emitted by `safety_rm`.
 
 ## 5. Recovery Rules, Lockout, and Quarantine Worker
 
@@ -82,7 +82,7 @@ In `qnx/telemetry/telemetry_rx.c` (`maybe_reset_session`), if no valid telemetry
 
 - **Untrusted:** Host UDP packets (telemetry, proposals, fault commands) and the `estimator` worker process (runs unprivileged as `uid 1000` with `PROCMGR_AID_CONNECTION` kept/locked for cross-uid `MsgSendPulse` to `supervisor`, and cannot bypass `/dev/navguard/control`).
 - **Trusted:** `safety_rm` (owns `/dev/navguard/control`, state machine, command gate, and `SCHED_FIFO` loop), `telemetry_rx` (after frame validation), `supervisor` (process lifecycle and lockout authority), and `guardian` (supervisor lifecycle only; no state-machine authority).
-- **Write-path authorization:** `/dev/navguard/control` is created as `root:<worker gid>` with mode `0660` (default `gid 1000`, overridable via `safety_rm -g <gid>`) so the unprivileged worker can open and reconnect to the node after a `safety_rm` restart. Every state-changing command into the safety island—`safety_rm` `devctl` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`), the `supervisor` IPC command channel, and the `estimator` fault-injection IPC channel—still requires an `euid == 0` caller (non-root callers are rejected with `EPERM`). The untrusted `estimator` (`uid 1000`) may only read state, send heartbeats, and write proposals, and all proposals remain subject to `ng_gate_check()`.
+- **Write-path authorization:** `/dev/navguard/control` is created as `root:<worker gid>` with mode `0660` (default `gid 1000`, overridable via `safety_rm -g <gid>`) so the unprivileged worker can open and reconnect to the node after a `safety_rm` restart. Every state-changing command into the safety island—`safety_rm` `devctl` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`), the `supervisor` IPC command channel, and the `estimator` fault-injection IPC channel—still requires an `euid == 0` caller (non-root callers are rejected with `EPERM`). `NG_DCMD_HEARTBEAT` is accepted only from the registered `worker_pid` set via `NG_DCMD_SET_WORKER` (or `euid == 0` when `worker_pid == 0`), and `NG_DCMD_SET_TELEMETRY` rejects out-of-range fields (`gps_quality > 100`, `nav_confidence > 100`, `estimator_health > NG_ESTIMATOR_FAILED`, `flight_mode > NG_FLIGHT_MODE_MAX`) with `EINVAL`. The untrusted `estimator` (`uid 1000`) may only read state, send heartbeats, and write proposals, and all proposals remain subject to `ng_gate_check()`.
 
 ## 8. Limitations
 

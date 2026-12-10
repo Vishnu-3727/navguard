@@ -91,7 +91,7 @@ QNX_TARGET=
 - Limits of the prebuilt image: root filesystem is a read-only IFS, so home directories are read-only and SSH keys cannot be installed; `/tmp` is `/dev/shmem` (RAM, cleared on reboot); no `scp`, copy files with `ssh` and `cat`. A custom image built with `mkifs` from `rpi5.build` will lift these.
 - Build: `qnx/build.sh` (Task 11).
 - hello on target (2026-12-09, deployed with `qnx/build.sh --deploy`): `NavGuard hello from QNX QNX 8.0.0 RaspberryPi5`, exit 0. Raw output in `artifacts/target_tests/hello.txt`.
-- Task 12 result on target (2026-12-09): `test_protocol` 49 checks / 0 failures, `test_validation` 38 / 0, `test_gate` 50 / 0, `test_state_machine` 1091 / 0, all exit 0. Raw output in `artifacts/target_tests/`.
+- Task 12 result on target (historical 2026-12-09): `test_protocol` 49 checks / 0 failures, `test_validation` 38 / 0, `test_gate` 50 / 0, `test_state_machine` 1091 / 0, all exit 0. Current recorded target artifacts in `artifacts/target_tests/` (`2026-12-10`): `test_protocol.txt` `58 checks, 0 failures`; `test_validation.txt` `38`; `test_gate.txt` `50`; `test_state_machine.txt` `1091` (expanded to `1122` in source; fresh target run pending); `test_safety_tick.txt` `307` (expanded to `310` in source; fresh target run pending); `test_estimator.txt` `46`; `test_restart_policy.txt` `38`.
 
 ## Official installation path for QNX SDP 8.0 (Done)
 

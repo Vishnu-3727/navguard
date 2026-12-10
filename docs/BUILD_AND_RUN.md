@@ -48,7 +48,7 @@ Verify the toolchain (requires an active QNX licence):
 qcc -V
 ```
 
-`qnx/build.sh` uses `QNX_HOST` / `QNX_TARGET` if already set, or falls back to sourcing `$QNX_SDP/qnxsdp-env.sh` (`QNX_SDP` defaults to `${HOME}/qnx800`). It builds 28 `aarch64le` and `x86_64` binaries into `build/qnx/`:
+`qnx/build.sh` uses `QNX_HOST` / `QNX_TARGET` if already set, or falls back to sourcing `$QNX_SDP/qnxsdp-env.sh` (`QNX_SDP` defaults to `${HOME}/qnx800`). This invocation builds 15 binaries for each of `aarch64le` and `x86_64` (30 total) into `build/qnx/`:
 
 ```sh
 ./qnx/build.sh
@@ -78,7 +78,7 @@ cd /tmp
 ./run_target.sh status
 ```
 
-`./run_target.sh start` prints `started: safety_rm=... telemetry_rx=... supervisor=...`, and `supervisor` spawns `estimator` (`uid 1000`).
+`./run_target.sh start` prints `started: guardian=<pid> telemetry_rx=<pid>`; `guardian` spawns `supervisor`, which spawns `safety_rm` and `estimator` (`uid 1000`).
 
 To stop all NavGuard processes on the target:
 
@@ -126,7 +126,7 @@ Or run from source with `python app.py` (or `python app.py --headless`).
 
 > **Important:** Both the dashboard (`host.dashboard.server`) and `host/tests/fault_runner.py` bind local UDP port `47911` to receive `DECISION` and `STATUS` frames from the target. Stop the dashboard before running `fault_runner.py`.
 
-Run the 18-scenario fault suite (`F01`–`F18`) against the local dev stand-in:
+Run the 20-scenario fault suite (`F01`–`F20`) against the local dev stand-in:
 
 ```sh
 python -m host.tests.fault_runner
