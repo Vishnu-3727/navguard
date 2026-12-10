@@ -106,12 +106,15 @@ def render_results(measurement, faults=None, trace=None):
             f"| {label} | {_fmt_int(baseline_lt.get(key))} | "
             f"{_fmt_int(stress_lt.get(key))} |"
         )
+    late = [v for v in (baseline_lt.get("max_late_us"),
+                        stress_lt.get("max_late_us")) if v is not None]
+    late_max = _fmt_int(max(late)) if late else "n/a"
     lines.extend([
         "",
         "Execution time is reported in whole microseconds, so values below "
-        "1 us read `0`; release lateness is bounded by the system tick, "
-        "`ClockPeriod` 1 ms on this target "
-        "(`artifacts/target_tests/pidin_priorities.txt`), and is not a missed "
+        f"1 us read `0`; the measured maximum release lateness was {late_max} us, below "
+        "the 1 ms system tick (`ClockPeriod` 1 ms on this target, "
+        "`artifacts/target_tests/pidin_priorities.txt`), and is not a missed "
         "deadline.",
         "",
     ])

@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Target | `qnx` |
-| Date (UTC) | `2026-12-10T07:42:49.047085+00:00` |
+| Date (UTC) | `2026-12-10T11:47:13.935248+00:00` |
 | Repetitions per metric | `20` |
 | Loop timing window (s) | `60.0` |
 
@@ -24,28 +24,28 @@ All timing and detection-latency metrics are measured on the target using its mo
 
 | Metric | baseline | cpu_stress |
 |---|---:|---:|
-| Loop ticks (`loop_seq`) | 14941 | 37144 |
+| Loop ticks (`loop_seq`) | 1104326 | 1126654 |
 | Deadline misses (`misses`) | 0 | 0 |
 | Min period (`min_per_us`, us) | 9998 | 9997 |
-| Max period (`max_per_us`, us) | 10002 | 10002 |
-| Max release lateness (`max_late_us`, us) | 857 | 857 |
-| Max execution time (`max_exec_us`, us) | 1 | 0 |
+| Max period (`max_per_us`, us) | 10001 | 10002 |
+| Max release lateness (`max_late_us`, us) | 814 | 814 |
+| Max execution time (`max_exec_us`, us) | 0 | 0 |
 | p99 execution time (`p99_exec_us`, us) | 0 | 0 |
 
-Execution time is reported in whole microseconds, so values below 1 us read `0`; release lateness is bounded by the system tick, `ClockPeriod` 1 ms on this target (`artifacts/target_tests/pidin_priorities.txt`), and is not a missed deadline.
+Execution time is reported in whole microseconds, so values below 1 us read `0`; the measured maximum release lateness was 814 us, below the 1 ms system tick (`ClockPeriod` 1 ms on this target, `artifacts/target_tests/pidin_priorities.txt`), and is not a missed deadline.
 
 ## Detection Latencies
 
 | Condition | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Detected by |
 |---|---|---:|---:|---:|---:|---:|---|
-| `baseline` | `telemetry_loss` | 20 | 504.4 | 508.7 | 508.7 | 508.7 | - |
-| `baseline` | `heartbeat_loss` | 20 | 256.0 | 256.0 | 256.0 | 256.0 | - |
-| `baseline` | `heartbeat_loss_fault_to_transition` | 20 | 247.4 | 254.5 | 254.6 | 254.6 | - |
-| `baseline` | `worker_crash` | 20 | 8.0 | 11.6 | 12.5 | 12.5 | WORKER_CRASH 20 |
-| `cpu_stress` | `telemetry_loss` | 20 | 504.0 | 509.1 | 509.6 | 509.6 | - |
-| `cpu_stress` | `heartbeat_loss` | 20 | 256.0 | 260.0 | 260.0 | 260.0 | - |
-| `cpu_stress` | `heartbeat_loss_fault_to_transition` | 20 | 249.1 | 259.4 | 259.7 | 259.7 | - |
-| `cpu_stress` | `worker_crash` | 20 | 247.0 | 259.4 | 259.9 | 259.9 | HB_STALE 20 |
+| `baseline` | `telemetry_loss` | 20 | 505.1 | 507.2 | 509.6 | 509.6 | - |
+| `baseline` | `heartbeat_loss` | 20 | 251.0 | 251.0 | 260.0 | 260.0 | - |
+| `baseline` | `heartbeat_loss_fault_to_transition` | 20 | 241.2 | 249.2 | 250.2 | 250.2 | - |
+| `baseline` | `worker_crash` | 20 | 8.8 | 12.7 | 13.0 | 13.0 | WORKER_CRASH 20 |
+| `cpu_stress` | `telemetry_loss` | 20 | 504.4 | 509.3 | 509.7 | 509.7 | - |
+| `cpu_stress` | `heartbeat_loss` | 20 | 253.7 | 260.0 | 260.0 | 260.0 | - |
+| `cpu_stress` | `heartbeat_loss_fault_to_transition` | 20 | 250.5 | 254.9 | 256.2 | 256.2 | - |
+| `cpu_stress` | `worker_crash` | 20 | 247.6 | 258.3 | 259.2 | 259.2 | HB_STALE 20 |
 
 Under equal-priority CPU load, process teardown of the crashed worker runs at the worker's priority, so detection can fall back to the heartbeat deadline; the safety island reaches FAILSAFE either way.
 
