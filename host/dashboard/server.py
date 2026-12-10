@@ -236,6 +236,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
     def do_POST(self):
+        host_header = (self.headers.get("Host") or "").strip()
+        if not host_header:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+            return
+        if host_header.startswith("["):
+            end_bracket = host_header.find("]")
+            host_name = host_header[1:end_bracket] if end_bracket != -1 else host_header
+        else:
+            host_name = host_header.rsplit(":", 1)[0]
+        configured_host = str(self.server.server_address[0]).lower()
+        if host_name.lower() not in {"localhost", "127.0.0.1", configured_host}:
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+            return
+        origin = self.headers.get("Origin")
+        if origin is not None and origin.strip().lower() != f"http://{host_header}".lower():
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+            return
+
         path = self.path.split("?", 1)[0]
         raw_len = self.headers.get("Content-Length", "0") or "0"
         try:
@@ -453,6 +471,11 @@ def main(argv=None):
         help="QNX target host:port (default 127.0.0.1:47910)",
     )
     parser.add_argument(
+        "--http-host",
+        default="127.0.0.1",
+        help="HTTP dashboard bind host (default 127.0.0.1)",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=8080,
@@ -474,13 +497,13 @@ def main(argv=None):
     srv = DashboardServer(
         target_host=target_host,
         target_port=target_port,
-        http_host="0.0.0.0",
+        http_host=args.http_host,
         http_port=args.port,
         stand_in=args.stand_in,
         target_label=args.target_label,
     )
     srv.start()
-    print(f"NavGuard dashboard listening on http://127.0.0.1:{srv.port}/", flush=True)
+    print(f"NavGuard dashboard listening on http://{srv.http_host}:{srv.port}/", flush=True)
     try:
         threading.Event().wait()
     except KeyboardInterrupt:

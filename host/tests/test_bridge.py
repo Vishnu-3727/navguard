@@ -12,7 +12,7 @@ from host.ngproto import (
     ST_NORMAL,
     Telemetry,
 )
-from host.bridge.qnx_bridge import QnxBridge
+from host.bridge.qnx_bridge import BoundedHistory, QnxBridge
 from host.dev.fake_target import DEV_BANNER, FakeTarget
 from host.tests import fault_runner
 
@@ -218,6 +218,35 @@ class BridgeCase(unittest.TestCase):
         # None guards when no proposal frame has been sent yet
         self.assertIsNone(bridge.inject_bad_version())
         self.assertIsNone(bridge.inject_bad_crc())
+
+    def test_bounded_history_concurrent_append_and_iterate(self):
+        hist = BoundedHistory(maxlen=50)
+        errors = []
+        done = threading.Event()
+
+        def writer():
+            try:
+                for i in range(5000):
+                    hist.append(i)
+            except Exception as exc:  # pragma: no cover - failure path
+                errors.append(exc)
+            finally:
+                done.set()
+
+        t = threading.Thread(target=writer, daemon=True)
+        t.start()
+        try:
+            while not done.is_set():
+                for _ in hist:
+                    pass
+                for _ in reversed(hist):
+                    pass
+                _ = hist.slice_from(0)
+        except Exception as exc:  # pragma: no cover - failure path
+            errors.append(exc)
+        t.join(timeout=TIMEOUT)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(hist), 5000)
 
 
 if __name__ == "__main__":

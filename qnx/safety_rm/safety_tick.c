@@ -124,6 +124,22 @@ void ng_timing_record(ng_timing_t *t, uint64_t period_ns,
     if (lateness_ns > t->max_lateness_ns)
         t->max_lateness_ns = lateness_ns;
 
+    uint64_t late_us = lateness_ns / 1000ull;
+    size_t bucket;
+    if (late_us < 100ull)
+        bucket = 0u;
+    else if (late_us < 250ull)
+        bucket = 1u;
+    else if (late_us < 500ull)
+        bucket = 2u;
+    else if (late_us < 750ull)
+        bucket = 3u;
+    else if (late_us < 1000ull)
+        bucket = 4u;
+    else
+        bucket = 5u;
+    t->late_hist[bucket]++;
+
     t->ring[t->ring_head] =
         (exec_ns > (uint64_t)UINT32_MAX) ? UINT32_MAX : (uint32_t)exec_ns;
     t->ring_head = (t->ring_head + 1u) % NG_TIMING_RING_LEN;

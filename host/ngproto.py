@@ -23,6 +23,7 @@ from dataclasses import dataclass
 # Constants (ng_protocol.h)
 # ---------------------------------------------------------------------------
 
+DEV_BANNER = "DEV STAND-IN (not QNX)"
 MAGIC = 0x4E47  # "NG"
 VERSION = 1
 HEADER_SIZE = 20
@@ -349,6 +350,21 @@ def encode_decision(seq, t_us, decision):
     return encode(MSG_DECISION, seq, t_us, decision)
 
 
+def encode_variable(msg_type, seq, t_us, body):
+    """Encode a variable-length frame (MSG_STATUS / MSG_FAULT) with header and CRC."""
+    data = bytes(body)[:MAX_PAYLOAD]
+    frame = _HEADER.pack(
+        MAGIC,
+        VERSION,
+        msg_type,
+        int(seq) & 0xFFFFFFFF,
+        int(t_us) & 0xFFFFFFFFFFFFFFFF,
+        len(data),
+        0,
+    ) + data
+    return frame + struct.pack(">I", crc32(frame))
+
+
 def decode(buf):
     """Decode and structurally validate a frame.
 
@@ -446,3 +462,29 @@ def reason_name(value):
 
 def mode_name(value):
     return MODE_NAMES.get(value, f"UNKNOWN({value})")
+
+
+def parse_kv(text):
+    """Parse whitespace-separated ``key=value`` tokens into a dict of strings."""
+    pairs = {}
+    if not text:
+        return pairs
+    for token in str(text).split():
+        if "=" not in token:
+            continue
+        key, value = token.split("=", 1)
+        if key:
+            pairs[key] = value
+    return pairs
+
+
+def read_target_label(status_text):
+    """Extract target label only from the target's own STATUS self-report."""
+    if not status_text:
+        return None
+    pairs = parse_kv(status_text)
+    if pairs.get("target"):
+        return pairs["target"]
+    if DEV_BANNER in status_text:
+        return "dev-stand-in"
+    return "unknown-target"

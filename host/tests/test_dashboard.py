@@ -742,6 +742,62 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(entry["start_time"], "2026-01-01T00:00:00Z")
         self.assertEqual(entry["duration_s"], 5.5)
 
+    def test_qnx_status_realtime_fields_and_set_stress(self):
+        qnx_status = (
+            "target=qnx state=NORMAL gps=95 conf=95 est=0 worker_alive=1 restarts=0 "
+            "telem_age_ms=12 hb_age_ms=8 hold_ms=1000 prop_age_ms=10 "
+            "loop_seq=500 prop_ok=490 prop_rej=0 telem_rx=500 "
+            "rx_ok=990 dup_rej=0 old_rej=0 stale_rej=0 crc_rej=0 range_rej=0 "
+            "bad_rej=0 rej_last=0 fault_rx=0 "
+            "transitions=1 misses=2 ring_drops=0 max_exec_us=420 t_us=1000000 "
+            "min_per_us=9900 max_per_us=10100 max_late_us=50 p99_exec_us=310 "
+            "fault_t_us=0 fault_id=0 "
+            "late_hist=480,15,4,1,0,0 loop_prio=50 loop_policy=FIFO"
+        )
+        loop = self.srv.flight_loop
+        with loop._lock:
+            loop.bridge.latest_status = qnx_status
+            snap = loop.snapshot()
+            rt = snap["realtime"]
+            self.assertIsNone(rt["loop_p50_us"])
+            self.assertIsNone(rt["loop_p95_us"])
+            self.assertEqual(rt["loop_p99_us"], 310)
+            self.assertEqual(rt["loop_max_us"], 420)
+            self.assertEqual(rt["loop_miss"], 2)
+            self.assertEqual(rt["loop_seq"], 500)
+            self.assertEqual(rt["late_hist"], [480, 15, 4, 1, 0, 0])
+            self.assertEqual(rt["loop_prio"], 50)
+            self.assertEqual(rt["loop_policy"], "FIFO")
+            self.assertTrue(loop.set_stress(True))
+            self.assertIs(loop.snapshot()["realtime"]["stress"], True)
+            self.assertTrue(loop.set_stress(False))
+            self.assertIs(loop.snapshot()["realtime"]["stress"], False)
+
+    def test_cross_origin_and_bad_host_post_rejected_with_403(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=2.0)
+        try:
+            conn.request(
+                "POST",
+                "/reset",
+                body=b"",
+                headers={"Host": f"127.0.0.1:{self.srv.port}", "Origin": "http://evil.com"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 403)
+
+            conn.request(
+                "POST",
+                "/reset",
+                body=b"",
+                headers={"Host": "evil.com:8080"},
+            )
+            resp = conn.getresponse()
+            resp.read()
+            self.assertEqual(resp.status, 403)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

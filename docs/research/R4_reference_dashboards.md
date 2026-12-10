@@ -1,5 +1,7 @@
 # R4 — Reference Dashboards (NIDAR AirMouse GCS & CAC 2027 Rover)
 
+> Note: The reference sources under `docs/research/sources/` (`nidar/` and `cac/`) were removed from the repo; the evidence line numbers below refer to the earlier copy.
+
 Audit of the user's reference ground-control dashboards in `docs/research/sources/nidar/` and `docs/research/sources/cac/` against NavGuard (`host/dashboard/`), tailored for QNX Global Hackathon judges (3-minute video) and the fault-test operator.
 
 ---

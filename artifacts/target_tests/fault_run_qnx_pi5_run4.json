@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-10T07:34:56.902784+00:00",
+  "generated": "2026-12-10T08:12:14.794821+00:00",
   "target": "qnx",
   "mode": "remote",
   "fault_count": 18,
@@ -21,19 +21,19 @@
         "state": "DEGRADED",
         "action": "PASS",
         "reason": "GPS",
-        "detail": "transition=NORMAL->DEGRADED/GPS decision=DEGRADED/PASS/NONE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=0 ms (host-observed) recovery=reached NORMAL after 1040 ms healthy"
+        "detail": "transition=NORMAL->DEGRADED/GPS decision=DEGRADED/PASS/NONE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=0 ms (host-observed) recovery=reached NORMAL after 1050 ms healthy"
       },
       "detect_ms": 0.0,
       "recovery": {
         "required": "DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 1040.001,
+        "recovery_ms": 1049.999,
         "path": [
           "NORMAL"
         ],
-        "detail": "reached NORMAL after 1040 ms healthy"
+        "detail": "reached NORMAL after 1050 ms healthy"
       },
-      "recovery_ms": 1040.001,
+      "recovery_ms": 1049.999,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -53,20 +53,20 @@
         "state": "FAILSAFE",
         "action": "HOLD",
         "reason": "TELEM_STALE",
-        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=601 ms (host-observed) recovery=DEGRADED after 1120 ms, NORMAL after a further 1020 ms"
+        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=603 ms (host-observed) recovery=DEGRADED after 1140 ms, NORMAL after a further 1010 ms"
       },
-      "detect_ms": 600.678,
+      "detect_ms": 603.373,
       "recovery": {
         "required": "FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2140.0,
+        "recovery_ms": 2150.0,
         "path": [
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "DEGRADED after 1120 ms, NORMAL after a further 1020 ms"
+        "detail": "DEGRADED after 1140 ms, NORMAL after a further 1010 ms"
       },
-      "recovery_ms": 2140.0,
+      "recovery_ms": 2150.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -86,20 +86,20 @@
         "state": "FAILSAFE",
         "action": "HOLD",
         "reason": "HB_STALE",
-        "detail": "transition=NORMAL->FAILSAFE/HB_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=259 ms (host-observed) recovery=DEGRADED after 1470 ms, NORMAL after a further 1010 ms"
+        "detail": "transition=NORMAL->FAILSAFE/HB_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=260 ms (host-observed) recovery=DEGRADED after 1440 ms, NORMAL after a further 1020 ms"
       },
-      "detect_ms": 258.631,
+      "detect_ms": 260.421,
       "recovery": {
         "required": "FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2480.0,
+        "recovery_ms": 2460.0,
         "path": [
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "DEGRADED after 1470 ms, NORMAL after a further 1010 ms"
+        "detail": "DEGRADED after 1440 ms, NORMAL after a further 1020 ms"
       },
-      "recovery_ms": 2480.0,
+      "recovery_ms": 2460.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -119,20 +119,20 @@
         "state": "FAILSAFE",
         "action": "HOLD",
         "reason": "WORKER_CRASH",
-        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=0 ms (host-observed) recovery=DEGRADED after 1230 ms, NORMAL after a further 1010 ms"
+        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=21 ms (host-observed) recovery=DEGRADED after 1260 ms, NORMAL after a further 1020 ms"
       },
-      "detect_ms": 0.0,
+      "detect_ms": 21.416,
       "recovery": {
         "required": "FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2239.998,
+        "recovery_ms": 2280.0,
         "path": [
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "DEGRADED after 1230 ms, NORMAL after a further 1010 ms"
+        "detail": "DEGRADED after 1260 ms, NORMAL after a further 1020 ms"
       },
-      "recovery_ms": 2239.998,
+      "recovery_ms": 2280.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -154,7 +154,7 @@
         "reason": "NONFINITE",
         "detail": "decision=NORMAL/HOLD/NONFINITE source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=22 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 21.844,
+      "detect_ms": 21.578,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -210,9 +210,9 @@
         "state": "NORMAL",
         "action": "CLAMP",
         "reason": "SPEED",
-        "detail": "decision=NORMAL/CLAMP/SPEED source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=22 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "decision=NORMAL/CLAMP/SPEED source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=0 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 21.754,
+      "detect_ms": 0.0,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -239,9 +239,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "DUPLICATE",
-        "detail": "duplicate_rejected 0 -> 1 detect=63 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "duplicate_rejected 0 -> 1 detect=0 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 63.18,
+      "detect_ms": 0.0,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -268,9 +268,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "OLD",
-        "detail": "old_rejected 0 -> 1 detect=62 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "old_rejected 0 -> 1 detect=65 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 62.234,
+      "detect_ms": 64.965,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -297,9 +297,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "STALE",
-        "detail": "stale_rejected 0 -> 1 detect=22 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "stale_rejected 26 -> 27 detect=64 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 22.364,
+      "detect_ms": 63.62,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -326,20 +326,20 @@
         "state": "FAILSAFE",
         "action": "HOLD",
         "reason": "TELEM_STALE",
-        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=1001 ms (host-observed) recovery=DEGRADED after 1530 ms, NORMAL after a further 1010 ms"
+        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=1021 ms (host-observed) recovery=DEGRADED after 1540 ms, NORMAL after a further 1020 ms"
       },
-      "detect_ms": 1000.732,
+      "detect_ms": 1021.241,
       "recovery": {
         "required": "FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2540.0,
+        "recovery_ms": 2560.0,
         "path": [
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "DEGRADED after 1530 ms, NORMAL after a further 1010 ms"
+        "detail": "DEGRADED after 1540 ms, NORMAL after a further 1020 ms"
       },
-      "recovery_ms": 2540.0,
+      "recovery_ms": 2560.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -359,22 +359,22 @@
         "state": "RECOVERY_LOCKOUT",
         "action": "HOLD",
         "reason": "LOCKOUT",
-        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT state_ok=True action_ok=True reason_ok=True extra_ok=True detect=840 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms"
+        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT state_ok=True action_ok=True reason_ok=True extra_ok=True detect=840 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1020 ms"
       },
-      "detect_ms": 840.182,
+      "detect_ms": 839.835,
       "recovery": {
         "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2019.999,
+        "recovery_ms": 2030.0,
         "path": [
           "FAILSAFE",
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms",
+        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1020 ms",
         "operator_reset": true
       },
-      "recovery_ms": 2019.999,
+      "recovery_ms": 2030.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -394,22 +394,22 @@
         "state": "RECOVERY_LOCKOUT",
         "action": "HOLD",
         "reason": "LOCKOUT",
-        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT lockout_held=True for 3000 ms healthy state_ok=True action_ok=True reason_ok=True extra_ok=True detect=840 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms"
+        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT lockout_held=True for 3000 ms healthy state_ok=True action_ok=True reason_ok=True extra_ok=True detect=819 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1000 ms, NORMAL after a further 1020 ms"
       },
-      "detect_ms": 839.872,
+      "detect_ms": 818.699,
       "recovery": {
         "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2019.999,
+        "recovery_ms": 2020.0,
         "path": [
           "FAILSAFE",
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms",
+        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1000 ms, NORMAL after a further 1020 ms",
         "operator_reset": true
       },
-      "recovery_ms": 2019.999,
+      "recovery_ms": 2020.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -429,20 +429,20 @@
         "state": "FAILSAFE",
         "action": "HOLD",
         "reason": "WORKER_CRASH",
-        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=276 ms (host-observed) recovery=DEGRADED after 1240 ms, NORMAL after a further 1020 ms"
+        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=278 ms (host-observed) recovery=DEGRADED after 1220 ms, NORMAL after a further 1010 ms"
       },
-      "detect_ms": 276.256,
+      "detect_ms": 278.474,
       "recovery": {
         "required": "FAILSAFE -> DEGRADED -> NORMAL",
         "ok": true,
-        "recovery_ms": 2259.999,
+        "recovery_ms": 2230.0,
         "path": [
           "DEGRADED",
           "NORMAL"
         ],
-        "detail": "DEGRADED after 1240 ms, NORMAL after a further 1020 ms"
+        "detail": "DEGRADED after 1220 ms, NORMAL after a further 1010 ms"
       },
-      "recovery_ms": 2259.999,
+      "recovery_ms": 2230.0,
       "outcome": "pass",
       "target": "qnx"
     },
@@ -462,9 +462,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "NG_E_VERSION",
-        "detail": "rejected_frames 0 -> 1 last_reject=NG_E_VERSION detect=62 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "rejected_frames 0 -> 1 last_reject=NG_E_VERSION detect=0 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 62.367,
+      "detect_ms": 0.0,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -491,9 +491,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "NG_E_CRC",
-        "detail": "rejected_frames 1 -> 2 last_reject=NG_E_CRC detect=42 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "rejected_frames 1 -> 2 last_reject=NG_E_CRC detect=22 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 42.223,
+      "detect_ms": 21.75,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -520,9 +520,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "NG_E_SHORT",
-        "detail": "rejected_frames 2 -> 3 last_reject=NG_E_SHORT detect=42 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "rejected_frames 2 -> 3 last_reject=NG_E_SHORT detect=88 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 41.848,
+      "detect_ms": 87.808,
       "recovery": {
         "required": "no state change",
         "ok": true,
@@ -549,9 +549,9 @@
         "state": "REJECTED",
         "action": "REJECT",
         "reason": "DUPLICATE",
-        "detail": "duplicate_rejected 1 -> 2 detect=105 ms (host-observed) recovery=state=NORMAL transitions=0"
+        "detail": "duplicate_rejected 1 -> 2 detect=86 ms (host-observed) recovery=state=NORMAL transitions=0"
       },
-      "detect_ms": 105.346,
+      "detect_ms": 85.697,
       "recovery": {
         "required": "no state change",
         "ok": true,

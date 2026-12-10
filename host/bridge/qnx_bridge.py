@@ -14,7 +14,6 @@ from collections import deque
 from dataclasses import asdict
 from itertools import islice
 import socket
-import struct
 import threading
 import time
 
@@ -31,54 +30,67 @@ class BoundedHistory:
         self.maxlen = int(maxlen)
         self._buf = deque(maxlen=self.maxlen)
         self._total = 0
+        self._lock = threading.Lock()
 
     @property
     def base(self):
-        return self._total - len(self._buf)
+        with self._lock:
+            return self._total - len(self._buf)
 
     @property
     def buffered_count(self):
-        return len(self._buf)
+        with self._lock:
+            return len(self._buf)
 
     def append(self, item):
-        self._buf.append(item)
-        self._total += 1
+        with self._lock:
+            self._buf.append(item)
+            self._total += 1
 
     def slice_from(self, start=0):
-        rel = max(0, int(start) - self.base)
-        return list(islice(self._buf, rel, None))
+        with self._lock:
+            base = self._total - len(self._buf)
+            rel = max(0, int(start) - base)
+            return list(islice(self._buf, rel, None))
 
     def __len__(self):
-        return self._total
+        with self._lock:
+            return self._total
 
     def __bool__(self):
-        return bool(self._buf)
+        with self._lock:
+            return bool(self._buf)
 
     def __iter__(self):
-        return iter(self._buf)
+        with self._lock:
+            items = list(self._buf)
+        return iter(items)
 
     def __reversed__(self):
-        return reversed(self._buf)
+        with self._lock:
+            items = list(self._buf)
+        return reversed(items)
 
     def __getitem__(self, key):
-        if isinstance(key, slice):
-            start, stop, step = key.indices(self._total)
-            if step == 1:
-                if start >= stop:
-                    return []
-                rel_start = max(0, start - self.base)
-                rel_stop = max(0, stop - self.base)
-                return list(islice(self._buf, rel_start, rel_stop))
-            indices = range(start, stop, step)
-            base = self.base
-            return [self._buf[i - base] for i in indices if i >= base]
-        idx = int(key)
-        if idx < 0:
-            idx += self._total
-        rel = idx - self.base
-        if rel < 0 or rel >= len(self._buf):
-            raise IndexError("history index out of range")
-        return self._buf[rel]
+        with self._lock:
+            base = self._total - len(self._buf)
+            if isinstance(key, slice):
+                start, stop, step = key.indices(self._total)
+                if step == 1:
+                    if start >= stop:
+                        return []
+                    rel_start = max(0, start - base)
+                    rel_stop = max(0, stop - base)
+                    return list(islice(self._buf, rel_start, rel_stop))
+                indices = range(start, stop, step)
+                return [self._buf[i - base] for i in indices if i >= base]
+            idx = int(key)
+            if idx < 0:
+                idx += self._total
+            rel = idx - base
+            if rel < 0 or rel >= len(self._buf):
+                raise IndexError("history index out of range")
+            return self._buf[rel]
 
 
 class QnxBridge:
@@ -105,7 +117,6 @@ class QnxBridge:
         self._telem_seq = 1
         self._prop_seq = 1
         self._fault_seq = 1
-        self._bridge_seq = 1
 
         self.last_telemetry_frame = None
         self.last_proposal_frame = None
@@ -155,7 +166,7 @@ class QnxBridge:
         while self._running.is_set():
             try:
                 data, _addr = self._sock.recvfrom(65535)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
                 continue
             except OSError:
                 break
@@ -226,18 +237,7 @@ class QnxBridge:
                 seq = self._fault_seq
             self._fault_seq = max(self._fault_seq, seq + 1)
             body = str(name).encode("utf-8")[:ngproto.MAX_PAYLOAD]
-            header = struct.pack(
-                ">HBBIQHH",
-                ngproto.MAGIC,
-                ngproto.VERSION,
-                ngproto.MSG_FAULT,
-                int(seq) & 0xFFFFFFFF,
-                int(t_us) & 0xFFFFFFFFFFFFFFFF,
-                len(body),
-                0,
-            )
-            frame = header + body
-            frame += struct.pack(">I", ngproto.crc32(frame))
+            frame = ngproto.encode_variable(ngproto.MSG_FAULT, seq, t_us, body)
             if send:
                 self.send_frame(frame)
             return frame

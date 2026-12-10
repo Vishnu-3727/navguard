@@ -122,6 +122,7 @@ static atomic_int      g_stop = 0;
 static atomic_int      g_reset_req = 0;
 static atomic_int      g_reset_result = -1;
 static atomic_int      g_timing_reset_req = 0;
+static atomic_int      g_loop_prio = 0;
 static atomic_uint     g_udp_errors = 0;
 
 static slog2_buffer_t  g_slog = NULL;
@@ -289,6 +290,7 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
 
     unsigned long long ring_drops =
         (unsigned long long)atomic_load_explicit(&g_dec_ring.drops, memory_order_relaxed);
+    int loop_prio = atomic_load_explicit(&g_loop_prio, memory_order_acquire);
 
     int n = snprintf(buf, cap,
         "target=qnx state=%s gps=%u conf=%u est=%u worker_alive=%u restarts=%u "
@@ -298,7 +300,9 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         "bad_rej=%u rej_last=%d fault_rx=%u "
         "transitions=%u misses=%llu ring_drops=%llu max_exec_us=%lu t_us=%llu "
         "min_per_us=%llu max_per_us=%llu max_late_us=%llu p99_exec_us=%lu "
-        "fault_t_us=%llu fault_id=%u\n",
+        "fault_t_us=%llu fault_id=%u "
+        "late_hist=%llu,%llu,%llu,%llu,%llu,%llu "
+        "loop_prio=%d loop_policy=FIFO\n",
         state_name(st.state),
         (unsigned)st.gps_quality, (unsigned)st.nav_confidence,
         (unsigned)st.estimator_health, st.worker_alive ? 1u : 0u,
@@ -316,7 +320,14 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         (unsigned long long)out->timing.misses, ring_drops, max_exec_us, t_us,
         min_per_us, max_per_us, max_late_us, p99_exec_us,
         (unsigned long long)rx.stats.last_fault_t_us,
-        (unsigned)rx.stats.last_fault_id);
+        (unsigned)rx.stats.last_fault_id,
+        (unsigned long long)out->timing.late_hist[0],
+        (unsigned long long)out->timing.late_hist[1],
+        (unsigned long long)out->timing.late_hist[2],
+        (unsigned long long)out->timing.late_hist[3],
+        (unsigned long long)out->timing.late_hist[4],
+        (unsigned long long)out->timing.late_hist[5],
+        loop_prio);
     if (n < 0)
         return 0;
     if ((size_t)n >= cap)
@@ -401,7 +412,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     if (!read_output_snapshot(&snap))
         return EAGAIN;
 
-    char buf[640];
+    char buf[NG_MAX_PAYLOAD];
     int nbytes = format_status_line(buf, sizeof buf, &snap, monotonic_ns());
     if (o->offset >= (off_t)nbytes) {
         MsgReply(ctp->rcvid, 0, NULL, 0);
@@ -678,6 +689,16 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 static void *safety_loop_thread(void *arg)
 {
     (void)arg;
+
+    {
+        int pol = 0;
+        struct sched_param sp;
+        memset(&sp, 0, sizeof sp);
+        if (pthread_getschedparam(pthread_self(), &pol, &sp) == 0)
+            atomic_store_explicit(&g_loop_prio, sp.sched_priority, memory_order_release);
+        else
+            atomic_store_explicit(&g_loop_prio, g_prio, memory_order_release);
+    }
 
     ng_sm_t sm;
     ng_sm_init(&sm, g_fallback);
@@ -995,7 +1016,7 @@ static void *sender_thread(void *arg)
         }
 
         if ((tick_20ms % 5u) == 0u) {
-            char text[640];
+            char text[NG_MAX_PAYLOAD];
             int tlen = format_status_line(text, sizeof text, &snap, now_ns);
             if (tlen > 0) {
                 uint8_t frame[1060];

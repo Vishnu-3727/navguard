@@ -170,15 +170,29 @@
     suiteRows: document.getElementById("suite-rows"),
     mapCoords: document.getElementById("map-coords"),
     mapCanvas: document.getElementById("map-canvas"),
+    rtP50Row: document.getElementById("rt-p50-row"),
     rtP50: document.getElementById("rt-p50"),
     rtP50Bar: document.getElementById("rt-p50-bar"),
+    rtP95Row: document.getElementById("rt-p95-row"),
     rtP95: document.getElementById("rt-p95"),
     rtP95Bar: document.getElementById("rt-p95-bar"),
+    rtP99Row: document.getElementById("rt-p99-row"),
+    rtP99Label: document.getElementById("rt-p99-label"),
     rtP99: document.getElementById("rt-p99"),
     rtP99Bar: document.getElementById("rt-p99-bar"),
+    rtMaxRow: document.getElementById("rt-max-row"),
+    rtMaxLabel: document.getElementById("rt-max-label"),
     rtMax: document.getElementById("rt-max"),
     rtMaxBar: document.getElementById("rt-max-bar"),
+    rtLateRow: document.getElementById("rt-late-row"),
+    rtLate: document.getElementById("rt-late"),
+    rtLateBar: document.getElementById("rt-late-bar"),
+    rtPeriodKv: document.getElementById("rt-period-kv"),
+    rtPeriod: document.getElementById("rt-period"),
+    rtMissesLabel: document.getElementById("rt-misses-label"),
     rtMisses: document.getElementById("rt-misses"),
+    rtTicksKv: document.getElementById("rt-ticks-kv"),
+    rtTicks: document.getElementById("rt-ticks"),
     rtStress: document.getElementById("rt-stress"),
     rtBaselineRow: document.getElementById("rt-baseline-row"),
     rtDp99: document.getElementById("rt-dp99"),
@@ -187,6 +201,8 @@
     btnPinBaseline: document.getElementById("btn-pin-baseline"),
     rtControlsNote: document.getElementById("rt-controls-note"),
     rtUnavailable: document.getElementById("rt-unavailable"),
+    rtHistogramNote: document.getElementById("rt-histogram-note"),
+    rtHistogramBars: document.getElementById("rt-histogram-bars"),
     rtHistogramPlaceholder: document.getElementById("rt-histogram-placeholder"),
     procsNote: document.getElementById("procs-note"),
     procsGrid: document.getElementById("procs-grid"),
@@ -221,6 +237,8 @@
   let replayIndex = 0;
   let replayRun = null;
   let replayTimer = null;
+  const MAX_REPLAY_BYTES = 50 * 1024 * 1024;
+  const runSizes = new Map();
   let gaugeHistory = [];
 
   if (typeof ResizeObserver === "function" && el.mapCanvas) {
@@ -1102,9 +1120,11 @@
       def.value = "";
       def.textContent = runs.length > 0 ? "Select a run…" : "No recorded runs";
       frag.appendChild(def);
+      runSizes.clear();
       runs.forEach((r) => {
         const opt = document.createElement("option");
         opt.value = r.name;
+        runSizes.set(r.name, Number(r.size || 0));
         const kb = Math.max(1, Math.round((r.size || 0) / 1024));
         opt.textContent = `${r.name} · ${fmtTime(r.duration_s)} · ${kb} KB`;
         frag.appendChild(opt);
@@ -1120,6 +1140,15 @@
 
   async function loadReplayRun(name) {
     pauseReplay();
+    const size = runSizes.get(name);
+    if (size !== undefined && size > MAX_REPLAY_BYTES) {
+      const mb = (size / (1024 * 1024)).toFixed(1);
+      if (el.replayPanelTime) {
+        el.replayPanelTime.textContent = `Too large (${mb} MB > 50 MB limit)`;
+      }
+      if (el.replaySelect) el.replaySelect.value = "";
+      return;
+    }
     try {
       const resp = await fetch(`/runs/${encodeURIComponent(name)}`);
       if (!resp.ok) return;
@@ -1276,14 +1305,122 @@
     }
   }
 
+  const LATE_HIST_LABELS = [
+    "under 100 µs",
+    "100-250",
+    "250-500",
+    "500-750",
+    "750-1000",
+    "1000+",
+  ];
+  let lastHistKey = null;
+
+  function renderLatencyHistogram(lateHist) {
+    if (!el.rtHistogramBars || !el.rtHistogramPlaceholder) return;
+    const hasHist = Array.isArray(lateHist) && lateHist.length === 6;
+    if (!hasHist) {
+      lastHistKey = null;
+      el.rtHistogramBars.hidden = true;
+      el.rtHistogramPlaceholder.hidden = false;
+      if (el.rtHistogramNote) {
+        el.rtHistogramNote.textContent = "awaiting data";
+        el.rtHistogramNote.className = "mono section-note advisory";
+      }
+      return;
+    }
+
+    el.rtHistogramPlaceholder.hidden = true;
+    el.rtHistogramBars.hidden = false;
+    if (el.rtHistogramNote) {
+      el.rtHistogramNote.textContent = "µs buckets";
+      el.rtHistogramNote.className = "mono section-note muted";
+    }
+
+    const key = JSON.stringify(lateHist);
+    if (key === lastHistKey) return;
+    lastHistKey = key;
+
+    const counts = lateHist.map((v) => Math.max(0, Number(v) || 0));
+    const maxCount = Math.max(1, ...counts);
+    const frag = document.createDocumentFragment();
+    LATE_HIST_LABELS.forEach((label, idx) => {
+      const count = counts[idx];
+      const row = document.createElement("div");
+      row.className = "rt-row";
+      row.style.gridTemplateColumns = "108px 64px minmax(0, 1fr)";
+
+      const lblSpan = document.createElement("span");
+      lblSpan.className = "muted";
+      lblSpan.textContent = label;
+
+      const valSpan = document.createElement("span");
+      valSpan.className = "rt-val";
+      valSpan.style.fontSize = "14px";
+      valSpan.textContent = String(count);
+
+      const track = document.createElement("div");
+      track.className = "rt-track";
+      const fill = document.createElement("div");
+      fill.className = "rt-fill";
+      fill.style.width = `${((count / maxCount) * 100).toFixed(1)}%`;
+      fill.style.background = idx === 5 && count > 0 ? COLORS.state.FAILSAFE : COLORS.muted;
+      track.appendChild(fill);
+
+      row.appendChild(lblSpan);
+      row.appendChild(valSpan);
+      row.appendChild(track);
+      frag.appendChild(row);
+    });
+    el.rtHistogramBars.replaceChildren(frag);
+  }
+
   function renderRealtime(rt, isQnx) {
     const data = rt || {};
     lastRealtime = data;
     const budget = data.budget_us || 10000;
-    renderRtBar(el.rtP50, el.rtP50Bar, data.loop_p50_us, budget);
-    renderRtBar(el.rtP95, el.rtP95Bar, data.loop_p95_us, budget);
+
+    if (el.rtP50Row) el.rtP50Row.hidden = isQnx;
+    if (el.rtP95Row) el.rtP95Row.hidden = isQnx;
+    if (el.rtLateRow) el.rtLateRow.hidden = !isQnx;
+    if (el.rtPeriodKv) el.rtPeriodKv.hidden = !isQnx;
+    if (el.rtTicksKv) el.rtTicksKv.hidden = !isQnx;
+    if (el.rtP99Label) el.rtP99Label.textContent = isQnx ? "exec p99" : "p99";
+    if (el.rtMaxLabel) el.rtMaxLabel.textContent = isQnx ? "exec max" : "max";
+    if (el.rtMissesLabel) el.rtMissesLabel.textContent = isQnx ? "deadline misses" : "misses";
+
+    const rowCols = isQnx ? "108px 104px minmax(0, 1fr)" : "";
+    if (el.rtP99Row) el.rtP99Row.style.gridTemplateColumns = rowCols;
+    if (el.rtMaxRow) el.rtMaxRow.style.gridTemplateColumns = rowCols;
+    if (el.rtLateRow) el.rtLateRow.style.gridTemplateColumns = rowCols;
+
+    if (!isQnx) {
+      renderRtBar(el.rtP50, el.rtP50Bar, data.loop_p50_us, budget);
+      renderRtBar(el.rtP95, el.rtP95Bar, data.loop_p95_us, budget);
+    } else if (el.rtLate && el.rtLateBar) {
+      renderRtBar(el.rtLate, el.rtLateBar, data.max_late_us, budget);
+    }
     renderRtBar(el.rtP99, el.rtP99Bar, data.loop_p99_us, budget);
     renderRtBar(el.rtMax, el.rtMaxBar, data.loop_max_us, budget);
+
+    if (el.rtPeriod) {
+      if (data.min_per_us != null && data.max_per_us != null) {
+        el.rtPeriod.textContent = `${data.min_per_us}–${data.max_per_us} µs`;
+        el.rtPeriod.className = "ink";
+      } else {
+        el.rtPeriod.textContent = EM_DASH;
+        el.rtPeriod.className = "muted";
+      }
+    }
+
+    if (el.rtTicks) {
+      if (data.loop_seq != null) {
+        el.rtTicks.textContent = String(data.loop_seq);
+        el.rtTicks.className = "ink";
+      } else {
+        el.rtTicks.textContent = EM_DASH;
+        el.rtTicks.className = "muted";
+      }
+    }
 
     const hasTiming = [
       data.loop_p50_us,
@@ -1291,6 +1428,10 @@
       data.loop_p99_us,
       data.loop_max_us,
       data.loop_miss,
+      data.max_late_us,
+      data.min_per_us,
+      data.max_per_us,
+      data.loop_seq,
     ].some((v) => v !== null && v !== undefined);
     el.rtUnavailable.hidden = hasTiming;
 
@@ -1384,22 +1525,108 @@
     el.suiteRows.replaceChildren(frag);
   }
 
-  function renderProcesses(processes) {
-    const key = JSON.stringify(processes ?? null);
+  function renderProcesses(snap, isQnx) {
+    const processes = snap && snap.processes;
+    const hasProcs = Array.isArray(processes) && processes.length > 0;
+    if (hasProcs) {
+      const key = JSON.stringify(["list", processes]);
+      if (key === lastProcsKey) return;
+      lastProcsKey = key;
+
+      el.procsNote.hidden = true;
+      el.procsGrid.style.gridTemplateColumns = "";
+      const rows = processes.map((p) => ({
+        name: p.name || p.process || EM_DASH,
+        pid: p.pid ?? EM_DASH,
+        prio: p.prio ?? EM_DASH,
+        p99: p.loop_p99 ?? (p.p99_us !== undefined && p.p99_us !== null ? `${p.p99_us} µs` : EM_DASH),
+      }));
+
+      const frag = document.createDocumentFragment();
+      ["process", "pid", "prio", "loop p99"].forEach((col) => {
+        const h = document.createElement("span");
+        h.className = "muted";
+        h.textContent = col;
+        frag.appendChild(h);
+      });
+      rows.forEach((r) => {
+        [r.name, r.pid, r.prio, r.p99].forEach((val) => {
+          const cell = document.createElement("span");
+          cell.textContent = String(val);
+          frag.appendChild(cell);
+        });
+      });
+      el.procsGrid.replaceChildren(frag);
+      return;
+    }
+
+    if (isQnx) {
+      const statusStream = snap && snap.streams && snap.streams.status;
+      const statusFresh = Boolean(
+        statusStream &&
+        statusStream.age_ms !== null &&
+        statusStream.age_ms !== undefined &&
+        !statusStream.stale &&
+        statusStream.age_ms <= 500
+      );
+      const rt = (snap && snap.realtime) || {};
+      const rec = (snap && snap.recovery) || {};
+      const restarts = snap && snap.restarts !== undefined
+        ? snap.restarts
+        : (snap && snap.metrics && snap.metrics.restarts);
+
+      const safetyDetail = (rt.loop_policy && rt.loop_prio != null)
+        ? `${rt.loop_policy} ${rt.loop_prio}`
+        : (statusFresh ? "running" : EM_DASH);
+      const telemDetail = statusFresh ? "running" : EM_DASH;
+      let estDetail = EM_DASH;
+      if (rec.worker_alive === true) {
+        estDetail = restarts != null ? `alive · ${restarts} restarts` : "alive";
+      } else if (rec.worker_alive === false) {
+        estDetail = restarts != null ? `down · ${restarts} restarts` : "down";
+      }
+      const supDetail = statusFresh ? "running" : EM_DASH;
+
+      const rows = [
+        ["safety_rm", safetyDetail],
+        ["telemetry", telemDetail],
+        ["estimator", estDetail],
+        ["supervisor", supDetail],
+      ];
+      const key = JSON.stringify(["qnx", statusFresh, rows]);
+      if (key === lastProcsKey) return;
+      lastProcsKey = key;
+
+      el.procsNote.hidden = statusFresh;
+      if (!statusFresh) el.procsNote.textContent = "STATUS stale";
+      el.procsGrid.style.gridTemplateColumns = "minmax(96px, 1fr) minmax(120px, 1.4fr)";
+
+      const frag = document.createDocumentFragment();
+      ["process", "status"].forEach((col) => {
+        const h = document.createElement("span");
+        h.className = "muted";
+        h.textContent = col;
+        frag.appendChild(h);
+      });
+      rows.forEach(([name, detail]) => {
+        const nameCell = document.createElement("span");
+        nameCell.textContent = name;
+        const detailCell = document.createElement("span");
+        detailCell.textContent = detail;
+        frag.appendChild(nameCell);
+        frag.appendChild(detailCell);
+      });
+      el.procsGrid.replaceChildren(frag);
+      return;
+    }
+
+    const key = JSON.stringify(["default"]);
     if (key === lastProcsKey) return;
     lastProcsKey = key;
 
-    const hasProcs = Array.isArray(processes) && processes.length > 0;
-    el.procsNote.hidden = hasProcs;
-
-    const rows = hasProcs
-      ? processes.map((p) => ({
-          name: p.name || p.process || EM_DASH,
-          pid: p.pid ?? EM_DASH,
-          prio: p.prio ?? EM_DASH,
-          p99: p.loop_p99 ?? (p.p99_us !== undefined && p.p99_us !== null ? `${p.p99_us} µs` : EM_DASH),
-        }))
-      : DEFAULT_PROCS;
+    el.procsNote.hidden = false;
+    el.procsNote.textContent = "awaiting QNX target";
+    el.procsGrid.style.gridTemplateColumns = "";
 
     const frag = document.createDocumentFragment();
     ["process", "pid", "prio", "loop p99"].forEach((col) => {
@@ -1408,7 +1635,7 @@
       h.textContent = col;
       frag.appendChild(h);
     });
-    rows.forEach((r) => {
+    DEFAULT_PROCS.forEach((r) => {
       [r.name, r.pid, r.prio, r.p99].forEach((val) => {
         const cell = document.createElement("span");
         cell.textContent = String(val);
@@ -1602,10 +1829,17 @@
     const acc = g.accepted || null;
     const decCls = decisionClass(g.action);
 
-    el.gpVx.textContent = prop ? fmtNum2(prop.vx, "NaN") : EM_DASH;
-    el.gpVy.textContent = prop ? fmtNum2(prop.vy, "NaN") : EM_DASH;
-    el.gpVz.textContent = prop ? fmtNum2(prop.vz, "NaN") : EM_DASH;
-    el.gpYaw.textContent = prop ? fmtNum2(prop.yaw_rate, "NaN") : EM_DASH;
+    if (prop && prop.label) {
+      el.gpVx.textContent = prop.label;
+      el.gpVy.textContent = EM_DASH;
+      el.gpVz.textContent = EM_DASH;
+      el.gpYaw.textContent = EM_DASH;
+    } else {
+      el.gpVx.textContent = prop ? fmtNum2(prop.vx, "NaN") : EM_DASH;
+      el.gpVy.textContent = prop ? fmtNum2(prop.vy, "NaN") : EM_DASH;
+      el.gpVz.textContent = prop ? fmtNum2(prop.vz, "NaN") : EM_DASH;
+      el.gpYaw.textContent = prop ? fmtNum2(prop.yaw_rate, "NaN") : EM_DASH;
+    }
 
     const setAccCell = (cell, aVal, pVal) => {
       if (!acc) {
@@ -1768,11 +2002,8 @@
       renderFaultsView(snap);
     } else if (activeView === "realtime") {
       renderRealtime(snap.realtime, isQnx);
-      renderProcesses(snap.processes);
-      if (el.rtHistogramPlaceholder) {
-        const hasHist = Boolean(snap.realtime && snap.realtime.histogram);
-        el.rtHistogramPlaceholder.hidden = hasHist;
-      }
+      renderProcesses(snap, isQnx);
+      renderLatencyHistogram(snap.realtime && snap.realtime.late_hist);
     } else if (activeView === "map") {
       renderMapView(snap);
     } else if (activeView === "log") {

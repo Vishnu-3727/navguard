@@ -1,6 +1,7 @@
 """PX4 SITL MAVLink v2 <-> NavGuard QnxBridge adapter (Python stdlib only)."""
 
 import argparse
+from collections import deque
 import logging
 import socket
 import struct
@@ -81,7 +82,7 @@ class Px4Adapter:
         self.latest_local_pos = None
         self.latest_gps = None
         self.latest_heartbeat = None
-        self.logged_actions = []
+        self.logged_actions = deque(maxlen=200)
 
         self._tx_seq = 0
         self._last_telem_s = None
@@ -138,7 +139,7 @@ class Px4Adapter:
         while self._running.is_set():
             try:
                 datagram, _addr = self._sock.recvfrom(65535)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
                 continue
             except OSError:
                 break
@@ -240,11 +241,12 @@ class Px4Adapter:
             vz = 0.0
             yaw_rate = 0.0
         else:
-            msg = (
-                f"NavGuard decision action={ngproto.action_name(action)} "
-                f"reason={ngproto.reason_name(decision.reason)} not sent to PX4"
-            )
-            logger.warning(msg)
+            if not self.logged_actions or self.logged_actions[-1] != action:
+                msg = (
+                    f"NavGuard decision action={ngproto.action_name(action)} "
+                    f"reason={ngproto.reason_name(decision.reason)} not sent to PX4"
+                )
+                logger.warning(msg)
             self.logged_actions.append(action)
             return None
 

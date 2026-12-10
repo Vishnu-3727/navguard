@@ -37,6 +37,7 @@ typedef struct {
     uint64_t min_period_ns;
     uint64_t max_period_ns;
     uint64_t max_lateness_ns;
+    uint64_t late_hist[6]; /* <100, 100-249, 250-499, 500-749, 750-999, >=1000 us */
     uint32_t ring[NG_TIMING_RING_LEN]; /* exec times in ns, saturated at UINT32_MAX */
     uint32_t ring_head;
 } ng_timing_t;

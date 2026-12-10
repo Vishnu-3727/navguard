@@ -33,7 +33,6 @@ Usage:
 
 import argparse
 import json
-import re
 import sys
 import time
 from dataclasses import dataclass
@@ -46,7 +45,7 @@ if __package__ in (None, ""):
 
 from host import ngproto
 from host.bridge.qnx_bridge import QnxBridge
-from host.dev.fake_target import DEV_BANNER, FakeTarget
+from host.dev.fake_target import FakeTarget
 from host.tests.remote_target import RemoteTarget
 from host.ngproto import (
     E_CRC,
@@ -75,8 +74,6 @@ STATE_LOCKOUT = ngproto.state_name(ST_LOCKOUT)
 
 ACTION_VALUES = {name: value for value, name in ngproto.ACTION_NAMES.items()}
 REASON_VALUES = {name: value for value, name in ngproto.REASON_NAMES.items()}
-
-_TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
 
 
 @dataclass(frozen=True)
@@ -163,14 +160,7 @@ def read_target_label(bridge):
     status = bridge.latest_status
     if status is None:
         status = bridge.wait_status(lambda s: True, timeout=1.0)
-    if not status:
-        return "unknown-target"
-    match = _TARGET_RE.search(status)
-    if match is not None:
-        return match.group(1)
-    if DEV_BANNER in status:
-        return "dev-stand-in"
-    return "unknown-target"
+    return ngproto.read_target_label(status) or "unknown-target"
 
 
 class FaultRunner:

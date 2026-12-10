@@ -134,6 +134,9 @@ A STATUS payload is a single line of space-separated `key=value` pairs (under 64
 | `p99_exec_us` | 99th-percentile safety loop execution time over the 256-sample exec ring in microseconds |
 | `fault_t_us` | Target `CLOCK_MONOTONIC` timestamp (microseconds) when `telemetry_rx` received the most recent `NG_MSG_FAULT` frame (`0` if none) |
 | `fault_id` | Numeric fault word ID (`NG_FAULT_ID_*` in `ng_devctl.h`) of the most recent `NG_MSG_FAULT` frame (`0` if none/unknown) |
+| `late_hist` | Six comma-separated release lateness bucket counts in microseconds (`<100`, `100-249`, `250-499`, `500-749`, `750-999`, `>=1000`) |
+| `loop_prio` | Safety loop thread real scheduling priority (`pthread_getschedparam`) |
+| `loop_policy` | Safety loop thread scheduling policy (`FIFO`) |
 
 In addition to the periodic 100 ms status line, `safety_rm` emits one `NG_MSG_STATUS` frame per state transition (in order, before the periodic status of that cycle, capped at the newest 16 transitions if more than 16 occur between sender cycles):
 

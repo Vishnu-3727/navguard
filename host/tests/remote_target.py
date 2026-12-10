@@ -23,14 +23,7 @@ class Transition:
 
 
 def _parse_kv(text):
-    pairs = {}
-    for token in str(text).split():
-        if "=" not in token:
-            continue
-        key, value = token.split("=", 1)
-        if key:
-            pairs[key] = value
-    return pairs
+    return ngproto.parse_kv(text)
 
 
 def _parse_int(pairs, key):

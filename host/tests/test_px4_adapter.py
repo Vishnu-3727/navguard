@@ -215,7 +215,7 @@ class Px4AdapterTest(unittest.TestCase):
 
         self.assertEqual(len(sent_frames), 3)
         self.assertEqual(
-            adapter.logged_actions,
+            list(adapter.logged_actions),
             [ngproto.ACT_LAND, ngproto.ACT_RTL, ngproto.ACT_DISARM],
         )
 

@@ -10,7 +10,6 @@ Every status message it prints or sends carries ``DEV STAND-IN (not QNX)``.
 
 import math
 import socket
-import struct
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -20,10 +19,10 @@ from host.ngproto import (
     ACT_CLAMP,
     ACT_HOLD,
     ACT_PASS,
+    DEV_BANNER,
     EST_FAILED,
     EST_OK,
     MSG_STATUS,
-    MAGIC,
     Proposal,
     R_ATTITUDE,
     R_CONF,
@@ -45,10 +44,7 @@ from host.ngproto import (
     ST_LOCKOUT,
     ST_NORMAL,
     STATE_NAMES,
-    VERSION,
 )
-
-DEV_BANNER = "DEV STAND-IN (not QNX)"
 
 # Values copied from qnx/common/ng_config.h.
 TELEM_STALE_NS = 500_000_000
@@ -234,19 +230,37 @@ class SafetyStateMachine:
         return self._enter(ST_FAILSAFE, R_OPERATOR, now_ns)
 
 
-def _encode_variable(msg_type, seq, t_us, body):
-    header = struct.pack(
-        ">HBBIQHH",
-        MAGIC,
-        VERSION,
-        msg_type,
-        seq & 0xFFFFFFFF,
-        t_us & 0xFFFFFFFFFFFFFFFF,
-        len(body),
-        0,
-    )
-    frame = header + bytes(body)
-    return frame + struct.pack(">I", ngproto.crc32(frame))
+_POS_LIMIT_M = 10000.0
+_VEL_LIMIT_MPS = 100.0
+_ALT_MIN_M = -100.0
+_ALT_MAX_M = 5000.0
+_QUALITY_MAX = 100
+_HEALTH_MAX = 2
+_FLIGHT_MODE_MAX = 5
+
+
+def _telemetry_ranges_ok(t):
+    """Port of ng_telemetry_ranges_ok from qnx/telemetry/packet_validation.c."""
+    floats = (t.pos_n, t.pos_e, t.pos_d, t.vel_n, t.vel_e, t.vel_d, t.alt_m)
+    if not all(math.isfinite(v) for v in floats):
+        return ngproto.E_NONFINITE
+    if not (-_POS_LIMIT_M <= t.pos_n <= _POS_LIMIT_M
+            and -_POS_LIMIT_M <= t.pos_e <= _POS_LIMIT_M
+            and -_POS_LIMIT_M <= t.pos_d <= _POS_LIMIT_M):
+        return ngproto.E_RANGE
+    if not (-_VEL_LIMIT_MPS <= t.vel_n <= _VEL_LIMIT_MPS
+            and -_VEL_LIMIT_MPS <= t.vel_e <= _VEL_LIMIT_MPS
+            and -_VEL_LIMIT_MPS <= t.vel_d <= _VEL_LIMIT_MPS):
+        return ngproto.E_RANGE
+    if not (_ALT_MIN_M <= t.alt_m <= _ALT_MAX_M):
+        return ngproto.E_RANGE
+    if t.gps_quality > _QUALITY_MAX or t.nav_confidence > _QUALITY_MAX:
+        return ngproto.E_RANGE
+    if t.estimator_health > _HEALTH_MAX:
+        return ngproto.E_RANGE
+    if t.flight_mode > _FLIGHT_MODE_MAX:
+        return ngproto.E_RANGE
+    return ngproto.OK
 
 
 class FakeTarget:
@@ -380,7 +394,7 @@ class FakeTarget:
         while self._running.is_set():
             try:
                 data, addr = self._sock.recvfrom(65535)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
                 continue
             except OSError:
                 break
@@ -446,6 +460,12 @@ class FakeTarget:
             return
 
         telemetry = ngproto.decode_telemetry(payload)
+        err = _telemetry_ranges_ok(telemetry)
+        if err != ngproto.OK:
+            self._counters["rejected_frames"] += 1
+            self.last_reject = err
+            self._send_status(self.last_now_us, addr)
+            return
         self._counters["accepted_frames"] += 1
         self.last_telem_us = header.t_us
         self.last_now_us = header.t_us
@@ -473,6 +493,15 @@ class FakeTarget:
         self._emit_decision(header.t_us, action, reason, None, addr)
 
     def _on_proposal(self, header, payload, addr):
+        if (
+            self.last_proposal_us is not None
+            and header.t_us < self.last_proposal_us
+            and self.last_proposal_us - header.t_us > STALE_SENDER_US
+        ):
+            self._counters["stale_rejected"] += 1
+            self._send_status(self.last_now_us, addr)
+            return
+
         status = self._seq_status("proposal", header.seq)
         if status == "duplicate":
             self._counters["duplicate_rejected"] += 1
@@ -519,17 +548,17 @@ class FakeTarget:
             reason = R_LOCKOUT if self.sm.state == ST_LOCKOUT else R_WORKER_CRASH
             self._emit_decision(t_us, ACT_HOLD, reason, None, addr)
         elif cmd == "operator_reset":
-            self._frozen_until_us = None
-            self._crash_until_us = None
-            self.worker_alive = True
-            self._est = EST_OK
-            self.restarts_in_window = 0
+            if self.sm.state != ST_LOCKOUT:
+                self.restarts_in_window = 0
+                self._send_status(t_us, addr)
+                return
             health = self._health(t_us)
             transition = self.sm.operator_reset(health, t_us * 1000)
             if transition is not None:
+                self.restarts_in_window = 0
                 self._record_transition(transition)
-            self._send_status(t_us, addr)
-            self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
+                self._send_status(t_us, addr)
+                self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
         elif cmd in ("cpu_stress_on", "cpu_stress_off"):
             pass
 
@@ -635,7 +664,7 @@ class FakeTarget:
             f"t_us={t_us}"
         )
         self._status_seq += 1
-        frame = _encode_variable(MSG_STATUS, self._status_seq, t_us, text.encode())
+        frame = ngproto.encode_variable(MSG_STATUS, self._status_seq, t_us, text.encode())
         self._sendto(frame, addr)
         self._counters["statuses_sent"] += 1
         self.last_status = text

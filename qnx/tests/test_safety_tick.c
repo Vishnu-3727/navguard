@@ -203,6 +203,36 @@ static void test_timing_record(void)
     NG_CHECK(tm.max_lateness_ns == 0u);
     NG_CHECK(tm.max_exec_ns == 0u);
     NG_CHECK(tm.ring_head == 0u);
+    for (size_t i = 0u; i < 6u; i++)
+        NG_CHECK(tm.late_hist[i] == 0u);
+}
+
+static void test_timing_late_hist(void)
+{
+    ng_timing_t tm;
+    ng_timing_init(&tm);
+
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 99ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 100ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 249ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 250ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 499ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 500ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 749ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 750ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 999ull * 1000ull, 100000ull);
+    ng_timing_record(&tm, NG_LOOP_PERIOD_NS, 1000ull * 1000ull, 100000ull);
+
+    NG_CHECK(tm.late_hist[0] == 1u);
+    NG_CHECK(tm.late_hist[1] == 2u);
+    NG_CHECK(tm.late_hist[2] == 2u);
+    NG_CHECK(tm.late_hist[3] == 2u);
+    NG_CHECK(tm.late_hist[4] == 2u);
+    NG_CHECK(tm.late_hist[5] == 1u);
+
+    ng_timing_init(&tm);
+    for (size_t i = 0u; i < 6u; i++)
+        NG_CHECK(tm.late_hist[i] == 0u);
 }
 
 static void test_seqlock(void)
@@ -253,6 +283,7 @@ int main(void)
     test_nan_and_clamp();
     test_degraded_and_lockout_and_no_telem();
     test_timing_record();
+    test_timing_late_hist();
     test_seqlock();
     test_no_hb_stays_out_of_normal();
     return ng_test_summary("test_safety_tick");

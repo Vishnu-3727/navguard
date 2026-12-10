@@ -19,6 +19,7 @@ from host.ngproto import (
     E_TYPE,
     E_LEN,
     E_CRC,
+    E_RANGE,
     MAGIC,
     VERSION,
     MSG_TELEMETRY,
@@ -187,6 +188,34 @@ class ErrorTest(unittest.TestCase):
         with self.assertRaises(NgError) as cm:
             ngproto.decode_telemetry(b"\x00" * 35)
         self.assertEqual(cm.exception.code, E_LEN)
+
+    def test_out_of_range_integer_fields_raise_e_range(self):
+        with self.assertRaises(NgError) as cm:
+            ngproto.encode(MSG_TELEMETRY, 1, 0, Telemetry(gps_quality=256))
+        self.assertEqual(cm.exception.code, E_RANGE)
+
+        with self.assertRaises(NgError) as cm:
+            ngproto.encode(MSG_TELEMETRY, 1, 0, Telemetry(status_flags=-1))
+        self.assertEqual(cm.exception.code, E_RANGE)
+
+        with self.assertRaises(NgError) as cm:
+            ngproto.encode(MSG_DECISION, 1, 0, Decision(state=256))
+        self.assertEqual(cm.exception.code, E_RANGE)
+
+        with self.assertRaises(NgError) as cm:
+            ngproto.encode(MSG_DECISION, 1, 0, Decision(reason=0x10000))
+        self.assertEqual(cm.exception.code, E_RANGE)
+
+    def test_decode_frame_of_type(self):
+        t = GOLDEN_TELEMETRY["telemetry"]
+        frame = ngproto.encode(MSG_TELEMETRY, 1, 1000, t)
+        header, payload = ngproto.decode_frame_of_type(frame, MSG_TELEMETRY)
+        self.assertEqual(header.msg_type, MSG_TELEMETRY)
+        self.assertEqual(payload.gps_quality, t.gps_quality)
+
+        with self.assertRaises(NgError) as cm:
+            ngproto.decode_frame_of_type(frame, MSG_PROPOSAL)
+        self.assertEqual(cm.exception.code, E_TYPE)
 
 
 class GoldenTest(unittest.TestCase):

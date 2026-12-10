@@ -6,7 +6,8 @@ usage() {
 Usage: run_demo.sh <target-host> [udp-port] [http-port] [target-label]
 
 Start the NavGuard ground-control dashboard on the host pointing at the QNX
-target. Defaults: udp-port=47910, http-port=8080.
+target. Defaults: udp-port=47910, http-port=8080 (binds 127.0.0.1; pass
+--http-host to host.dashboard.server to override).
 EOF
 }
 

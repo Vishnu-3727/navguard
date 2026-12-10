@@ -9,7 +9,6 @@ import threading
 import time
 
 from host import ngproto
-from host.dev.fake_target import DEV_BANNER
 from host.ngproto import (
     ACT_CLAMP,
     ACT_DISARM,
@@ -17,6 +16,7 @@ from host.ngproto import (
     ACT_LAND,
     ACT_PASS,
     ACT_RTL,
+    DEV_BANNER,
     EST_FAILED,
     Proposal,
     R_EST_FAILED,
@@ -32,6 +32,7 @@ from host.ngproto import (
     ST_INIT,
     ST_LOCKOUT,
     ST_NORMAL,
+    read_target_label,
 )
 from host.simulator.scenarios import SCENARIOS
 
@@ -65,8 +66,8 @@ FAULT_TIMEOUTS = {
     "worker_restart": (2.5, 6.5),
 }
 
-_TARGET_RE = re.compile(r"(?:^|\s)target=(\S+)")
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
+MAX_RECORDING_BYTES = 50 * 1024 * 1024
 _PROCESSES_RE = re.compile(r"(?:^|\s)processes=(\[[^\n]*\])")
 _KV_INT_RE = {
     "gps": re.compile(r"(?:^|\s)gps=(\d+)"),
@@ -86,8 +87,18 @@ _KV_INT_RE = {
     "loop_p99_us": re.compile(r"(?:^|\s)loop_p99_us=(\d+)"),
     "loop_max_us": re.compile(r"(?:^|\s)loop_max_us=(\d+)"),
     "loop_miss": re.compile(r"(?:^|\s)loop_miss=(\d+)"),
+    "misses": re.compile(r"(?:^|\s)misses=(\d+)"),
+    "max_exec_us": re.compile(r"(?:^|\s)max_exec_us=(\d+)"),
+    "p99_exec_us": re.compile(r"(?:^|\s)p99_exec_us=(\d+)"),
+    "min_per_us": re.compile(r"(?:^|\s)min_per_us=(\d+)"),
+    "max_per_us": re.compile(r"(?:^|\s)max_per_us=(\d+)"),
+    "max_late_us": re.compile(r"(?:^|\s)max_late_us=(\d+)"),
+    "loop_seq": re.compile(r"(?:^|\s)loop_seq=(\d+)"),
+    "loop_prio": re.compile(r"(?:^|\s)loop_prio=(\d+)"),
     "stress": re.compile(r"(?:^|\s)stress=(\d+)"),
 }
+_LATE_HIST_RE = re.compile(r"(?:^|\s)late_hist=(\d+(?:,\d+){5})(?=\s|$)")
+_LOOP_POLICY_RE = re.compile(r"(?:^|\s)loop_policy=([A-Za-z0-9_]+)")
 
 HUMAN_REASONS = {
     "NONE": "all checks met",
@@ -129,18 +140,6 @@ def _parse_processes(text):
     return None
 
 
-def read_target_label(latest_status):
-    """Extract target label only from the target's own STATUS self-report."""
-    if not latest_status:
-        return None
-    match = _TARGET_RE.search(latest_status)
-    if match is not None:
-        return match.group(1)
-    if DEV_BANNER in latest_status:
-        return "dev-stand-in"
-    return "unknown-target"
-
-
 def _parse_status_fields(text):
     if not text:
         return {}
@@ -149,6 +148,12 @@ def _parse_status_fields(text):
         m = regex.search(text)
         if m is not None:
             out[key] = int(m.group(1))
+    m_hist = _LATE_HIST_RE.search(text)
+    if m_hist is not None:
+        out["late_hist"] = [int(x) for x in m_hist.group(1).split(",")]
+    m_pol = _LOOP_POLICY_RE.search(text)
+    if m_pol is not None:
+        out["loop_policy"] = m_pol.group(1)
     return out
 
 
@@ -207,6 +212,9 @@ class FlightLoop:
         self._rejects = 0
         self._restarts = None
         self._processes = None
+        self._cached_status_text = None
+        self._cached_status_fields = {}
+        self._stress_enabled = None
 
         self._gps_override_until = None
         self._telem_loss_until = None
@@ -251,6 +259,10 @@ class FlightLoop:
                     self._decision_rx_times.append(now)
                     self._last_rx_time = now
                     prop = self._sent_proposals.get(header.t_us)
+                    if prop is None:
+                        src = read_target_label(self.bridge.latest_status)
+                        if src and (src == "qnx" or src.startswith("qnx-")):
+                            prop = {"label": "on-target estimator"}
                     if prop is not None or (dec is not None and dec.action != ACT_PASS):
                         self._last_gate_pair = (dec, prop)
             elif header.msg_type == ngproto.MSG_STATUS:
@@ -431,11 +443,12 @@ class FlightLoop:
         """Toggle CPU stress on a QNX target; raises RuntimeError on stand-in."""
         with self._lock:
             source = read_target_label(self.bridge.latest_status)
-            if not source or not source.startswith("qnx-"):
+            if not source or (source != "qnx" and not source.startswith("qnx-")):
                 raise RuntimeError("CPU stress requires a QNX target")
             frame = self.bridge.send_stress(bool(enabled))
             if not frame:
                 raise RuntimeError("failed to send CPU stress command")
+            self._stress_enabled = bool(enabled)
             self._add_event("operator", f"cpu stress {'on' if enabled else 'off'} sent")
             return True
 
@@ -680,9 +693,20 @@ class FlightLoop:
             if self._rec_file is not None and (
                 self._rec_last_write == 0.0 or (now - self._rec_last_write) >= 0.1
             ):
-                snap = self.snapshot()
-                self._rec_file.write(json.dumps(snap) + "\n")
-                self._rec_last_write = now
+                if (
+                    self._rec_path is not None
+                    and self._rec_path.stat().st_size >= MAX_RECORDING_BYTES
+                ):
+                    self.stop_recording()
+                    self._add_event(
+                        "operator",
+                        "recording stopped at 50 MB cap",
+                        severity="WARN",
+                    )
+                else:
+                    snap = self.snapshot()
+                    self._rec_file.write(json.dumps(snap) + "\n")
+                    self._rec_last_write = now
 
     def _advance_suite(self, now):
         if not self._suite["running"]:
@@ -803,6 +827,8 @@ class FlightLoop:
 
         for status_text in new_statuses:
             fields = _parse_status_fields(status_text)
+            self._cached_status_text = status_text
+            self._cached_status_fields = fields
             if "restarts" in fields:
                 self._restarts = fields["restarts"]
             procs = _parse_processes(status_text)
@@ -823,7 +849,13 @@ class FlightLoop:
                         )
                     self._last_rej_counts[key] = fields[key]
 
-        latest_status_fields = _parse_status_fields(self.bridge.latest_status)
+        latest_status = self.bridge.latest_status
+        if latest_status is self._cached_status_text:
+            latest_status_fields = self._cached_status_fields
+        else:
+            latest_status_fields = _parse_status_fields(latest_status)
+            self._cached_status_text = latest_status
+            self._cached_status_fields = latest_status_fields
         for dec in new_decisions:
             if dec.state != self._last_state:
                 state_str = ngproto.state_name(dec.state)
@@ -1157,7 +1189,12 @@ class FlightLoop:
             dec = self.bridge.latest_decision
             status_text = self.bridge.latest_status
             telem = self._last_telemetry
-            status_fields = _parse_status_fields(status_text)
+            if status_text is self._cached_status_text:
+                status_fields = self._cached_status_fields
+            else:
+                status_fields = _parse_status_fields(status_text)
+                self._cached_status_text = status_text
+                self._cached_status_fields = status_fields
 
             source = read_target_label(status_text)
             state_name_str = ngproto.state_name(dec.state) if dec is not None else None
@@ -1187,6 +1224,12 @@ class FlightLoop:
                     if dec is self._latest_decision_obj
                     else None
                 )
+                if (
+                    gate_proposed is None
+                    and source
+                    and (source == "qnx" or source.startswith("qnx-"))
+                ):
+                    gate_proposed = {"label": "on-target estimator"}
             else:
                 gate_dec = None
                 gate_proposed = None
@@ -1350,13 +1393,26 @@ class FlightLoop:
                 "realtime": {
                     "loop_p50_us": status_fields.get("loop_p50_us"),
                     "loop_p95_us": status_fields.get("loop_p95_us"),
-                    "loop_p99_us": status_fields.get("loop_p99_us"),
-                    "loop_max_us": status_fields.get("loop_max_us"),
-                    "loop_miss": status_fields.get("loop_miss"),
+                    "loop_p99_us": status_fields.get(
+                        "loop_p99_us", status_fields.get("p99_exec_us")
+                    ),
+                    "loop_max_us": status_fields.get(
+                        "loop_max_us", status_fields.get("max_exec_us")
+                    ),
+                    "loop_miss": status_fields.get(
+                        "loop_miss", status_fields.get("misses")
+                    ),
+                    "min_per_us": status_fields.get("min_per_us"),
+                    "max_per_us": status_fields.get("max_per_us"),
+                    "max_late_us": status_fields.get("max_late_us"),
+                    "late_hist": status_fields.get("late_hist"),
+                    "loop_prio": status_fields.get("loop_prio"),
+                    "loop_policy": status_fields.get("loop_policy"),
+                    "loop_seq": status_fields.get("loop_seq"),
                     "stress": (
                         bool(status_fields["stress"])
                         if "stress" in status_fields
-                        else None
+                        else self._stress_enabled
                     ),
                     "budget_us": 10000,
                 },

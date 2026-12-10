@@ -234,29 +234,36 @@
             <span class="mono muted section-note">10 000 µs budget</span>
           </div>
           <div class="rt-bars mono">
-            <div class="rt-row">
+            <div id="rt-p50-row" class="rt-row">
               <span class="muted">p50</span>
               <span id="rt-p50" class="rt-val">—</span>
               <div class="rt-track"><div id="rt-p50-bar" class="rt-fill"></div></div>
             </div>
-            <div class="rt-row">
+            <div id="rt-p95-row" class="rt-row">
               <span class="muted">p95</span>
               <span id="rt-p95" class="rt-val">—</span>
               <div class="rt-track"><div id="rt-p95-bar" class="rt-fill"></div></div>
             </div>
-            <div class="rt-row">
-              <span class="muted">p99</span>
+            <div id="rt-p99-row" class="rt-row">
+              <span id="rt-p99-label" class="muted">p99</span>
               <span id="rt-p99" class="rt-val">—</span>
               <div class="rt-track"><div id="rt-p99-bar" class="rt-fill"></div></div>
             </div>
-            <div class="rt-row">
-              <span class="muted">max</span>
+            <div id="rt-max-row" class="rt-row">
+              <span id="rt-max-label" class="muted">max</span>
               <span id="rt-max" class="rt-val">—</span>
               <div class="rt-track"><div id="rt-max-bar" class="rt-fill"></div></div>
             </div>
+            <div id="rt-late-row" class="rt-row" hidden>
+              <span class="muted">lateness max</span>
+              <span id="rt-late" class="rt-val">—</span>
+              <div class="rt-track"><div id="rt-late-bar" class="rt-fill"></div></div>
+            </div>
           </div>
           <div class="rt-meta mono">
-            <span class="rt-kv"><span class="muted">misses</span><span id="rt-misses">—</span></span>
+            <span id="rt-period-kv" class="rt-kv" hidden><span class="muted">period</span><span id="rt-period">—</span></span>
+            <span class="rt-kv"><span id="rt-misses-label" class="muted">misses</span><span id="rt-misses">—</span></span>
+            <span id="rt-ticks-kv" class="rt-kv" hidden><span class="muted">loop ticks</span><span id="rt-ticks">—</span></span>
             <span class="rt-kv"><span class="muted">stress</span><span id="rt-stress">—</span></span>
           </div>
           <div id="rt-baseline-row" class="rt-meta mono" hidden>
@@ -291,10 +298,11 @@
 
           <div id="rt-histogram-panel" class="panel-histogram">
             <div class="section-head">
-              <span class="section-label">LATENCY HISTOGRAM</span>
-              <span class="mono section-note advisory">awaiting QNX target</span>
+              <span class="section-label">RELEASE LATENESS</span>
+              <span id="rt-histogram-note" class="mono section-note advisory">awaiting data</span>
             </div>
-            <div id="rt-histogram-placeholder" class="histogram-placeholder mono muted">awaiting QNX target</div>
+            <div id="rt-histogram-bars" class="rt-bars mono" hidden style="gap: 8px; font-size: 14px; padding: var(--space-3); border: 1px solid var(--color-rule); background: var(--color-paper-2);"></div>
+            <div id="rt-histogram-placeholder" class="histogram-placeholder mono muted">awaiting data</div>
           </div>
         </div>
       </div>
