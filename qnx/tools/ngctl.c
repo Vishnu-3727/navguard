@@ -70,7 +70,7 @@ static const char *reason_name(uint16_t r)
 static void usage(const char *prog)
 {
     fprintf(stderr,
-        "usage: %s <command> [args...]\n"
+        "usage: %s [-U uid] <command> [args...]\n"
         "commands:\n"
         "  status\n"
         "  decision\n"
@@ -108,12 +108,35 @@ static int parse_u8(const char *s, uint8_t *out)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) {
+    int argi = 1;
+    int drop_uid = 0;
+    uid_t target_uid = 0;
+
+    if (argc >= 2 && strcmp(argv[1], "-U") == 0) {
+        if (argc < 4) {
+            usage(argv[0]);
+            return 1;
+        }
+        char *end = NULL;
+        long v = strtol(argv[2], &end, 10);
+        if (end == argv[2] || *end != '\0' || v < 0) {
+            fprintf(stderr, "invalid uid: %s\n", argv[2]);
+            return 1;
+        }
+        drop_uid = 1;
+        target_uid = (uid_t)v;
+        argi = 3;
+    }
+
+    if (argi >= argc) {
         usage(argv[0]);
         return 1;
     }
 
-    const char *cmd = argv[1];
+    const char *cmd = argv[argi];
+    int cmd_argc = argc - argi;
+    char **cmd_argv = &argv[argi];
+
     int flags = (strcmp(cmd, "propose") == 0) ? O_RDWR : O_RDONLY;
     if (strcmp(cmd, "telem") == 0 || strcmp(cmd, "hb") == 0 ||
         strcmp(cmd, "worker") == 0 || strcmp(cmd, "reset") == 0 ||
@@ -124,6 +147,12 @@ int main(int argc, char **argv)
     int fd = open(NG_RM_PATH, flags);
     if (fd < 0) {
         fprintf(stderr, "open(%s): %s\n", NG_RM_PATH, strerror(errno));
+        return 1;
+    }
+
+    if (drop_uid && setuid(target_uid) != 0) {
+        fprintf(stderr, "setuid(%u): %s\n", (unsigned)target_uid, strerror(errno));
+        close(fd);
         return 1;
     }
 
@@ -219,17 +248,17 @@ int main(int argc, char **argv)
             rc = 1;
         }
     } else if (strcmp(cmd, "propose") == 0) {
-        if (argc != 8) {
+        if (cmd_argc != 7) {
             usage(argv[0]);
             rc = 1;
         } else {
             ng_proposal_t p;
-            if (parse_f32(argv[2], &p.vx) != 0 ||
-                parse_f32(argv[3], &p.vy) != 0 ||
-                parse_f32(argv[4], &p.vz) != 0 ||
-                parse_f32(argv[5], &p.yaw_rate) != 0 ||
-                parse_f32(argv[6], &p.roll) != 0 ||
-                parse_f32(argv[7], &p.pitch) != 0) {
+            if (parse_f32(cmd_argv[1], &p.vx) != 0 ||
+                parse_f32(cmd_argv[2], &p.vy) != 0 ||
+                parse_f32(cmd_argv[3], &p.vz) != 0 ||
+                parse_f32(cmd_argv[4], &p.yaw_rate) != 0 ||
+                parse_f32(cmd_argv[5], &p.roll) != 0 ||
+                parse_f32(cmd_argv[6], &p.pitch) != 0) {
                 fprintf(stderr, "invalid float argument\n");
                 rc = 1;
             } else {
@@ -241,15 +270,15 @@ int main(int argc, char **argv)
             }
         }
     } else if (strcmp(cmd, "telem") == 0) {
-        if (argc != 5) {
+        if (cmd_argc != 4) {
             usage(argv[0]);
             rc = 1;
         } else {
             ng_rm_telem_t t;
             memset(&t, 0, sizeof t);
-            if (parse_u8(argv[2], &t.telem.gps_quality) != 0 ||
-                parse_u8(argv[3], &t.telem.nav_confidence) != 0 ||
-                parse_u8(argv[4], &t.telem.estimator_health) != 0) {
+            if (parse_u8(cmd_argv[1], &t.telem.gps_quality) != 0 ||
+                parse_u8(cmd_argv[2], &t.telem.nav_confidence) != 0 ||
+                parse_u8(cmd_argv[3], &t.telem.estimator_health) != 0) {
                 fprintf(stderr, "invalid telemetry argument\n");
                 rc = 1;
             } else {
@@ -267,13 +296,13 @@ int main(int argc, char **argv)
             rc = 1;
         }
     } else if (strcmp(cmd, "worker") == 0) {
-        if (argc != 4) {
+        if (cmd_argc != 3) {
             usage(argv[0]);
             rc = 1;
         } else {
             ng_rm_worker_t w;
-            if (parse_u8(argv[2], &w.alive) != 0 ||
-                parse_u8(argv[3], &w.restarts_in_window) != 0) {
+            if (parse_u8(cmd_argv[1], &w.alive) != 0 ||
+                parse_u8(cmd_argv[2], &w.restarts_in_window) != 0) {
                 fprintf(stderr, "invalid worker argument\n");
                 rc = 1;
             } else {

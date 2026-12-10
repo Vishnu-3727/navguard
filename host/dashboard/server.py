@@ -237,9 +237,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0]
-        content_len = int(self.headers.get("Content-Length", "0") or "0")
+        raw_len = self.headers.get("Content-Length", "0") or "0"
+        try:
+            content_len = int(raw_len)
+        except ValueError:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+            return
+        if content_len < 0 or content_len > 4096:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
+            return
         if content_len > 0:
-            self.rfile.read(min(content_len, 4096))
+            self.rfile.read(content_len)
 
         if path == "/reset":
             self.server.flight_loop.operator_reset()

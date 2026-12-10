@@ -121,7 +121,7 @@ python -m host.tests.measure --target <target-host>:47910 --reps 20 --window-s 6
 Generate [docs/RESULTS.md](RESULTS.md) from the measurement and fault JSON files:
 
 ```sh
-python tools/make_results.py artifacts/measurements/<measurement>.json --faults artifacts/target_tests/fault_run_qnx_pi5_run3.json
+python tools/make_results.py artifacts/measurements/<measurement>.json --faults artifacts/target_tests/fault_run_qnx_pi5_run4.json
 ```
 
 ## Troubleshooting

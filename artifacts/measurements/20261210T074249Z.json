@@ -1,0 +1,1035 @@
+{
+  "generated": "2026-12-10T07:42:49.047085+00:00",
+  "target": "qnx",
+  "reps": 20,
+  "window_s": 60.0,
+  "percentile_note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max.",
+  "conditions": {
+    "baseline": {
+      "loop_timing": {
+        "misses": 0,
+        "min_per_us": 9998,
+        "max_per_us": 10002,
+        "max_late_us": 857,
+        "max_exec_us": 1,
+        "p99_exec_us": 0,
+        "loop_seq": 14941
+      },
+      "metrics": {
+        "telemetry_loss": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 504420,
+            "p95": 508734,
+            "p99": 508734,
+            "max": 508734,
+            "min": 500789,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 508374,
+              "raw": "event=transition n=34 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21911338001 telem_age_us=508374 hb_age_us=15992 prop_age_us=15995"
+            },
+            {
+              "rep": 2,
+              "value_us": 502882,
+              "raw": "event=transition n=37 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21913968001 telem_age_us=502882 hb_age_us=5992 prop_age_us=5994"
+            },
+            {
+              "rep": 3,
+              "value_us": 505504,
+              "raw": "event=transition n=40 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21916608001 telem_age_us=505504 hb_age_us=5994 prop_age_us=5996"
+            },
+            {
+              "rep": 4,
+              "value_us": 506298,
+              "raw": "event=transition n=43 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21919218001 telem_age_us=506298 hb_age_us=15993 prop_age_us=15996"
+            },
+            {
+              "rep": 5,
+              "value_us": 507744,
+              "raw": "event=transition n=46 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21921848001 telem_age_us=507744 hb_age_us=5993 prop_age_us=5995"
+            },
+            {
+              "rep": 6,
+              "value_us": 508394,
+              "raw": "event=transition n=49 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21924488001 telem_age_us=508394 hb_age_us=5991 prop_age_us=5993"
+            },
+            {
+              "rep": 7,
+              "value_us": 500789,
+              "raw": "event=transition n=52 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21927108001 telem_age_us=500789 hb_age_us=5993 prop_age_us=5995"
+            },
+            {
+              "rep": 8,
+              "value_us": 501288,
+              "raw": "event=transition n=55 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21929728001 telem_age_us=501288 hb_age_us=5993 prop_age_us=5995"
+            },
+            {
+              "rep": 9,
+              "value_us": 502080,
+              "raw": "event=transition n=58 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21932358001 telem_age_us=502080 hb_age_us=15992 prop_age_us=15994"
+            },
+            {
+              "rep": 10,
+              "value_us": 505601,
+              "raw": "event=transition n=61 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21934978001 telem_age_us=505601 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 11,
+              "value_us": 504325,
+              "raw": "event=transition n=64 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21937618001 telem_age_us=504325 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 12,
+              "value_us": 502137,
+              "raw": "event=transition n=67 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21940228001 telem_age_us=502137 hb_age_us=5993 prop_age_us=5995"
+            },
+            {
+              "rep": 13,
+              "value_us": 508734,
+              "raw": "event=transition n=70 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21942868001 telem_age_us=508734 hb_age_us=5992 prop_age_us=5995"
+            },
+            {
+              "rep": 14,
+              "value_us": 505791,
+              "raw": "event=transition n=73 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21945478001 telem_age_us=505791 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 15,
+              "value_us": 505880,
+              "raw": "event=transition n=76 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21948118001 telem_age_us=505880 hb_age_us=15992 prop_age_us=15994"
+            },
+            {
+              "rep": 16,
+              "value_us": 500799,
+              "raw": "event=transition n=79 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21950718001 telem_age_us=500799 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 17,
+              "value_us": 508734,
+              "raw": "event=transition n=82 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21953368001 telem_age_us=508734 hb_age_us=5993 prop_age_us=5995"
+            },
+            {
+              "rep": 18,
+              "value_us": 504180,
+              "raw": "event=transition n=85 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21955978001 telem_age_us=504180 hb_age_us=15992 prop_age_us=15994"
+            },
+            {
+              "rep": 19,
+              "value_us": 504420,
+              "raw": "event=transition n=88 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21958598001 telem_age_us=504420 hb_age_us=15992 prop_age_us=15995"
+            },
+            {
+              "rep": 20,
+              "value_us": 504217,
+              "raw": "event=transition n=91 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=21961228001 telem_age_us=504217 hb_age_us=5993 prop_age_us=5995"
+            }
+          ]
+        },
+        "heartbeat_loss": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 255991,
+            "p95": 255992,
+            "p99": 255993,
+            "max": 255993,
+            "min": 254992,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 255992,
+              "fault_to_transition_us": 254647,
+              "raw": "event=transition n=94 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21963638001 telem_age_us=17797 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 2,
+              "value_us": 254992,
+              "fault_to_transition_us": 249657,
+              "raw": "event=transition n=97 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21966448001 telem_age_us=11606 hb_age_us=254992 prop_age_us=254994"
+            },
+            {
+              "rep": 3,
+              "value_us": 255992,
+              "fault_to_transition_us": 245492,
+              "raw": "event=transition n=100 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21969288001 telem_age_us=6279 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 4,
+              "value_us": 255991,
+              "fault_to_transition_us": 244867,
+              "raw": "event=transition n=103 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21972118001 telem_age_us=6369 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 5,
+              "value_us": 255992,
+              "fault_to_transition_us": 247419,
+              "raw": "event=transition n=106 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21974958001 telem_age_us=6685 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 6,
+              "value_us": 255991,
+              "fault_to_transition_us": 241890,
+              "raw": "event=transition n=109 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21977788001 telem_age_us=1833 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 7,
+              "value_us": 255992,
+              "fault_to_transition_us": 252755,
+              "raw": "event=transition n=112 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21980638001 telem_age_us=16425 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 8,
+              "value_us": 255991,
+              "fault_to_transition_us": 248699,
+              "raw": "event=transition n=115 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21983468001 telem_age_us=11882 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 9,
+              "value_us": 255991,
+              "fault_to_transition_us": 253509,
+              "raw": "event=transition n=118 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21986308001 telem_age_us=14516 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 10,
+              "value_us": 255991,
+              "fault_to_transition_us": 248135,
+              "raw": "event=transition n=121 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21989138001 telem_age_us=11743 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 11,
+              "value_us": 255992,
+              "fault_to_transition_us": 238992,
+              "raw": "event=transition n=124 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21991968001 telem_age_us=590 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 12,
+              "value_us": 255991,
+              "fault_to_transition_us": 244015,
+              "raw": "event=transition n=127 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21994808001 telem_age_us=5305 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 13,
+              "value_us": 255992,
+              "fault_to_transition_us": 240651,
+              "raw": "event=transition n=130 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21997638001 telem_age_us=728 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 14,
+              "value_us": 255991,
+              "fault_to_transition_us": 240015,
+              "raw": "event=transition n=133 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22000468001 telem_age_us=21218 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 15,
+              "value_us": 255991,
+              "fault_to_transition_us": 249174,
+              "raw": "event=transition n=136 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22003308001 telem_age_us=11296 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 16,
+              "value_us": 255991,
+              "fault_to_transition_us": 239016,
+              "raw": "event=transition n=139 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22006138001 telem_age_us=1339 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 17,
+              "value_us": 255992,
+              "fault_to_transition_us": 254509,
+              "raw": "event=transition n=142 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22008988001 telem_age_us=14338 hb_age_us=255992 prop_age_us=255995"
+            },
+            {
+              "rep": 18,
+              "value_us": 255991,
+              "fault_to_transition_us": 242275,
+              "raw": "event=transition n=145 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22011818001 telem_age_us=3696 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 19,
+              "value_us": 255993,
+              "fault_to_transition_us": 249388,
+              "raw": "event=transition n=148 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22014658001 telem_age_us=8395 hb_age_us=255993 prop_age_us=255995"
+            },
+            {
+              "rep": 20,
+              "value_us": 255991,
+              "fault_to_transition_us": 249013,
+              "raw": "event=transition n=151 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22017488001 telem_age_us=10073 hb_age_us=255991 prop_age_us=255993"
+            }
+          ]
+        },
+        "heartbeat_loss_fault_to_transition": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 247419,
+            "p95": 254509,
+            "p99": 254647,
+            "max": 254647,
+            "min": 238992,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 254647,
+              "raw": "event=transition n=94 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21963638001 telem_age_us=17797 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 2,
+              "value_us": 249657,
+              "raw": "event=transition n=97 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21966448001 telem_age_us=11606 hb_age_us=254992 prop_age_us=254994"
+            },
+            {
+              "rep": 3,
+              "value_us": 245492,
+              "raw": "event=transition n=100 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21969288001 telem_age_us=6279 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 4,
+              "value_us": 244867,
+              "raw": "event=transition n=103 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21972118001 telem_age_us=6369 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 5,
+              "value_us": 247419,
+              "raw": "event=transition n=106 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21974958001 telem_age_us=6685 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 6,
+              "value_us": 241890,
+              "raw": "event=transition n=109 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21977788001 telem_age_us=1833 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 7,
+              "value_us": 252755,
+              "raw": "event=transition n=112 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21980638001 telem_age_us=16425 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 8,
+              "value_us": 248699,
+              "raw": "event=transition n=115 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21983468001 telem_age_us=11882 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 9,
+              "value_us": 253509,
+              "raw": "event=transition n=118 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21986308001 telem_age_us=14516 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 10,
+              "value_us": 248135,
+              "raw": "event=transition n=121 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21989138001 telem_age_us=11743 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 11,
+              "value_us": 238992,
+              "raw": "event=transition n=124 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21991968001 telem_age_us=590 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 12,
+              "value_us": 244015,
+              "raw": "event=transition n=127 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21994808001 telem_age_us=5305 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 13,
+              "value_us": 240651,
+              "raw": "event=transition n=130 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=21997638001 telem_age_us=728 hb_age_us=255992 prop_age_us=255994"
+            },
+            {
+              "rep": 14,
+              "value_us": 240015,
+              "raw": "event=transition n=133 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22000468001 telem_age_us=21218 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 15,
+              "value_us": 249174,
+              "raw": "event=transition n=136 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22003308001 telem_age_us=11296 hb_age_us=255991 prop_age_us=255993"
+            },
+            {
+              "rep": 16,
+              "value_us": 239016,
+              "raw": "event=transition n=139 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22006138001 telem_age_us=1339 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 17,
+              "value_us": 254509,
+              "raw": "event=transition n=142 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22008988001 telem_age_us=14338 hb_age_us=255992 prop_age_us=255995"
+            },
+            {
+              "rep": 18,
+              "value_us": 242275,
+              "raw": "event=transition n=145 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22011818001 telem_age_us=3696 hb_age_us=255991 prop_age_us=255994"
+            },
+            {
+              "rep": 19,
+              "value_us": 249388,
+              "raw": "event=transition n=148 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22014658001 telem_age_us=8395 hb_age_us=255993 prop_age_us=255995"
+            },
+            {
+              "rep": 20,
+              "value_us": 249013,
+              "raw": "event=transition n=151 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22017488001 telem_age_us=10073 hb_age_us=255991 prop_age_us=255993"
+            }
+          ]
+        },
+        "worker_crash": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 8011,
+            "p95": 11600,
+            "p99": 12534,
+            "max": 12534,
+            "min": 3244,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "detected_by_counts": {
+            "WORKER_CRASH": 20
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 9192,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=154 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22020088003 telem_age_us=33292 hb_age_us=25989 prop_age_us=25992"
+            },
+            {
+              "rep": 2,
+              "value_us": 7771,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=157 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22022678003 telem_age_us=40815 hb_age_us=13994 prop_age_us=13996"
+            },
+            {
+              "rep": 3,
+              "value_us": 10223,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=160 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22025308002 telem_age_us=52375 hb_age_us=18993 prop_age_us=18995"
+            },
+            {
+              "rep": 4,
+              "value_us": 5740,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=163 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22027938002 telem_age_us=40124 hb_age_us=14993 prop_age_us=14995"
+            },
+            {
+              "rep": 5,
+              "value_us": 11600,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=166 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22030558002 telem_age_us=47095 hb_age_us=16989 prop_age_us=16992"
+            },
+            {
+              "rep": 6,
+              "value_us": 4552,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=169 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22033178002 telem_age_us=34998 hb_age_us=21992 prop_age_us=21994"
+            },
+            {
+              "rep": 7,
+              "value_us": 10040,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=172 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22035808002 telem_age_us=43529 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 8,
+              "value_us": 4482,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=175 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22038438002 telem_age_us=41489 hb_age_us=14993 prop_age_us=14996"
+            },
+            {
+              "rep": 9,
+              "value_us": 10544,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=178 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22041068001 telem_age_us=58004 hb_age_us=25992 prop_age_us=25995"
+            },
+            {
+              "rep": 10,
+              "value_us": 10811,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=181 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22043688002 telem_age_us=48954 hb_age_us=22993 prop_age_us=22995"
+            },
+            {
+              "rep": 11,
+              "value_us": 12534,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=184 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22046308002 telem_age_us=48147 hb_age_us=17992 prop_age_us=17994"
+            },
+            {
+              "rep": 12,
+              "value_us": 4271,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=187 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22048928002 telem_age_us=41296 hb_age_us=12993 prop_age_us=12995"
+            },
+            {
+              "rep": 13,
+              "value_us": 7500,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=190 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22051558002 telem_age_us=46065 hb_age_us=19993 prop_age_us=19995"
+            },
+            {
+              "rep": 14,
+              "value_us": 5947,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=193 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22054178003 telem_age_us=39777 hb_age_us=14994 prop_age_us=14996"
+            },
+            {
+              "rep": 15,
+              "value_us": 5298,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=196 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22056808002 telem_age_us=41351 hb_age_us=15993 prop_age_us=15995"
+            },
+            {
+              "rep": 16,
+              "value_us": 10800,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=199 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22059438002 telem_age_us=46887 hb_age_us=21994 prop_age_us=21996"
+            },
+            {
+              "rep": 17,
+              "value_us": 8259,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=202 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22062058002 telem_age_us=37818 hb_age_us=17993 prop_age_us=17995"
+            },
+            {
+              "rep": 18,
+              "value_us": 9709,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=205 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22064688002 telem_age_us=48074 hb_age_us=19992 prop_age_us=19995"
+            },
+            {
+              "rep": 19,
+              "value_us": 8011,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=208 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22067308002 telem_age_us=43869 hb_age_us=16992 prop_age_us=16994"
+            },
+            {
+              "rep": 20,
+              "value_us": 3244,
+              "detected_by": "WORKER_CRASH",
+              "raw": "event=transition n=211 from=NORMAL to=FAILSAFE reason=WORKER_CRASH t_us=22069928005 telem_age_us=40741 hb_age_us=13996 prop_age_us=13998"
+            }
+          ]
+        }
+      },
+      "resets_performed": 38
+    },
+    "cpu_stress": {
+      "loop_timing": {
+        "misses": 0,
+        "min_per_us": 9997,
+        "max_per_us": 10002,
+        "max_late_us": 857,
+        "max_exec_us": 0,
+        "p99_exec_us": 0,
+        "loop_seq": 37144
+      },
+      "metrics": {
+        "telemetry_loss": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 504003,
+            "p95": 509080,
+            "p99": 509580,
+            "max": 509580,
+            "min": 500335,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 501284,
+              "raw": "event=transition n=214 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22133348001 telem_age_us=501284 hb_age_us=5997 prop_age_us=6997"
+            },
+            {
+              "rep": 2,
+              "value_us": 509580,
+              "raw": "event=transition n=217 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22136048001 telem_age_us=509580 hb_age_us=5996 prop_age_us=6997"
+            },
+            {
+              "rep": 3,
+              "value_us": 502155,
+              "raw": "event=transition n=220 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22138728001 telem_age_us=502155 hb_age_us=2996 prop_age_us=6995"
+            },
+            {
+              "rep": 4,
+              "value_us": 508331,
+              "raw": "event=transition n=223 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22141428001 telem_age_us=508331 hb_age_us=5996 prop_age_us=6996"
+            },
+            {
+              "rep": 5,
+              "value_us": 509080,
+              "raw": "event=transition n=226 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22144108002 telem_age_us=509080 hb_age_us=4997 prop_age_us=5997"
+            },
+            {
+              "rep": 6,
+              "value_us": 500335,
+              "raw": "event=transition n=229 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22146818002 telem_age_us=500335 hb_age_us=14998 prop_age_us=15997"
+            },
+            {
+              "rep": 7,
+              "value_us": 509005,
+              "raw": "event=transition n=232 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22149458001 telem_age_us=509005 hb_age_us=14996 prop_age_us=15997"
+            },
+            {
+              "rep": 8,
+              "value_us": 506882,
+              "raw": "event=transition n=235 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22152158002 telem_age_us=506882 hb_age_us=14997 prop_age_us=15996"
+            },
+            {
+              "rep": 9,
+              "value_us": 508135,
+              "raw": "event=transition n=238 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22154838002 telem_age_us=508135 hb_age_us=15998 prop_age_us=17998"
+            },
+            {
+              "rep": 10,
+              "value_us": 501153,
+              "raw": "event=transition n=241 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22157478002 telem_age_us=501153 hb_age_us=15997 prop_age_us=17998"
+            },
+            {
+              "rep": 11,
+              "value_us": 506142,
+              "raw": "event=transition n=244 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22160158002 telem_age_us=506142 hb_age_us=15998 prop_age_us=17997"
+            },
+            {
+              "rep": 12,
+              "value_us": 500998,
+              "raw": "event=transition n=247 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22162868002 telem_age_us=500998 hb_age_us=5997 prop_age_us=7998"
+            },
+            {
+              "rep": 13,
+              "value_us": 506526,
+              "raw": "event=transition n=250 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22165608002 telem_age_us=506526 hb_age_us=6997 prop_age_us=7997"
+            },
+            {
+              "rep": 14,
+              "value_us": 502790,
+              "raw": "event=transition n=253 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22168288001 telem_age_us=502790 hb_age_us=6998 prop_age_us=7998"
+            },
+            {
+              "rep": 15,
+              "value_us": 503425,
+              "raw": "event=transition n=256 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22171008002 telem_age_us=503425 hb_age_us=6998 prop_age_us=7998"
+            },
+            {
+              "rep": 16,
+              "value_us": 504003,
+              "raw": "event=transition n=259 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22173678001 telem_age_us=504003 hb_age_us=16996 prop_age_us=17997"
+            },
+            {
+              "rep": 17,
+              "value_us": 503811,
+              "raw": "event=transition n=262 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22176288001 telem_age_us=503811 hb_age_us=5996 prop_age_us=6998"
+            },
+            {
+              "rep": 18,
+              "value_us": 504327,
+              "raw": "event=transition n=265 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22178978002 telem_age_us=504327 hb_age_us=15998 prop_age_us=16998"
+            },
+            {
+              "rep": 19,
+              "value_us": 503269,
+              "raw": "event=transition n=268 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22181668001 telem_age_us=503269 hb_age_us=5997 prop_age_us=6996"
+            },
+            {
+              "rep": 20,
+              "value_us": 507536,
+              "raw": "event=transition n=271 from=NORMAL to=FAILSAFE reason=TELEM_STALE t_us=22184308001 telem_age_us=507536 hb_age_us=5995 prop_age_us=6998"
+            }
+          ]
+        },
+        "heartbeat_loss": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 255993,
+            "p95": 259994,
+            "p99": 259995,
+            "max": 259995,
+            "min": 250997,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 254998,
+              "fault_to_transition_us": 243458,
+              "raw": "event=transition n=274 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22186838002 telem_age_us=1313 hb_age_us=254998 prop_age_us=255997"
+            },
+            {
+              "rep": 2,
+              "value_us": 252997,
+              "fault_to_transition_us": 250356,
+              "raw": "event=transition n=277 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22189948001 telem_age_us=11667 hb_age_us=252997 prop_age_us=253996"
+            },
+            {
+              "rep": 3,
+              "value_us": 253997,
+              "fault_to_transition_us": 248759,
+              "raw": "event=transition n=280 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22193148002 telem_age_us=9618 hb_age_us=253997 prop_age_us=255997"
+            },
+            {
+              "rep": 4,
+              "value_us": 255993,
+              "fault_to_transition_us": 249100,
+              "raw": "event=transition n=283 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22196188001 telem_age_us=14346 hb_age_us=255993 prop_age_us=257996"
+            },
+            {
+              "rep": 5,
+              "value_us": 253997,
+              "fault_to_transition_us": 251938,
+              "raw": "event=transition n=286 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22199238002 telem_age_us=15323 hb_age_us=253997 prop_age_us=255997"
+            },
+            {
+              "rep": 6,
+              "value_us": 259995,
+              "fault_to_transition_us": 254501,
+              "raw": "event=transition n=289 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22202378001 telem_age_us=14063 hb_age_us=259995 prop_age_us=261995"
+            },
+            {
+              "rep": 7,
+              "value_us": 254996,
+              "fault_to_transition_us": 239396,
+              "raw": "event=transition n=292 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22205388001 telem_age_us=1688 hb_age_us=254996 prop_age_us=255993"
+            },
+            {
+              "rep": 8,
+              "value_us": 258997,
+              "fault_to_transition_us": 242334,
+              "raw": "event=transition n=295 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22210498001 telem_age_us=5617 hb_age_us=258997 prop_age_us=259995"
+            },
+            {
+              "rep": 9,
+              "value_us": 259660,
+              "fault_to_transition_us": 259679,
+              "raw": "event=transition n=298 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22213498002 telem_age_us=19242 hb_age_us=259660 prop_age_us=259997"
+            },
+            {
+              "rep": 10,
+              "value_us": 255233,
+              "fault_to_transition_us": 255251,
+              "raw": "event=transition n=301 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22216518002 telem_age_us=17686 hb_age_us=255233 prop_age_us=255997"
+            },
+            {
+              "rep": 11,
+              "value_us": 250997,
+              "fault_to_transition_us": 236027,
+              "raw": "event=transition n=304 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22219638001 telem_age_us=20967 hb_age_us=250997 prop_age_us=251997"
+            },
+            {
+              "rep": 12,
+              "value_us": 259393,
+              "fault_to_transition_us": 259415,
+              "raw": "event=transition n=307 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22222808002 telem_age_us=18187 hb_age_us=259393 prop_age_us=259396"
+            },
+            {
+              "rep": 13,
+              "value_us": 256998,
+              "fault_to_transition_us": 252255,
+              "raw": "event=transition n=310 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22225988002 telem_age_us=13821 hb_age_us=256998 prop_age_us=259996"
+            },
+            {
+              "rep": 14,
+              "value_us": 259994,
+              "fault_to_transition_us": 243309,
+              "raw": "event=transition n=313 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22229128001 telem_age_us=3845 hb_age_us=259994 prop_age_us=260996"
+            },
+            {
+              "rep": 15,
+              "value_us": 252938,
+              "fault_to_transition_us": 252959,
+              "raw": "event=transition n=316 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22232388002 telem_age_us=12520 hb_age_us=252938 prop_age_us=252940"
+            },
+            {
+              "rep": 16,
+              "value_us": 258290,
+              "fault_to_transition_us": 258310,
+              "raw": "event=transition n=319 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22235588002 telem_age_us=20283 hb_age_us=258290 prop_age_us=259996"
+            },
+            {
+              "rep": 17,
+              "value_us": 257837,
+              "fault_to_transition_us": 257860,
+              "raw": "event=transition n=322 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22238788003 telem_age_us=19456 hb_age_us=257837 prop_age_us=257839"
+            },
+            {
+              "rep": 18,
+              "value_us": 257997,
+              "fault_to_transition_us": 241874,
+              "raw": "event=transition n=325 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22242158002 telem_age_us=2717 hb_age_us=257997 prop_age_us=259996"
+            },
+            {
+              "rep": 19,
+              "value_us": 257997,
+              "fault_to_transition_us": 244767,
+              "raw": "event=transition n=328 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22245148001 telem_age_us=6992 hb_age_us=257997 prop_age_us=258996"
+            },
+            {
+              "rep": 20,
+              "value_us": 253997,
+              "fault_to_transition_us": 241481,
+              "raw": "event=transition n=331 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22248168001 telem_age_us=2156 hb_age_us=253997 prop_age_us=254996"
+            }
+          ]
+        },
+        "heartbeat_loss_fault_to_transition": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 249100,
+            "p95": 259415,
+            "p99": 259679,
+            "max": 259679,
+            "min": 236027,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 243458,
+              "raw": "event=transition n=274 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22186838002 telem_age_us=1313 hb_age_us=254998 prop_age_us=255997"
+            },
+            {
+              "rep": 2,
+              "value_us": 250356,
+              "raw": "event=transition n=277 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22189948001 telem_age_us=11667 hb_age_us=252997 prop_age_us=253996"
+            },
+            {
+              "rep": 3,
+              "value_us": 248759,
+              "raw": "event=transition n=280 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22193148002 telem_age_us=9618 hb_age_us=253997 prop_age_us=255997"
+            },
+            {
+              "rep": 4,
+              "value_us": 249100,
+              "raw": "event=transition n=283 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22196188001 telem_age_us=14346 hb_age_us=255993 prop_age_us=257996"
+            },
+            {
+              "rep": 5,
+              "value_us": 251938,
+              "raw": "event=transition n=286 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22199238002 telem_age_us=15323 hb_age_us=253997 prop_age_us=255997"
+            },
+            {
+              "rep": 6,
+              "value_us": 254501,
+              "raw": "event=transition n=289 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22202378001 telem_age_us=14063 hb_age_us=259995 prop_age_us=261995"
+            },
+            {
+              "rep": 7,
+              "value_us": 239396,
+              "raw": "event=transition n=292 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22205388001 telem_age_us=1688 hb_age_us=254996 prop_age_us=255993"
+            },
+            {
+              "rep": 8,
+              "value_us": 242334,
+              "raw": "event=transition n=295 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22210498001 telem_age_us=5617 hb_age_us=258997 prop_age_us=259995"
+            },
+            {
+              "rep": 9,
+              "value_us": 259679,
+              "raw": "event=transition n=298 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22213498002 telem_age_us=19242 hb_age_us=259660 prop_age_us=259997"
+            },
+            {
+              "rep": 10,
+              "value_us": 255251,
+              "raw": "event=transition n=301 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22216518002 telem_age_us=17686 hb_age_us=255233 prop_age_us=255997"
+            },
+            {
+              "rep": 11,
+              "value_us": 236027,
+              "raw": "event=transition n=304 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22219638001 telem_age_us=20967 hb_age_us=250997 prop_age_us=251997"
+            },
+            {
+              "rep": 12,
+              "value_us": 259415,
+              "raw": "event=transition n=307 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22222808002 telem_age_us=18187 hb_age_us=259393 prop_age_us=259396"
+            },
+            {
+              "rep": 13,
+              "value_us": 252255,
+              "raw": "event=transition n=310 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22225988002 telem_age_us=13821 hb_age_us=256998 prop_age_us=259996"
+            },
+            {
+              "rep": 14,
+              "value_us": 243309,
+              "raw": "event=transition n=313 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22229128001 telem_age_us=3845 hb_age_us=259994 prop_age_us=260996"
+            },
+            {
+              "rep": 15,
+              "value_us": 252959,
+              "raw": "event=transition n=316 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22232388002 telem_age_us=12520 hb_age_us=252938 prop_age_us=252940"
+            },
+            {
+              "rep": 16,
+              "value_us": 258310,
+              "raw": "event=transition n=319 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22235588002 telem_age_us=20283 hb_age_us=258290 prop_age_us=259996"
+            },
+            {
+              "rep": 17,
+              "value_us": 257860,
+              "raw": "event=transition n=322 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22238788003 telem_age_us=19456 hb_age_us=257837 prop_age_us=257839"
+            },
+            {
+              "rep": 18,
+              "value_us": 241874,
+              "raw": "event=transition n=325 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22242158002 telem_age_us=2717 hb_age_us=257997 prop_age_us=259996"
+            },
+            {
+              "rep": 19,
+              "value_us": 244767,
+              "raw": "event=transition n=328 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22245148001 telem_age_us=6992 hb_age_us=257997 prop_age_us=258996"
+            },
+            {
+              "rep": 20,
+              "value_us": 241481,
+              "raw": "event=transition n=331 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22248168001 telem_age_us=2156 hb_age_us=253997 prop_age_us=254996"
+            }
+          ]
+        },
+        "worker_crash": {
+          "unit": "us",
+          "stats": {
+            "n": 20,
+            "p50": 247043,
+            "p95": 259417,
+            "p99": 259876,
+            "max": 259876,
+            "min": 236749,
+            "note": "Nearest-rank percentiles on non-null samples; with n below 100, p99 is the nearest rank, close to or equal to max."
+          },
+          "detected_by_counts": {
+            "HB_STALE": 20
+          },
+          "samples": [
+            {
+              "rep": 1,
+              "value_us": 255470,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=334 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22251218002 telem_age_us=18945 hb_age_us=256996 prop_age_us=259997"
+            },
+            {
+              "rep": 2,
+              "value_us": 257545,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=337 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22254768002 telem_age_us=17721 hb_age_us=259996 prop_age_us=260997"
+            },
+            {
+              "rep": 3,
+              "value_us": 246127,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=340 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22257948002 telem_age_us=9402 hb_age_us=258997 prop_age_us=259996"
+            },
+            {
+              "rep": 4,
+              "value_us": 244228,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=343 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22261428002 telem_age_us=6041 hb_age_us=258998 prop_age_us=259997"
+            },
+            {
+              "rep": 5,
+              "value_us": 254518,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=346 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22264778002 telem_age_us=16261 hb_age_us=259995 prop_age_us=260996"
+            },
+            {
+              "rep": 6,
+              "value_us": 259876,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=349 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22268228002 telem_age_us=809 hb_age_us=259857 prop_age_us=259996"
+            },
+            {
+              "rep": 7,
+              "value_us": 241982,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=352 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22271758002 telem_age_us=3094 hb_age_us=252997 prop_age_us=253997"
+            },
+            {
+              "rep": 8,
+              "value_us": 242494,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=355 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22275678001 telem_age_us=6399 hb_age_us=253998 prop_age_us=254996"
+            },
+            {
+              "rep": 9,
+              "value_us": 247043,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=358 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22279108002 telem_age_us=9549 hb_age_us=257998 prop_age_us=259993"
+            },
+            {
+              "rep": 10,
+              "value_us": 239122,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=361 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22282628002 telem_age_us=324 hb_age_us=253999 prop_age_us=255996"
+            },
+            {
+              "rep": 11,
+              "value_us": 236749,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=364 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22286568002 telem_age_us=1337 hb_age_us=250997 prop_age_us=251996"
+            },
+            {
+              "rep": 12,
+              "value_us": 243781,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=367 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22290518001 telem_age_us=667 hb_age_us=252997 prop_age_us=253998"
+            },
+            {
+              "rep": 13,
+              "value_us": 254915,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=370 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22293928002 telem_age_us=13127 hb_age_us=259995 prop_age_us=260998"
+            },
+            {
+              "rep": 14,
+              "value_us": 241100,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=373 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22297178002 telem_age_us=24888 hb_age_us=258998 prop_age_us=259995"
+            },
+            {
+              "rep": 15,
+              "value_us": 259417,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=376 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22300368001 telem_age_us=709 hb_age_us=259399 prop_age_us=259996"
+            },
+            {
+              "rep": 16,
+              "value_us": 246088,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=379 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22303848001 telem_age_us=6653 hb_age_us=255997 prop_age_us=256996"
+            },
+            {
+              "rep": 17,
+              "value_us": 253934,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=382 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22307778001 telem_age_us=15155 hb_age_us=254995 prop_age_us=258995"
+            },
+            {
+              "rep": 18,
+              "value_us": 253039,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=385 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22313148002 telem_age_us=9815 hb_age_us=256996 prop_age_us=259996"
+            },
+            {
+              "rep": 19,
+              "value_us": 257085,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=388 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22317138001 telem_age_us=129 hb_age_us=257063 prop_age_us=258997"
+            },
+            {
+              "rep": 20,
+              "value_us": 255460,
+              "detected_by": "HB_STALE",
+              "raw": "event=transition n=391 from=NORMAL to=FAILSAFE reason=HB_STALE t_us=22322348001 telem_age_us=16100 hb_age_us=258997 prop_age_us=260995"
+            }
+          ]
+        }
+      },
+      "resets_performed": 38
+    }
+  }
+}

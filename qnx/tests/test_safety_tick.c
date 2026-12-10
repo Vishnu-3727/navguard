@@ -226,6 +226,25 @@ static void test_seqlock(void)
     NG_CHECK(ng_seq_read(&slot.lock, &out, &slot.val, sizeof out) == 0);
 }
 
+static void test_no_hb_stays_out_of_normal(void)
+{
+    ng_sm_t sm;
+    ng_sm_init(&sm, NG_ACT_HOLD);
+    ng_decision_t dec;
+    ng_transition_t tr;
+
+    uint64_t t0 = NG_MS_TO_NS(100u);
+    for (uint64_t dt = 0u; dt <= NG_MS_TO_NS(2000u); dt += NG_LOOP_PERIOD_NS) {
+        uint64_t t = t0 + dt;
+        ng_tick_in_t in = healthy_in(t);
+        in.hb_ns = 0u;
+        ng_safety_tick(&sm, &in, t, (uint32_t)(dt / NG_LOOP_PERIOD_NS) + 1u,
+                       &dec, &tr);
+        NG_CHECK(dec.state != (uint8_t)NG_ST_NORMAL);
+    }
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+}
+
 int main(void)
 {
     test_init_and_normal_pass();
@@ -235,5 +254,6 @@ int main(void)
     test_degraded_and_lockout_and_no_telem();
     test_timing_record();
     test_seqlock();
+    test_no_hb_stays_out_of_normal();
     return ng_test_summary("test_safety_tick");
 }

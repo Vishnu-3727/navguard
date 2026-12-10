@@ -111,6 +111,72 @@ static void sleep_ms_interruptible(uint32_t ms)
     }
 }
 
+static int require_root_msg(const struct _msg_info *msg_info,
+                            const char *cmd_name,
+                            atomic_int *warned_flag)
+{
+    struct _client_info info;
+    memset(&info, 0, sizeof info);
+    if (ConnectClientInfo(msg_info->scoid, &info, 0) != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "ipc(%s) rejected: ConnectClientInfo failed: %s",
+                   cmd_name, strerror(errno));
+        }
+        return EPERM;
+    }
+    if (info.cred.euid != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "ipc(%s) rejected: EPERM for pid=%d euid=%u",
+                   cmd_name, (int)info.pid, (unsigned)info.cred.euid);
+        }
+        return EPERM;
+    }
+    return EOK;
+}
+
+static int check_sup_msg_auth(const struct _msg_info *msg_info,
+                              const sup_msg_t *msg)
+{
+    static atomic_int warned_restart = 0;
+    static atomic_int warned_stress_on = 0;
+    static atomic_int warned_stress_off = 0;
+    static atomic_int warned_op_reset = 0;
+    static atomic_int warned_unknown_cmd = 0;
+    static atomic_int warned_unknown_msg = 0;
+
+    const char *cmd_name = "UNKNOWN_MSG";
+    atomic_int *warned_flag = &warned_unknown_msg;
+
+    if (msg->type == NG_IPC_TYPE) {
+        switch (msg->cmd.cmd) {
+        case NG_CMD_SUP_RESTART_WORKER:
+            cmd_name = "RESTART_WORKER";
+            warned_flag = &warned_restart;
+            break;
+        case NG_CMD_SUP_STRESS_ON:
+            cmd_name = "STRESS_ON";
+            warned_flag = &warned_stress_on;
+            break;
+        case NG_CMD_SUP_STRESS_OFF:
+            cmd_name = "STRESS_OFF";
+            warned_flag = &warned_stress_off;
+            break;
+        case NG_CMD_SUP_OPERATOR_RESET:
+            cmd_name = "OPERATOR_RESET";
+            warned_flag = &warned_op_reset;
+            break;
+        default:
+            cmd_name = "UNKNOWN_CMD";
+            warned_flag = &warned_unknown_cmd;
+            break;
+        }
+    }
+
+    return require_root_msg(msg_info, cmd_name, warned_flag);
+}
+
 static int is_rm_disconnect_err(int err)
 {
     return (err == EBADF || err == ENOENT || err == ENXIO ||
@@ -164,7 +230,7 @@ static void drop_privileges(void)
 
     if (rc != 0 && g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_WARNING,
-               "procmgr_ability failed: %s (continuing)", strerror(rc));
+               "procmgr_ability failed: %s (continuing)", strerror(errno));
     }
 }
 
@@ -202,7 +268,23 @@ static void *reaper_thread(void *arg)
         pid_t pid = waitpid(-1, &status, 0);
         if (pid > 0) {
             record_exit(ctx, pid, status);
-            (void)MsgSendPulse(ctx->coid, -1, NG_PULSE_CHILD_EXIT, (int)pid);
+            int pulse_rc = -1;
+            int pulse_err = 0;
+            for (int attempt = 0; attempt <= 5; attempt++) {
+                pulse_rc = MsgSendPulse(ctx->coid, -1, NG_PULSE_CHILD_EXIT, (int)pid);
+                if (pulse_rc == 0)
+                    break;
+                pulse_err = errno;
+                if (pulse_err != EAGAIN || attempt == 5)
+                    break;
+                struct timespec ts = { 0, 1000000L }; /* 1 ms */
+                nanosleep(&ts, NULL);
+            }
+            if (pulse_rc != 0 && g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "reaper MsgSendPulse(CHILD_EXIT, pid=%d) failed: %s",
+                       (int)pid, strerror(pulse_err));
+            }
             continue;
         }
         if (errno == EINTR) {
@@ -282,6 +364,40 @@ static void log_worker_exit(pid_t pid, int has_status, int status)
         slog2f(g_slog, 0, SLOG2_WARNING, "worker pid=%d exited status=0x%x",
                (int)pid, (unsigned)status);
     }
+}
+
+static int try_operator_reset(int *rm_fd, ng_restart_t *policy,
+                              uint8_t worker_alive, uint64_t now_ns)
+{
+    uint8_t prev_restarts = ng_restart_count(policy, now_ns);
+    report_worker_to_rm(rm_fd, worker_alive, 0u);
+    if (*rm_fd < 0)
+        *rm_fd = open(NG_RM_PATH, O_RDWR);
+    int rc = (*rm_fd >= 0)
+        ? devctl(*rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
+        : EAGAIN;
+    if (rc != EOK && is_rm_disconnect_err(rc)) {
+        close(*rm_fd);
+        *rm_fd = -1;
+    }
+    if (rc == EOK || rc == EALREADY) {
+        ng_restart_operator_reset(policy);
+        report_worker_to_rm(rm_fd, worker_alive, 0u);
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO,
+                   "operator reset -> safety_rm %s (%s)",
+                   (rc == EOK) ? "EOK" : "EALREADY",
+                   (rc == EOK) ? "accepted" : "not in lockout");
+        }
+        return EOK;
+    }
+    report_worker_to_rm(rm_fd, worker_alive, prev_restarts);
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING,
+               "operator reset -> safety_rm refused (%s)",
+               strerror(rc));
+    }
+    return EAGAIN;
 }
 
 static void usage(const char *prog)
@@ -548,7 +664,9 @@ int main(int argc, char **argv)
 
     while (!atomic_load(&g_stop)) {
         sup_msg_t msg;
-        int rcvid = MsgReceive(attach->chid, &msg, sizeof msg, NULL);
+        struct _msg_info msg_info;
+        memset(&msg_info, 0, sizeof msg_info);
+        int rcvid = MsgReceive(attach->chid, &msg, sizeof msg, &msg_info);
         if (rcvid == -1) {
             if (errno == EINTR)
                 continue;
@@ -564,23 +682,10 @@ int main(int argc, char **argv)
                 if (worker_alive) {
                     last_hb_ns = monotonic_ns();
                     if (reset_pending) {
-                        ng_restart_operator_reset(&policy);
-                        report_worker_to_rm(&rm_fd, worker_alive, 0u);
-                        if (rm_fd < 0)
-                            rm_fd = open(NG_RM_PATH, O_RDWR);
-                        int rc = (rm_fd >= 0)
-                            ? devctl(rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
-                            : EAGAIN;
-                        if (rc != EOK && is_rm_disconnect_err(rc)) {
-                            close(rm_fd);
-                            rm_fd = -1;
-                        }
-                        if (g_slog != NULL) {
-                            slog2f(g_slog, 0, (rc == EOK) ? SLOG2_INFO : SLOG2_WARNING,
-                                   "operator reset -> safety_rm %s",
-                                   (rc == EOK) ? "EOK" : "EAGAIN");
-                        }
-                        MsgReply(reset_rcvid, (rc == EOK) ? EOK : EAGAIN, NULL, 0);
+                        uint64_t now_ns = monotonic_ns();
+                        int rc = try_operator_reset(&rm_fd, &policy,
+                                                    worker_alive, now_ns);
+                        MsgReply(reset_rcvid, rc, NULL, 0);
                         reset_pending = 0;
                         reset_rcvid = -1;
                     }
@@ -623,27 +728,22 @@ int main(int argc, char **argv)
                 report_worker_to_rm(&rm_fd, worker_alive,
                                     ng_restart_count(&policy, now_ns));
 
-                if (reset_pending && (last_hb_ns != 0u || now_ns >= reset_deadline_ns)) {
-                    ng_restart_operator_reset(&policy);
-                    report_worker_to_rm(&rm_fd, worker_alive, 0u);
-                    if (rm_fd < 0)
-                        rm_fd = open(NG_RM_PATH, O_RDWR);
-                    int rc = (rm_fd >= 0)
-                        ? devctl(rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
-                        : EAGAIN;
-                    if (rc != EOK && is_rm_disconnect_err(rc)) {
-                        close(rm_fd);
-                        rm_fd = -1;
+                if (reset_pending) {
+                    if (last_hb_ns != 0u) {
+                        int rc = try_operator_reset(&rm_fd, &policy,
+                                                    worker_alive, now_ns);
+                        MsgReply(reset_rcvid, rc, NULL, 0);
+                        reset_pending = 0;
+                        reset_rcvid = -1;
+                    } else if (now_ns >= reset_deadline_ns) {
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "operator reset deadline expired with no worker heartbeat -> EAGAIN");
+                        }
+                        MsgReply(reset_rcvid, EAGAIN, NULL, 0);
+                        reset_pending = 0;
+                        reset_rcvid = -1;
                     }
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, (rc == EOK) ? SLOG2_INFO : SLOG2_WARNING,
-                               "operator reset (timeout=%d) -> safety_rm %s",
-                               (last_hb_ns == 0u) ? 1 : 0,
-                               (rc == EOK) ? "EOK" : "EAGAIN");
-                    }
-                    MsgReply(reset_rcvid, (rc == EOK) ? EOK : EAGAIN, NULL, 0);
-                    reset_pending = 0;
-                    reset_rcvid = -1;
                 }
             } else if (msg.pulse.code == NG_PULSE_CHILD_EXIT) {
                 pid_t exited_pid = (pid_t)msg.pulse.value.sival_int;
@@ -707,12 +807,24 @@ int main(int argc, char **argv)
                 }
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(msg.pulse.scoid);
+            } else if (msg.pulse.code == _PULSE_CODE_UNBLOCK) {
+                int unblock_rcvid = (int)msg.pulse.value.sival_int;
+                if (reset_pending && unblock_rcvid == reset_rcvid) {
+                    reset_pending = 0;
+                    reset_rcvid = -1;
+                }
+                MsgError(unblock_rcvid, EINTR);
             }
             continue;
         }
 
         if (msg.type == _IO_CONNECT) {
             MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
+
+        if (check_sup_msg_auth(&msg_info, &msg) != EOK) {
+            MsgError(rcvid, EPERM);
             continue;
         }
 
@@ -770,24 +882,12 @@ int main(int argc, char **argv)
                 if (reset_pending) {
                     MsgReply(rcvid, EAGAIN, NULL, 0);
                 } else if (worker_alive) {
-                    ng_restart_operator_reset(&policy);
-                    pending_respawn = 0;
-                    report_worker_to_rm(&rm_fd, worker_alive, 0u);
-                    if (rm_fd < 0)
-                        rm_fd = open(NG_RM_PATH, O_RDWR);
-                    int rc = (rm_fd >= 0)
-                        ? devctl(rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
-                        : EAGAIN;
-                    if (rc != EOK && is_rm_disconnect_err(rc)) {
-                        close(rm_fd);
-                        rm_fd = -1;
-                    }
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, (rc == EOK) ? SLOG2_INFO : SLOG2_WARNING,
-                               "operator reset (worker alive) -> safety_rm %s",
-                               (rc == EOK) ? "EOK" : "EAGAIN");
-                    }
-                    MsgReply(rcvid, (rc == EOK) ? EOK : EAGAIN, NULL, 0);
+                    uint64_t now_ns = monotonic_ns();
+                    int rc = try_operator_reset(&rm_fd, &policy,
+                                                worker_alive, now_ns);
+                    if (rc == EOK)
+                        pending_respawn = 0;
+                    MsgReply(rcvid, rc, NULL, 0);
                 } else {
                     pending_respawn = 0;
                     if (spawn_estimator(est_path, &worker_pid) == 0) {

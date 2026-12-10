@@ -56,14 +56,14 @@ Executed on QNX 8.0 (`QNX localhost 8.0.0 ... RaspberryPi5 aarch64le`):
   - `test_validation`: 38 checks, 0 failures
   - `test_gate`: 50 checks, 0 failures
   - `test_state_machine`: 1091 checks, 0 failures
-  - `test_safety_tick`: 87 checks, 0 failures
+  - `test_safety_tick`: 289 checks, 0 failures
   - `test_estimator`: 46 checks, 0 failures
   - `test_restart_policy`: 38 checks, 0 failures
-- **End-to-end fault suite on QNX Pi 5:** 18/18 scenarios (`F01`–`F18`) passed across three runs ([fault_run_qnx_pi5_run1.json](../artifacts/target_tests/fault_run_qnx_pi5_run1.json), [fault_run_qnx_pi5_run2.json](../artifacts/target_tests/fault_run_qnx_pi5_run2.json), and [fault_run_qnx_pi5_run3.json](../artifacts/target_tests/fault_run_qnx_pi5_run3.json) after supervisor scheduling/spawn updates).
+- **End-to-end fault suite on QNX Pi 5:** 18/18 scenarios (`F01`–`F18`) passed across three runs ([fault_run_qnx_pi5_run1.json](../artifacts/target_tests/fault_run_qnx_pi5_run1.json), [fault_run_qnx_pi5_run2.json](../artifacts/target_tests/fault_run_qnx_pi5_run2.json), and [fault_run_qnx_pi5_run4.json](../artifacts/target_tests/fault_run_qnx_pi5_run4.json) on the current build with the privilege checks).
 - **Target runtime & reproducibility evidence:** Live thread priorities and `uid 1000` drop ([pidin_priorities.txt](../artifacts/target_tests/pidin_priorities.txt)), `slog2info` log capture ([slog2_navguard.txt](../artifacts/target_tests/slog2_navguard.txt)), live QNX Ground Control dashboard ([dashboard_qnx.png](../artifacts/target_tests/dashboard_qnx.png)), and clean-clone rebuild ([clean_clone_rebuild.txt](../artifacts/target_tests/clean_clone_rebuild.txt): 28 binaries, all host C and Python tests pass).
 - **Timing and latency measurements ([RESULTS.md](RESULTS.md)):**
-  - `baseline` (`82281` ticks) and `cpu_stress` (`104573` ticks) both recorded `0` deadline misses; max release lateness (`352 us` baseline, `335 us` `cpu_stress`) is bounded by the `1 ms` system tick (`ClockPeriod`, [pidin_priorities.txt](../artifacts/target_tests/pidin_priorities.txt)).
-  - In `baseline`, `worker_crash` (`n=20`) was detected via `WORKER_CRASH` (`6.3 ms` p50, `11.7 ms` max). Under equal-priority CPU load (`cpu_stress`), crashed-worker teardown runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `250.8 ms` p50, `257.3 ms` max) and the safety island still reached `FAILSAFE`.
+  - `baseline` (`14941` ticks) and `cpu_stress` (`37144` ticks) both recorded `0` deadline misses; max release lateness (`857 us` in both conditions) is bounded by the `1 ms` system tick (`ClockPeriod`, [pidin_priorities.txt](../artifacts/target_tests/pidin_priorities.txt)).
+  - In `baseline`, `worker_crash` (`n=20`) was detected via `WORKER_CRASH` (`8.0 ms` p50, `12.5 ms` max). Under equal-priority CPU load (`cpu_stress`), crashed-worker teardown runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `247.0 ms` p50, `259.9 ms` max) and the safety island still reached `FAILSAFE`.
 
 ## Repository Instructions
 

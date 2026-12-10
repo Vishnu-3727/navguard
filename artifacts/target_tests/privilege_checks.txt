@@ -1,0 +1,28 @@
+QNX localhost 8.0.0 RaspberryPi5 aarch64le
+=== privilege checks (2026-12-10, current build)
+ngctl -U 1000 opens /dev/navguard/control as root, then drops to uid 1000 before each command (the same position as the untrusted estimator).
+
+== uid 1000: ngctl telem 3 90 0
+devctl(SET_TELEMETRY): Operation not permitted
+== uid 1000: ngctl worker 1 0
+devctl(SET_WORKER): Operation not permitted
+== uid 1000: ngctl reset
+devctl(OPERATOR_RESET): Operation not permitted
+== uid 1000: ngctl timing-reset
+devctl(RESET_TIMING): Operation not permitted
+== uid 1000: ngctl hb
+== uid 1000: ngctl status
+state=FAILSAFE fallback=HOLD worker_alive=1 restarts=0
+gps_quality=0 nav_confidence=0 estimator_health=0
+telem_age_ns=18446744073709551615 hb_age_ns=19231185 proposal_age_ns=19233426
+== root: ngctl timing-reset
+OK
+== slog2
+Jan 01 05:55:50.885    navguard_safety_rm.14454817               safety      0  devctl(RESET_TIMING) rejected: EPERM for pid=14573600 euid=1000
+Jan 01 06:00:04.236    navguard_estimator.14729241            estimator      0  privilege drop: uid=1000 euid=1000 gid=1000
+Jan 01 06:02:42.421    navguard_estimator.15368217            estimator      0  privilege drop: uid=1000 euid=1000 gid=1000
+Jan 01 06:02:48.407    navguard_safety_rm.15343649               safety      0  devctl(SET_TELEMETRY) rejected: EPERM for pid=15413280 euid=1000
+Jan 01 06:02:48.410    navguard_safety_rm.15343649               safety      0  devctl(SET_WORKER) rejected: EPERM for pid=15429664 euid=1000
+Jan 01 06:02:48.413   navguard_supervisor.15355939           supervisor      0  ipc(OPERATOR_RESET) rejected: EPERM for pid=15446048 euid=1000
+Jan 01 06:02:48.413    navguard_safety_rm.15343649               safety      0  devctl(OPERATOR_RESET) rejected: EPERM for pid=15446048 euid=1000
+Jan 01 06:02:48.415    navguard_safety_rm.15343649               safety      0  devctl(RESET_TIMING) rejected: EPERM for pid=15462432 euid=1000

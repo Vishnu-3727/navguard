@@ -35,8 +35,8 @@ int ng_safety_tick(ng_sm_t *sm, const ng_tick_in_t *in, uint64_t now_ns,
         return 0;
 
     h.telem_age_ns = in->has_telem ? age_ns(now_ns, in->telem_rx_ns) : UINT64_MAX;
-    /* Startup grace when hb_ns == 0; process liveness is covered by worker_alive. */
-    h.hb_age_ns = (in->hb_ns == 0u) ? 0u : age_ns(now_ns, in->hb_ns);
+    /* Require at least one worker heartbeat before hb_age_ns is considered fresh. */
+    h.hb_age_ns = (in->hb_ns == 0u) ? UINT64_MAX : age_ns(now_ns, in->hb_ns);
     h.gps_quality = in->gps_quality;
     h.nav_confidence = in->nav_confidence;
     h.estimator_health = in->estimator_health;

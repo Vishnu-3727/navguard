@@ -14,6 +14,7 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -79,6 +80,77 @@ static void init_slog2(void)
         g_slog = NULL;
 }
 
+static int require_root_msg(const struct _msg_info *msg_info,
+                            const char *cmd_name,
+                            atomic_int *warned_flag)
+{
+    struct _client_info info;
+    memset(&info, 0, sizeof info);
+    if (ConnectClientInfo(msg_info->scoid, &info, 0) != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "ipc(%s) rejected: ConnectClientInfo failed: %s",
+                   cmd_name, strerror(errno));
+        }
+        return EPERM;
+    }
+    if (info.cred.euid != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "ipc(%s) rejected: EPERM for pid=%d euid=%u",
+                   cmd_name, (int)info.pid, (unsigned)info.cred.euid);
+        }
+        return EPERM;
+    }
+    return EOK;
+}
+
+static int check_est_msg_auth(const struct _msg_info *msg_info,
+                              const est_msg_t *msg)
+{
+    static atomic_int warned_freeze = 0;
+    static atomic_int warned_crash = 0;
+    static atomic_int warned_nan = 0;
+    static atomic_int warned_inf = 0;
+    static atomic_int warned_extreme = 0;
+    static atomic_int warned_unknown_cmd = 0;
+    static atomic_int warned_unknown_msg = 0;
+
+    const char *cmd_name = "UNKNOWN_MSG";
+    atomic_int *warned_flag = &warned_unknown_msg;
+
+    if (msg->type == NG_IPC_TYPE) {
+        switch (msg->cmd.cmd) {
+        case NG_CMD_EST_FREEZE:
+            cmd_name = "FREEZE";
+            warned_flag = &warned_freeze;
+            break;
+        case NG_CMD_EST_CRASH:
+            cmd_name = "CRASH";
+            warned_flag = &warned_crash;
+            break;
+        case NG_CMD_EST_NAN:
+            cmd_name = "NAN";
+            warned_flag = &warned_nan;
+            break;
+        case NG_CMD_EST_INF:
+            cmd_name = "INF";
+            warned_flag = &warned_inf;
+            break;
+        case NG_CMD_EST_EXTREME:
+            cmd_name = "EXTREME";
+            warned_flag = &warned_extreme;
+            break;
+        default:
+            cmd_name = "UNKNOWN_CMD";
+            warned_flag = &warned_unknown_cmd;
+            break;
+        }
+    }
+
+    return require_root_msg(msg_info, cmd_name, warned_flag);
+}
+
 static int is_rm_disconnect_err(int err)
 {
     return (err == EBADF || err == ENOENT || err == ENXIO ||
@@ -136,7 +208,7 @@ static void drop_privileges(uid_t uid, gid_t gid)
      *   SPAWN, FORK, IO, MEM_LOCK, PRIORITY, CHROOT, REBOOT, POWER,
      *   SETUID, SETGID.
      */
-    int ab_rc = procmgr_ability(0,
+    if (procmgr_ability(0,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_PUBLIC_CHANNEL,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN,
@@ -149,37 +221,64 @@ static void drop_privileges(uid_t uid, gid_t gid)
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_POWER,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SETUID,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SETGID,
-        PROCMGR_AID_EOL);
-
-    if (ab_rc != 0) {
+        PROCMGR_AID_EOL) != 0) {
+        int e = errno;
         if (g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_WARNING,
-                   "procmgr_ability failed: %s (continuing)", strerror(ab_rc));
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "procmgr_ability failed: %s", strerror(e));
         }
+        fprintf(stderr, "estimator: procmgr_ability failed: %s\n", strerror(e));
+        exit(EXIT_FAILURE);
     }
 
-    int gid_rc = setgid(gid);
-    if (gid_rc != 0) {
+    if (setgroups(0, NULL) != 0) {
+        int e = errno;
         if (g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_WARNING,
-                   "setgid(%u) failed: %s (continuing)",
-                   (unsigned)gid, strerror(errno));
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "setgroups(0, NULL) failed: %s", strerror(e));
         }
+        fprintf(stderr, "estimator: setgroups(0, NULL) failed: %s\n", strerror(e));
+        exit(EXIT_FAILURE);
     }
 
-    int uid_rc = setuid(uid);
-    if (uid_rc != 0) {
+    if (setgid(gid) != 0) {
+        int e = errno;
         if (g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_WARNING,
-                   "setuid(%u) failed: %s (continuing)",
-                   (unsigned)uid, strerror(errno));
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "setgid(%u) failed: %s", (unsigned)gid, strerror(e));
         }
+        fprintf(stderr, "estimator: setgid(%u) failed: %s\n",
+                (unsigned)gid, strerror(e));
+        exit(EXIT_FAILURE);
+    }
+
+    if (setuid(uid) != 0) {
+        int e = errno;
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "setuid(%u) failed: %s", (unsigned)uid, strerror(e));
+        }
+        fprintf(stderr, "estimator: setuid(%u) failed: %s\n",
+                (unsigned)uid, strerror(e));
+        exit(EXIT_FAILURE);
+    }
+
+    if (getuid() != uid || geteuid() != uid) {
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "privilege drop verification failed: uid=%u euid=%u expected=%u",
+                   (unsigned)getuid(), (unsigned)geteuid(), (unsigned)uid);
+        }
+        fprintf(stderr,
+                "estimator: privilege drop verification failed: uid=%u euid=%u expected=%u\n",
+                (unsigned)getuid(), (unsigned)geteuid(), (unsigned)uid);
+        exit(EXIT_FAILURE);
     }
 
     if (g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_INFO,
-               "privilege drop: uid=%u gid=%u ability_rc=%d setgid_rc=%d setuid_rc=%d",
-               (unsigned)getuid(), (unsigned)getgid(), ab_rc, gid_rc, uid_rc);
+               "privilege drop: uid=%u euid=%u gid=%u",
+               (unsigned)getuid(), (unsigned)geteuid(), (unsigned)getgid());
     }
 }
 
@@ -373,7 +472,9 @@ int main(int argc, char **argv)
 
     while (!atomic_load(&g_stop)) {
         est_msg_t msg;
-        int rcvid = MsgReceive(attach->chid, &msg, sizeof msg, NULL);
+        struct _msg_info msg_info;
+        memset(&msg_info, 0, sizeof msg_info);
+        int rcvid = MsgReceive(attach->chid, &msg, sizeof msg, &msg_info);
         if (rcvid == -1) {
             if (errno == EINTR)
                 continue;
@@ -486,6 +587,8 @@ int main(int argc, char **argv)
                 }
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(msg.pulse.scoid);
+            } else if (msg.pulse.code == _PULSE_CODE_UNBLOCK) {
+                MsgError((int)msg.pulse.value.sival_int, EINTR);
             }
             continue;
         }
@@ -493,6 +596,11 @@ int main(int argc, char **argv)
         /* Message */
         if (msg.type == _IO_CONNECT) {
             MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
+
+        if (check_est_msg_auth(&msg_info, &msg) != EOK) {
+            MsgError(rcvid, EPERM);
             continue;
         }
 

@@ -102,5 +102,5 @@ Generate and open [docs/RESULTS.md](RESULTS.md) from a measurement run:
 
 ```sh
 python -m host.tests.measure --target <target-host>:47910 --reps 20 --window-s 60
-python tools/make_results.py artifacts/measurements/<measurement>.json --faults artifacts/target_tests/fault_run_qnx_pi5_run3.json
+python tools/make_results.py artifacts/measurements/<measurement>.json --faults artifacts/target_tests/fault_run_qnx_pi5_run4.json
 ```

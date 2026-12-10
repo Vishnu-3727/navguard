@@ -478,6 +478,11 @@ static void *rx_thread(void *arg)
             uint64_t now_ns = monotonic_ns();
             maybe_reset_session("proposal", &prop_tracker, last_prop_rx_ns,
                                 now_ns, hdr.seq, &session_resets);
+            if (ng_freshness_check(&prop_tracker, hdr.t_us) == NG_SEQ_STALE) {
+                stats.stale_rej++;
+                rejected = 1;
+                break;
+            }
             ng_seq_tracker_t tmp = prop_tracker;
             int seq_rc = ng_seq_check(&tmp, hdr.seq);
             if (seq_rc == NG_SEQ_DUPLICATE) {

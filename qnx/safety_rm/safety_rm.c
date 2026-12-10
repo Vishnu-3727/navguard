@@ -444,8 +444,39 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
     return EOK;
 }
 
+static int require_root_devctl(resmgr_context_t *ctp, const char *cmd_name,
+                               atomic_int *warned_flag)
+{
+    struct _client_info info;
+    memset(&info, 0, sizeof info);
+    if (ConnectClientInfo(ctp->info.scoid, &info, 0) != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "devctl(%s) rejected: ConnectClientInfo failed: %s",
+                   cmd_name, strerror(errno));
+        }
+        return EPERM;
+    }
+    if (info.cred.euid != 0) {
+        if (g_slog != NULL && atomic_exchange(warned_flag, 1) == 0) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "devctl(%s) rejected: EPERM for pid=%d euid=%u",
+                   cmd_name, (int)info.pid, (unsigned)info.cred.euid);
+        }
+        return EPERM;
+    }
+    return EOK;
+}
+
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 {
+    static atomic_int warned_set_telem = 0;
+    static atomic_int warned_set_worker = 0;
+    static atomic_int warned_set_peer = 0;
+    static atomic_int warned_set_rxstats = 0;
+    static atomic_int warned_op_reset = 0;
+    static atomic_int warned_reset_timing = 0;
+
     iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;
     int status = iofunc_devctl_default(ctp, msg, o);
     if (status != _RESMGR_DEFAULT)
@@ -538,6 +569,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_SET_TELEMETRY: {
+        int auth = require_root_devctl(ctp, "SET_TELEMETRY", &warned_set_telem);
+        if (auth != EOK)
+            return auth;
         if (msg->i.nbytes != sizeof(ng_rm_telem_t))
             return EINVAL;
         ng_rm_telem_t t;
@@ -561,6 +595,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_SET_WORKER: {
+        int auth = require_root_devctl(ctp, "SET_WORKER", &warned_set_worker);
+        if (auth != EOK)
+            return auth;
         if (msg->i.nbytes != sizeof(ng_rm_worker_t))
             return EINVAL;
         ng_rm_worker_t w;
@@ -573,6 +610,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_SET_PEER: {
+        int auth = require_root_devctl(ctp, "SET_PEER", &warned_set_peer);
+        if (auth != EOK)
+            return auth;
         if (msg->i.nbytes != sizeof(ng_rm_peer_t))
             return EINVAL;
         ng_rm_peer_t p;
@@ -585,6 +625,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_SET_RX_STATS: {
+        int auth = require_root_devctl(ctp, "SET_RX_STATS", &warned_set_rxstats);
+        if (auth != EOK)
+            return auth;
         if (msg->i.nbytes != sizeof(ng_rm_rxstats_t))
             return EINVAL;
         ng_rm_rxstats_t rs;
@@ -596,6 +639,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_OPERATOR_RESET: {
+        int auth = require_root_devctl(ctp, "OPERATOR_RESET", &warned_op_reset);
+        if (auth != EOK)
+            return auth;
         atomic_store(&g_reset_result, -1);
         atomic_store(&g_reset_req, 1);
         struct timespec step = { 0, 1000000L }; /* 1 ms */
@@ -608,13 +654,19 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         }
         if (res == 1)
             return EOK;
+        if (res == 2)
+            return EALREADY;
         atomic_store(&g_reset_req, 0);
         return EAGAIN;
     }
 
-    case NG_DCMD_RESET_TIMING:
+    case NG_DCMD_RESET_TIMING: {
+        int auth = require_root_devctl(ctp, "RESET_TIMING", &warned_reset_timing);
+        if (auth != EOK)
+            return auth;
         atomic_store(&g_timing_reset_req, 1);
         return EOK;
+    }
 
     default:
         return ENOSYS;
@@ -644,7 +696,7 @@ static void *safety_loop_thread(void *arg)
     memset(&cur_hb, 0, sizeof cur_hb);
     memset(&cur_worker, 0, sizeof cur_worker);
     memset(&cur_prop, 0, sizeof cur_prop);
-    cur_worker.alive = 1u;
+    cur_worker.alive = 0u;
 
     uint32_t loop_seq = 0u;
     uint32_t last_prop_write_seq = 0u;
@@ -701,25 +753,29 @@ static void *safety_loop_thread(void *arg)
 
         /* Handle pending operator reset at the start of the tick. */
         if (atomic_exchange(&g_reset_req, 0) == 1) {
-            ng_health_t h;
-            h.telem_age_ns = cur_telem.has_telem
-                ? ((start_ns >= cur_telem.rx_ns) ? (start_ns - cur_telem.rx_ns) : 0u)
-                : UINT64_MAX;
-            h.hb_age_ns = (cur_hb.hb_ns == 0u)
-                ? 0u
-                : ((start_ns >= cur_hb.hb_ns) ? (start_ns - cur_hb.hb_ns) : 0u);
-            h.gps_quality = cur_telem.telem.gps_quality;
-            h.nav_confidence = cur_telem.telem.nav_confidence;
-            h.estimator_health = cur_telem.telem.estimator_health;
-            h.worker_alive = cur_worker.alive;
-            h.restarts_in_window = cur_worker.restarts_in_window;
+            if (sm.state != NG_ST_LOCKOUT) {
+                atomic_store(&g_reset_result, 2);
+            } else {
+                ng_health_t h;
+                h.telem_age_ns = cur_telem.has_telem
+                    ? ((start_ns >= cur_telem.rx_ns) ? (start_ns - cur_telem.rx_ns) : 0u)
+                    : UINT64_MAX;
+                h.hb_age_ns = (cur_hb.hb_ns == 0u)
+                    ? UINT64_MAX
+                    : ((start_ns >= cur_hb.hb_ns) ? (start_ns - cur_hb.hb_ns) : 0u);
+                h.gps_quality = cur_telem.telem.gps_quality;
+                h.nav_confidence = cur_telem.telem.nav_confidence;
+                h.estimator_health = cur_telem.telem.estimator_health;
+                h.worker_alive = cur_worker.alive;
+                h.restarts_in_window = cur_worker.restarts_in_window;
 
-            ng_transition_t reset_tr;
-            int ok = ng_sm_operator_reset(&sm, &h, start_ns, &reset_tr);
-            if (ok)
-                record_fault_transition(&faults, &reset_tr,
-                                        telem_age_us, hb_age_us, prop_age_us);
-            atomic_store(&g_reset_result, ok ? 1 : 0);
+                ng_transition_t reset_tr;
+                int ok = ng_sm_operator_reset(&sm, &h, start_ns, &reset_tr);
+                if (ok)
+                    record_fault_transition(&faults, &reset_tr,
+                                            telem_age_us, hb_age_us, prop_age_us);
+                atomic_store(&g_reset_result, ok ? 1 : 0);
+            }
         }
 
         ng_tick_in_t in;
@@ -797,7 +853,9 @@ static void *safety_loop_thread(void *arg)
         if (end_ns > next_ns) {
             uint64_t behind = end_ns - next_ns;
             uint64_t skips = (behind / NG_LOOP_PERIOD_NS) + 1u;
-            timing.misses += skips;
+            int already_missed = (lateness_ns > NG_LOOP_PERIOD_NS ||
+                                  exec_ns > NG_LOOP_PERIOD_NS - lateness_ns);
+            timing.misses += already_missed ? (skips - 1u) : skips;
             next_ns += skips * NG_LOOP_PERIOD_NS;
         }
     }
@@ -1061,7 +1119,7 @@ int main(int argc, char **argv)
         g_udp_enabled = 1;
     }
 
-    /* Initialise seqlock slots (worker starts alive until supervisor says otherwise). */
+    /* Initialise seqlock slots (worker starts not alive until supervisor reports it). */
     ng_seq_init(&g_telem_slot.lock);
     ng_seq_init(&g_hb_slot.lock);
     ng_seq_init(&g_worker_slot.lock);
@@ -1069,7 +1127,7 @@ int main(int argc, char **argv)
     ng_seq_init(&g_out_slot.lock);
     ng_seq_init(&g_peer_slot.lock);
     ng_seq_init(&g_rxstats_slot.lock);
-    g_worker_slot.alive = 1u;
+    g_worker_slot.alive = 0u;
     atomic_init(&g_dec_ring.head, 0u);
     atomic_init(&g_dec_ring.tail, 0u);
     atomic_init(&g_dec_ring.drops, 0u);
