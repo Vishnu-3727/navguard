@@ -34,6 +34,11 @@
 #define NG_PULSE_HEARTBEAT  (_PULSE_CODE_MINAVAIL + 1)
 #define NG_PULSE_CHILD_EXIT (_PULSE_CODE_MINAVAIL + 2)
 
+/* Explicit pulse priority for unprivileged estimator pulses so priority
+ * inheritance (e.g., from telemetry_rx at 30) cannot raise the pulse
+ * priority above what the estimator is permitted to send. */
+#define NG_HB_PULSE_PRIO 10
+
 /* QNX message type for ng_ipc_cmd_t (above _IO_MAX to avoid io_msg collision). */
 #ifdef __QNX__
 #define NG_IPC_TYPE ((uint16_t)(_IO_MAX + 0x100))

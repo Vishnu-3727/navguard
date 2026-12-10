@@ -36,6 +36,9 @@
 /* Worker restarts inside the supervisor window that force LOCKOUT. */
 #define NG_MAX_RESTARTS 3
 
+/* Startup grace before the first worker heartbeat must arrive (1000 ms). */
+#define NG_WORKER_STARTUP_GRACE_MS 1000u
+
 /* Continuous healthy inputs required before any promotion (1000 ms). */
 #define NG_RECOVERY_HOLD_NS NG_MS_TO_NS(1000u)
 
@@ -53,5 +56,9 @@
 #define NG_LIMIT_DEGRADED_MAX_V    1.0f
 #define NG_LIMIT_DEGRADED_MAX_YAW  0.7854f
 #define NG_LIMIT_DEGRADED_MAX_ATT  0.2618f
+
+/* Supervisor scheduling priority (SCHED_FIFO): above load 10, below
+ * telemetry_rx 30 and the safety loop 50. */
+#define NG_SUPERVISOR_PRIO 20
 
 #endif /* NG_CONFIG_H */

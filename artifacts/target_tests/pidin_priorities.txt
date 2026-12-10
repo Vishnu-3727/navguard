@@ -1,0 +1,13 @@
+QNX 8.0 / Raspberry Pi 5: NavGuard threads while running (pidin -F '%a %b %N %p %J %U', as root)
+prio column: number = priority, f = SCHED_FIFO, r = SCHED_RR
+     pid tid name               prio STATE                 uid
+ 7864352   1 safety_rm           10r RECEIVE                 0
+ 7864352   2 safety_rm           50f NANOSLEEP               0
+ 7864352   3 safety_rm           10r NANOSLEEP               0
+ 7876641   1 telemetry_rx        10r JOIN                    0
+ 7876641   2 telemetry_rx        30f REPLY                   0
+ 7876642   1 supervisor          10f RECEIVE                 0
+ 7876642   2 supervisor          20f REPLY                   0
+ 7888926   1 estimator           10r RECEIVE              1000
+
+System clock: ClockPeriod(CLOCK_MONOTONIC) nsec=1000000 (1 ms tick)

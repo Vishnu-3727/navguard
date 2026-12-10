@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdatomic.h>
@@ -225,7 +226,28 @@ static int spawn_estimator(const char *est_path, pid_t *out_pid)
 {
     char *argv_est[] = { (char *)est_path, NULL };
     pid_t pid = -1;
-    int rc = posix_spawn(&pid, est_path, NULL, NULL, argv_est, environ);
+    posix_spawnattr_t attr;
+    int attr_init = (posix_spawnattr_init(&attr) == 0);
+    if (attr_init) {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof sp);
+        sp.sched_priority = 10;
+        short flags = (short)(POSIX_SPAWN_SETSCHEDULER | POSIX_SPAWN_SETSCHEDPARAM);
+        int src = posix_spawnattr_setflags(&attr, flags);
+        if (src == 0)
+            src = posix_spawnattr_setschedpolicy(&attr, SCHED_RR);
+        if (src == 0)
+            src = posix_spawnattr_setschedparam(&attr, &sp);
+        if (src != 0 && g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "posix_spawnattr scheduling setup failed: %s",
+                   strerror(src));
+        }
+    }
+    int rc = posix_spawn(&pid, est_path, NULL, attr_init ? &attr : NULL,
+                         argv_est, environ);
+    if (attr_init)
+        posix_spawnattr_destroy(&attr);
     if (rc != 0) {
         if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_ERROR,
@@ -411,7 +433,27 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    drop_privileges();
+    /*
+     * Raise main dispatch thread and reaper thread to SCHED_FIFO
+     * NG_SUPERVISOR_PRIO before drop_privileges() locks PROCMGR_AID_PRIORITY.
+     */
+    {
+        struct sched_param sp;
+        memset(&sp, 0, sizeof sp);
+        sp.sched_priority = NG_SUPERVISOR_PRIO;
+        int s_rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+        if (s_rc == 0) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_INFO,
+                       "main thread scheduling set to SCHED_FIFO prio=%d",
+                       NG_SUPERVISOR_PRIO);
+            }
+        } else if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_WARNING,
+                   "pthread_setschedparam(SCHED_FIFO, %d) failed: %s (continuing)",
+                   NG_SUPERVISOR_PRIO, strerror(s_rc));
+        }
+    }
 
     reaper_ctx_t reaper;
     memset(&reaper, 0, sizeof reaper);
@@ -419,28 +461,68 @@ int main(int argc, char **argv)
     pthread_mutex_init(&reaper.lock, NULL);
 
     pthread_t reaper_tid;
-    if (pthread_create(&reaper_tid, NULL, reaper_thread, &reaper) != 0) {
-        perror("pthread_create");
-        if (g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_ERROR, "pthread_create(reaper) failed");
+    {
+        int created = 0;
+        pthread_attr_t rattr;
+        if (pthread_attr_init(&rattr) == 0) {
+            struct sched_param rsp;
+            memset(&rsp, 0, sizeof rsp);
+            rsp.sched_priority = NG_SUPERVISOR_PRIO;
+            int r_rc = pthread_attr_setinheritsched(&rattr, PTHREAD_EXPLICIT_SCHED);
+            if (r_rc == 0)
+                r_rc = pthread_attr_setschedpolicy(&rattr, SCHED_FIFO);
+            if (r_rc == 0)
+                r_rc = pthread_attr_setschedparam(&rattr, &rsp);
+            if (r_rc == 0) {
+                int c_rc = pthread_create(&reaper_tid, &rattr, reaper_thread, &reaper);
+                if (c_rc == 0) {
+                    created = 1;
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_INFO,
+                               "reaper thread scheduling set to SCHED_FIFO prio=%d",
+                               NG_SUPERVISOR_PRIO);
+                    }
+                } else if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "pthread_create(reaper, SCHED_FIFO, %d) failed: %s "
+                           "(retrying default scheduling)",
+                           NG_SUPERVISOR_PRIO, strerror(c_rc));
+                }
+            } else if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "reaper pthread_attr scheduling setup failed: %s "
+                       "(retrying default scheduling)",
+                       strerror(r_rc));
+            }
+            pthread_attr_destroy(&rattr);
         }
-        pthread_mutex_destroy(&reaper.lock);
-        timer_delete(timer_id);
-        ConnectDetach(reaper_coid);
-        ConnectDetach(self_coid);
-        close(rm_fd);
-        name_detach(attach, 0);
-        return 1;
+        if (!created && pthread_create(&reaper_tid, NULL, reaper_thread, &reaper) != 0) {
+            perror("pthread_create");
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_ERROR, "pthread_create(reaper) failed");
+            }
+            pthread_mutex_destroy(&reaper.lock);
+            timer_delete(timer_id);
+            ConnectDetach(reaper_coid);
+            ConnectDetach(self_coid);
+            close(rm_fd);
+            name_detach(attach, 0);
+            return 1;
+        }
     }
+
+    drop_privileges();
 
     ng_restart_t policy;
     ng_restart_operator_reset(&policy);
 
     const uint64_t hb_deadline_ns = NG_MS_TO_NS(hb_deadline_ms);
+    const uint64_t startup_grace_ns = NG_MS_TO_NS(NG_WORKER_STARTUP_GRACE_MS);
     pid_t worker_pid = -1;
     pid_t hog_pid = -1;
     uint8_t worker_alive = 0u;
     uint64_t last_hb_ns = 0u;
+    uint64_t worker_spawn_ns = 0u;
     int stall_killed = 0;
     int pending_respawn = 0;
     uint64_t respawn_at_ns = 0u;
@@ -451,8 +533,9 @@ int main(int argc, char **argv)
     if (spawn_estimator(est_path, &worker_pid) == 0) {
         worker_alive = 1u;
         last_hb_ns = 0u;
+        worker_spawn_ns = monotonic_ns();
         report_worker_to_rm(&rm_fd, worker_alive,
-                            ng_restart_count(&policy, monotonic_ns()));
+                            ng_restart_count(&policy, worker_spawn_ns));
     } else {
         pending_respawn = 1;
         respawn_at_ns = monotonic_ns() + NG_MS_TO_NS(restart_delay_ms);
@@ -505,15 +588,20 @@ int main(int argc, char **argv)
             } else if (msg.pulse.code == NG_PULSE_TICK) {
                 uint64_t now_ns = monotonic_ns();
 
-                if (worker_alive && !stall_killed &&
-                    ng_hb_expired(last_hb_ns, now_ns, hb_deadline_ns)) {
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, SLOG2_WARNING,
-                               "stalled worker pid=%d (hb expired), sending SIGKILL",
-                               (int)worker_pid);
+                if (worker_alive && !stall_killed) {
+                    int expired = (last_hb_ns != 0u)
+                        ? ng_hb_expired(last_hb_ns, now_ns, hb_deadline_ns)
+                        : ng_hb_expired(worker_spawn_ns, now_ns, startup_grace_ns);
+                    if (expired) {
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "stalled worker pid=%d (%s expired), sending SIGKILL",
+                                   (int)worker_pid,
+                                   (last_hb_ns != 0u) ? "hb" : "startup grace");
+                        }
+                        kill(worker_pid, SIGKILL);
+                        stall_killed = 1;
                     }
-                    kill(worker_pid, SIGKILL);
-                    stall_killed = 1;
                 }
 
                 if (pending_respawn && !worker_alive && now_ns >= respawn_at_ns) {
@@ -521,6 +609,7 @@ int main(int argc, char **argv)
                     if (spawn_estimator(est_path, &worker_pid) == 0) {
                         worker_alive = 1u;
                         last_hb_ns = 0u;
+                        worker_spawn_ns = monotonic_ns();
                         stall_killed = 0;
                     } else {
                         pending_respawn = 1;
@@ -572,6 +661,7 @@ int main(int argc, char **argv)
                     worker_pid = -1;
                     worker_alive = 0u;
                     last_hb_ns = 0u;
+                    worker_spawn_ns = 0u;
                     stall_killed = 0;
 
                     report_worker_to_rm(&rm_fd, 0u,
@@ -703,12 +793,13 @@ int main(int argc, char **argv)
                     if (spawn_estimator(est_path, &worker_pid) == 0) {
                         worker_alive = 1u;
                         last_hb_ns = 0u;
+                        worker_spawn_ns = monotonic_ns();
                         stall_killed = 0;
                         report_worker_to_rm(&rm_fd, worker_alive,
-                                            ng_restart_count(&policy, monotonic_ns()));
+                                            ng_restart_count(&policy, worker_spawn_ns));
                         reset_pending = 1;
                         reset_rcvid = rcvid;
-                        reset_deadline_ns = monotonic_ns() + NG_MS_TO_NS(1000u);
+                        reset_deadline_ns = worker_spawn_ns + NG_MS_TO_NS(1000u);
                     } else {
                         MsgReply(rcvid, EAGAIN, NULL, 0);
                     }

@@ -14,6 +14,8 @@
 #include <devctl.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -118,14 +120,17 @@ static void drop_privileges(uid_t uid, gid_t gid)
      * Abilities kept for non-root execution:
      *   - PROCMGR_AID_PUBLIC_CHANNEL: needed for maintaining the registered
      *     name_attach IPC channel.
-     *   - PROCMGR_AID_CONNECTION is intentionally NOT kept (least privilege):
-     *     connecting to a channel owned by another UID (the root-owned
-     *     supervisor NG_SUP_NAME) requires PROCMGR_AID_CONNECTION, so the
-     *     supervisor connection is opened before drop_privileges; the coid
-     *     survives the drop and MsgSendPulse on it works unprivileged.
-     *   - Unprivileged POSIX/Neutrino operations (timer_create, MsgReceive,
-     *     MsgReply, MsgSendPulse, read/write/devctl on the already-open
-     *     /dev/navguard/control fd, slog2f) do not require special abilities.
+     *   - PROCMGR_AID_CONNECTION: QNX 8.0 MsgSendPulse reference (SDP help,
+     *     lib_ref m/msgsendpulse.html) states: "In order to send a pulse to a
+     *     channel that was created by a different process with a different user
+     *     ID, your process must have the PROCMGR_AID_CONNECTION ability
+     *     enabled." The supervisor runs as uid 0 and the estimator drops to
+     *     uid 1000, so this ability is required at MsgSendPulse time, not only
+     *     at name_open time.
+     *   - Trade-off: the non-root estimator can open connections (and send
+     *     pulses to the root-owned supervisor channel), but it cannot spawn,
+     *     fork, use I/O privileges, lock memory, raise priority, chroot,
+     *     reboot, power off, or change uid/gid.
      *
      * Denied & locked for non-root:
      *   SPAWN, FORK, IO, MEM_LOCK, PRIORITY, CHROOT, REBOOT, POWER,
@@ -133,6 +138,7 @@ static void drop_privileges(uid_t uid, gid_t gid)
      */
     int ab_rc = procmgr_ability(0,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_PUBLIC_CHANNEL,
+        PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK | PROCMGR_AID_CONNECTION,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_FORK,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY  | PROCMGR_AOP_LOCK | PROCMGR_AID_IO,
@@ -267,9 +273,8 @@ int main(int argc, char **argv)
     try_open_rm(&rm_fd, &rm_warned);
 
     /*
-     * Open the supervisor connection while still root (before drop_privileges):
-     * connecting to a channel owned by a different UID requires
-     * PROCMGR_AID_CONNECTION, which is not retained after the drop.
+     * Open the supervisor connection before drop_privileges (PROCMGR_AID_CONNECTION
+     * is also retained for non-root MsgSendPulse and reconnection if needed).
      */
     int sup_coid = -1;
     int sup_err = 0;
@@ -318,7 +323,8 @@ int main(int argc, char **argv)
     }
 
     struct sigevent ev;
-    SIGEV_PULSE_INIT(&ev, self_coid, -1, NG_PULSE_TICK, 0);
+    /* Use explicit NG_HB_PULSE_PRIO rather than -1 for consistency. */
+    SIGEV_PULSE_INIT(&ev, self_coid, NG_HB_PULSE_PRIO, NG_PULSE_TICK, 0);
     timer_t timer_id;
     if (timer_create(CLOCK_MONOTONIC, &ev, &timer_id) != 0) {
         perror("timer_create");
@@ -358,7 +364,8 @@ int main(int argc, char **argv)
     ng_nav_t nav;
     ng_nav_init(&nav);
 
-    int sup_hb_warned = 0;
+    int sup_hb_last_errno = 0;
+    int sup_not_conn_warned = 0;
 
     printf("estimator: name=%s period_ms=%u uid=%u gid=%u\n",
            NG_EST_NAME, (unsigned)period_ms, (unsigned)getuid(), (unsigned)getgid());
@@ -430,26 +437,52 @@ int main(int argc, char **argv)
                     }
                 }
 
+                if (sup_coid < 0) {
+                    sup_coid = name_open(NG_SUP_NAME, 0);
+                    if (sup_coid >= 0) {
+                        sup_hb_last_errno = 0;
+                        sup_not_conn_warned = 0;
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_INFO,
+                                   "reconnected to supervisor %s (coid=%d)",
+                                   NG_SUP_NAME, sup_coid);
+                        }
+                    }
+                }
+
                 if (sup_coid >= 0) {
-                    if (MsgSendPulse(sup_coid, -1, NG_PULSE_HEARTBEAT, 0) != 0) {
+                    if (MsgSendPulse(sup_coid, NG_HB_PULSE_PRIO,
+                                     NG_PULSE_HEARTBEAT, 0) != 0) {
                         int e = errno;
-                        if (!sup_hb_warned) {
+                        if (e != sup_hb_last_errno) {
+                            int policy = 0;
+                            struct sched_param sp;
+                            memset(&sp, 0, sizeof sp);
+                            int p_rc = pthread_getschedparam(pthread_self(),
+                                                             &policy, &sp);
+                            int cur_prio = (p_rc == 0) ? sp.sched_priority : -1;
                             if (g_slog != NULL) {
                                 slog2f(g_slog, 0, SLOG2_WARNING,
-                                       "MsgSendPulse to supervisor failed: %s",
-                                       strerror(e));
+                                       "MsgSendPulse to supervisor failed: "
+                                       "errno=%d (%s) cur_prio=%d",
+                                       e, strerror(e), cur_prio);
                             }
-                            sup_hb_warned = 1;
+                            sup_hb_last_errno = e;
                         }
-                        name_close(sup_coid);
-                        sup_coid = -1;
+                        if (e == ESRCH || e == EBADF) {
+                            name_close(sup_coid);
+                            sup_coid = -1;
+                        }
+                    } else {
+                        sup_hb_last_errno = 0;
+                        sup_not_conn_warned = 0;
                     }
-                } else if (!sup_hb_warned) {
+                } else if (!sup_not_conn_warned) {
                     if (g_slog != NULL) {
                         slog2f(g_slog, 0, SLOG2_WARNING,
                                "supervisor heartbeat skipped: not connected");
                     }
-                    sup_hb_warned = 1;
+                    sup_not_conn_warned = 1;
                 }
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(msg.pulse.scoid);
