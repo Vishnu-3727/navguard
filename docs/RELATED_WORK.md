@@ -26,9 +26,9 @@ The table below compares documented **defaults and design thresholds**—**not a
 | **ArduPilot Copter (`master`)** | GCS failsafe (`FS_GCS_TIMEOUT`) | `5 s` | `FS_GCS_ENABLE = 0` (disabled by default) | `ArduCopter/Parameters.cpp`, GCS failsafe docs |
 | **ArduPilot Copter (`master`)** | RC failsafe (`RC_FS_TIMEOUT`) | `1 s` | RC failsafe (docs) | ArduPilot Copter failsafe docs |
 | **ArduPilot Copter (`master`)** | EKF failsafe (`FS_EKF_THRESH`) | `1 s` (10 checks at 10 Hz, threshold `0.8`) | `FS_EKF_ACTION = LAND` | `ArduCopter/ekf_check.cpp`, `config.h` |
-| **NavGuard (QNX 8.0 Pi 5)** | Telemetry loss (`NG_TELEM_STALE_NS`) | `500 ms` design; `~504 ms` p50 measured (`503.6 ms` baseline, `504.3 ms` `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
-| **NavGuard (QNX 8.0 Pi 5)** | Worker heartbeat loss (`NG_HB_STALE_NS`) | `250 ms` design; `~253–255 ms` p50 measured (`253.0 ms` baseline, `255.0 ms` `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
-| **NavGuard (QNX 8.0 Pi 5)** | Worker crash (`WORKER_CRASH`) | `6.2 ms` p50 measured baseline (`12.6 ms` max; `248.0 ms` p50, `259.5 ms` max via `HB_STALE` under `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
+| **NavGuard (QNX 8.0 Pi 5)** | Telemetry loss (`NG_TELEM_STALE_NS`) | `500 ms` design; `~504–505 ms` p50 measured (`504.9 ms` baseline, `504.2 ms` `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
+| **NavGuard (QNX 8.0 Pi 5)** | Worker heartbeat loss (`NG_HB_STALE_NS`) | `250 ms` design; `~251–256 ms` p50 measured (`251.0 ms` baseline, `255.9 ms` `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
+| **NavGuard (QNX 8.0 Pi 5)** | Worker crash (`WORKER_CRASH`) | `9.5 ms` p50 measured baseline (`13.0 ms` max; `245.3 ms` p50, `259.9 ms` max via `HB_STALE` under `cpu_stress`) | `FAILSAFE` (`HOLD` default) | [docs/RESULTS.md](RESULTS.md) |
 
 ## References
 
