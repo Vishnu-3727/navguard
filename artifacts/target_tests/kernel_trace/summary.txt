@@ -1,0 +1,15 @@
+QNX 8.0 kernel event trace of the safety_rm loop thread (pid 17035297 tid 2, SCHED_FIFO 50), Raspberry Pi 5, 2026-12-10.
+Captured on target: tracelogger -s 2 -f <file>.kev (instrumented procnto-smp-instr). Decoded on host: traceprinter -f <file>.kev.
+Summary: python tools/trace_summary.py <decoded.txt> 17035297 2
+
+== baseline (baseline.kev)
+activation period: min 9997.9  p50 10000.0  p99 10001.1  max 10001.3 us (n=199)
+ready-to-running (scheduling latency): min 0.4  p50 0.7  p99 0.9  max 1.0 us (n=200)
+running-to-sleep (loop body incl. kernel calls): min 1.0  p50 1.5  p99 3.1  max 6.6 us (n=200)
+busiest pids by THRUNNING events: [('1', 6607), ('147474', 802), ('17035297', 760), ('17293339', 489), ('17244185', 400)]
+
+== cpu_stress (cpu_stress.kev; cpu_hog 4 threads SCHED_RR 10, pid 17666080)
+activation period: min 9998.7  p50 10000.0  p99 10001.2  max 10001.3 us (n=198)
+ready-to-running (scheduling latency): min 0.4  p50 0.6  p99 1.0  max 1.1 us (n=199)
+running-to-sleep (loop body incl. kernel calls): min 1.0  p50 2.0  p99 3.0  max 3.0 us (n=199)
+busiest pids by THRUNNING events: [('17666080', 5196), ('1', 3105), ('17035297', 718), ('147474', 442), ('17244185', 398)]

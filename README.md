@@ -151,7 +151,7 @@ Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN
   - [test_validation.txt](artifacts/target_tests/test_validation.txt): 38 checks, 0 failures
   - [test_gate.txt](artifacts/target_tests/test_gate.txt): 50 checks, 0 failures
   - [test_state_machine.txt](artifacts/target_tests/test_state_machine.txt): 1091 checks, 0 failures
-  - [test_safety_tick.txt](artifacts/target_tests/test_safety_tick.txt): 289 checks, 0 failures
+  - [test_safety_tick.txt](artifacts/target_tests/test_safety_tick.txt): 307 checks, 0 failures
   - [test_estimator.txt](artifacts/target_tests/test_estimator.txt): 46 checks, 0 failures
   - [test_restart_policy.txt](artifacts/target_tests/test_restart_policy.txt): 38 checks, 0 failures
 - **Fault runner:**
@@ -191,6 +191,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
   - `baseline`: `14941` ticks, `0` deadline misses, period `9998`–`10002 us`, max release lateness `857 us`, max execution time `1 us` (`p99` `0 us`).
   - `cpu_stress` (`cpu_hog` at `SCHED_RR` 10): `37144` ticks, `0` deadline misses, period `9997`–`10002 us`, max release lateness `857 us`, max execution time `0 us` (`p99` `0 us`).
   - Loop wake lateness is bounded by the `1 ms` system tick (`ClockPeriod` `1000000 ns` in [artifacts/target_tests/pidin_priorities.txt](artifacts/target_tests/pidin_priorities.txt)), with `0` deadline misses.
+- **Kernel trace (`tracelogger`, 2 s windows, ~200 activations each; [summary.txt](artifacts/target_tests/kernel_trace/summary.txt)):** activation period p50 `10000.0 us` (min `9997.9 us`, max `10001.3 us`), ready-to-running scheduling latency max `1.0 us` (`baseline`) and `1.1 us` (`cpu_stress`), loop body max `6.6 us` (`baseline`) and `3.0 us` (`cpu_stress`).
 - **Detection latencies (`n = 20` per metric):**
   - `telemetry_loss`: `504.4 ms` p50 (`508.7 ms` max) in `baseline`; `504.0 ms` p50 (`509.6 ms` max) in `cpu_stress`.
   - `heartbeat_loss`: `256.0 ms` p50 (`256.0 ms` max) in `baseline`; `256.0 ms` p50 (`260.0 ms` max) in `cpu_stress`.
@@ -205,6 +206,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
 
 ## Documentation
 
+- [docs/RELATED_WORK.md](docs/RELATED_WORK.md) — run-time assurance role mapping (Simplex, ASTM F3269) and failsafe timing defaults.
 - [docs/VIDEO_SHOTLIST.md](docs/VIDEO_SHOTLIST.md) — demo video shot list and commands.
 
 ## Licence

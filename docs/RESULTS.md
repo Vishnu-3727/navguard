@@ -53,24 +53,24 @@ Under equal-priority CPU load, process teardown of the crashed worker runs at th
 
 | id | name | outcome | host-observed detect (ms) | recovery, target clock (ms) |
 |---|---|---|---:|---:|
-| `F01` | `gps_degradation` | `pass` | 0.0 | 1040.0 |
-| `F02` | `telemetry_timeout` | `pass` | 600.7 | 2140.0 |
-| `F03` | `estimator_heartbeat_timeout` | `pass` | 258.6 | 2480.0 |
-| `F04` | `estimator_crash` | `pass` | 0.0 | 2240.0 |
-| `F05` | `nan_command` | `pass` | 21.8 | 0.0 |
+| `F01` | `gps_degradation` | `pass` | 0.0 | 1050.0 |
+| `F02` | `telemetry_timeout` | `pass` | 603.4 | 2150.0 |
+| `F03` | `estimator_heartbeat_timeout` | `pass` | 260.4 | 2460.0 |
+| `F04` | `estimator_crash` | `pass` | 21.4 | 2280.0 |
+| `F05` | `nan_command` | `pass` | 21.6 | 0.0 |
 | `F06` | `infinity_command` | `pass` | 0.0 | 0.0 |
-| `F07` | `extreme_velocity` | `pass` | 21.8 | 0.0 |
-| `F08` | `duplicate_telemetry` | `pass` | 63.2 | 0.0 |
-| `F09` | `out_of_order_telemetry` | `pass` | 62.2 | 0.0 |
-| `F10` | `stale_telemetry` | `pass` | 22.4 | 0.0 |
-| `F11` | `udp_link_interruption` | `pass` | 1000.7 | 2540.0 |
-| `F12` | `repeated_worker_crashes` | `pass` | 840.2 | 2020.0 |
-| `F13` | `recovery_lockout` | `pass` | 839.9 | 2020.0 |
-| `F14` | `worker_restart` | `pass` | 276.3 | 2260.0 |
-| `F15` | `invalid_protocol_version` | `pass` | 62.4 | 0.0 |
-| `F16` | `bad_crc` | `pass` | 42.2 | 0.0 |
-| `F17` | `truncated_datagram` | `pass` | 41.8 | 0.0 |
-| `F18` | `duplicate_proposal` | `pass` | 105.3 | 0.0 |
+| `F07` | `extreme_velocity` | `pass` | 0.0 | 0.0 |
+| `F08` | `duplicate_telemetry` | `pass` | 0.0 | 0.0 |
+| `F09` | `out_of_order_telemetry` | `pass` | 65.0 | 0.0 |
+| `F10` | `stale_telemetry` | `pass` | 63.6 | 0.0 |
+| `F11` | `udp_link_interruption` | `pass` | 1021.2 | 2560.0 |
+| `F12` | `repeated_worker_crashes` | `pass` | 839.8 | 2030.0 |
+| `F13` | `recovery_lockout` | `pass` | 818.7 | 2020.0 |
+| `F14` | `worker_restart` | `pass` | 278.5 | 2230.0 |
+| `F15` | `invalid_protocol_version` | `pass` | 0.0 | 0.0 |
+| `F16` | `bad_crc` | `pass` | 21.8 | 0.0 |
+| `F17` | `truncated_datagram` | `pass` | 87.8 | 0.0 |
+| `F18` | `duplicate_proposal` | `pass` | 85.7 | 0.0 |
 
 In remote mode, `host-observed detect (ms)` is measured on the host from sending the fault to observing the result (including network transit and 10 Hz `STATUS` sampling), whereas `recovery, target clock (ms)` is measured on the target clock from transition timestamps; see the Detection Latencies table above for target-clock detection numbers.
 
@@ -81,3 +81,27 @@ In remote mode, `host-observed detect (ms)` is measured on the host from sending
 - Observed maxima are empirical measurements from the recorded runs, not guaranteed worst-case execution or latency bounds.
 - No QNX-vs-Linux comparison was made.
 - Detection latency includes the `10 ms` safety-loop quantisation.
+
+## Kernel trace (tracelogger)
+
+Captured with `tracelogger -s 2` on the instrumented kernel (`procnto-smp-instr`), decoded with `traceprinter`, and summarised by `tools/trace_summary.py`.
+
+```text
+QNX 8.0 kernel event trace of the safety_rm loop thread (pid 17035297 tid 2, SCHED_FIFO 50), Raspberry Pi 5, 2026-12-10.
+Captured on target: tracelogger -s 2 -f <file>.kev (instrumented procnto-smp-instr). Decoded on host: traceprinter -f <file>.kev.
+Summary: python tools/trace_summary.py <decoded.txt> 17035297 2
+
+== baseline (baseline.kev)
+activation period: min 9997.9  p50 10000.0  p99 10001.1  max 10001.3 us (n=199)
+ready-to-running (scheduling latency): min 0.4  p50 0.7  p99 0.9  max 1.0 us (n=200)
+running-to-sleep (loop body incl. kernel calls): min 1.0  p50 1.5  p99 3.1  max 6.6 us (n=200)
+busiest pids by THRUNNING events: [('1', 6607), ('147474', 802), ('17035297', 760), ('17293339', 489), ('17244185', 400)]
+
+== cpu_stress (cpu_stress.kev; cpu_hog 4 threads SCHED_RR 10, pid 17666080)
+activation period: min 9998.7  p50 10000.0  p99 10001.2  max 10001.3 us (n=198)
+ready-to-running (scheduling latency): min 0.4  p50 0.6  p99 1.0  max 1.1 us (n=199)
+running-to-sleep (loop body incl. kernel calls): min 1.0  p50 2.0  p99 3.0  max 3.0 us (n=199)
+busiest pids by THRUNNING events: [('17666080', 5196), ('1', 3105), ('17035297', 718), ('147474', 442), ('17244185', 398)]
+```
+
+These 2 s trace windows are empirical samples, not worst-case execution or latency bounds.

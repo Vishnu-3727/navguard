@@ -1,7 +1,7 @@
 """Generate docs/RESULTS.md exclusively from measurement and fault JSON files.
 
 Usage:
-    python tools/make_results.py <measurement.json> [--faults <fault_results.json>] [--out docs/RESULTS.md]
+    python tools/make_results.py <measurement.json> [--faults <fault_results.json>] [--trace <summary.txt>] [--out docs/RESULTS.md]
 """
 
 import argparse
@@ -49,7 +49,7 @@ def _fmt_detected_by(metric_data):
     return ", ".join(parts) if parts else "-"
 
 
-def render_results(measurement, faults=None):
+def render_results(measurement, faults=None, trace=None):
     """Render Markdown results report solely from parsed JSON dicts."""
     lines = ["# NavGuard Measurement Results", ""]
 
@@ -192,6 +192,24 @@ def render_results(measurement, faults=None):
         "",
     ])
 
+    # 7. Kernel trace (optional)
+    if trace is not None:
+        lines.extend([
+            "## Kernel trace (tracelogger)",
+            "",
+            "Captured with `tracelogger -s 2` on the instrumented kernel "
+            "(`procnto-smp-instr`), decoded with `traceprinter`, and "
+            "summarised by `tools/trace_summary.py`.",
+            "",
+            "```text",
+            trace.strip(),
+            "```",
+            "",
+            "These 2 s trace windows are empirical samples, not worst-case "
+            "execution or latency bounds.",
+            "",
+        ])
+
     return "\n".join(lines)
 
 
@@ -209,6 +227,11 @@ def main(argv=None):
         help="optional path to fault runner JSON (artifacts/results/*.json)",
     )
     parser.add_argument(
+        "--trace",
+        default=None,
+        help="optional path to kernel trace summary text (e.g. summary.txt)",
+    )
+    parser.add_argument(
         "--out",
         default=str(DEFAULT_OUT),
         help="output markdown path (default: docs/RESULTS.md)",
@@ -221,8 +244,11 @@ def main(argv=None):
     faults = None
     if args.faults is not None:
         faults = json.loads(Path(args.faults).read_text(encoding="utf-8"))
+    trace = None
+    if args.trace is not None:
+        trace = Path(args.trace).read_text(encoding="utf-8")
 
-    markdown = render_results(measurement, faults=faults)
+    markdown = render_results(measurement, faults=faults, trace=trace)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(markdown, encoding="utf-8")

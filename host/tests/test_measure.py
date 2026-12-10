@@ -225,6 +225,40 @@ class TestMakeResults(unittest.TestCase):
         self.assertNotIn("## Fault Suite Results", md)
         self.assertIn("## Known Limitations", md)
 
+    def test_make_results_cli_includes_kernel_trace_when_trace_given(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            meas_path = tmp / "measurement.json"
+            trace_path = tmp / "summary.txt"
+            out_path = tmp / "RESULTS.md"
+
+            meas_path.write_text(
+                json.dumps(self._synthetic_measurement()), encoding="utf-8"
+            )
+            trace_text = (
+                "== baseline (baseline.kev)\n"
+                "activation period: min 9997.9  p50 10000.0  p99 10001.1  max 10001.3 us (n=199)\n"
+            )
+            trace_path.write_text(trace_text, encoding="utf-8")
+
+            rc = make_results_main([
+                str(meas_path),
+                "--trace", str(trace_path),
+                "--out", str(out_path),
+            ])
+            self.assertEqual(rc, 0)
+            md = out_path.read_text(encoding="utf-8")
+
+        self.assertIn("## Kernel trace (tracelogger)", md)
+        self.assertIn("tracelogger -s 2", md)
+        self.assertIn("traceprinter", md)
+        self.assertIn("tools/trace_summary.py", md)
+        self.assertIn(
+            "activation period: min 9997.9  p50 10000.0  p99 10001.1  max 10001.3 us (n=199)",
+            md,
+        )
+        self.assertIn("samples", md)
+
 
 class _FakeBridge:
     def __init__(self, statuses, on_send=None, on_fault=None):

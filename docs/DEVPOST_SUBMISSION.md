@@ -4,6 +4,23 @@
 
 NavGuard — QNX 8.0 Real-Time Safety Island for Autonomous UAVs
 
+## Tagline
+
+QNX 8.0 real-time safety island for autonomous UAVs
+
+## Category
+
+Robotics & Medical
+
+## Built With
+
+QNX Neutrino 8.0, QNX SDP 8.0 (`qcc` / GCC 12.2.0), C11, Raspberry Pi 5 (`aarch64le`), Python 3 (stdlib), HTML5, CSS, JavaScript, Server-Sent Events (SSE)
+
+## Links
+
+- **Repository:** `<repo-url>`
+- **Demo Video (< 3 minutes, genuine QNX execution):** `<video-url>`
+
 ## Short Description
 
 An independent QNX 8.0 real-time safety island that validates untrusted UAV navigation commands, monitors worker health, and enforces safe fallbacks.
@@ -12,20 +29,18 @@ An independent QNX 8.0 real-time safety island that validates untrusted UAV navi
 
 Autonomous UAVs increasingly rely on complex navigation, perception, and AI planning software. Those planners can hang, crash, consume stale sensor data, or emit non-finite or extreme movement commands. NavGuard isolates an untrusted navigation planner behind an independent QNX Neutrino 8.0 safety island running on a Raspberry Pi 5. Every proposed velocity and attitude command passes through a strict validation pipeline and a 10 ms `SCHED_FIFO` safety loop before any decision reaches the vehicle simulator.
 
-## Problem
+---
 
-When a navigation planner runs in the same trust domain as vehicle control, a single planner hang, memory bug, or numerical fault (`NaN`, `+Inf`, extreme velocity) can drive an aircraft into an unsafe state. Safety checks must be decoupled from planner execution so the safety layer never blocks on untrusted code.
+## Technological Implementation
 
-## Solution
-
-NavGuard implements a 4-process QNX 8.0 safety architecture:
+### 4-Process QNX 8.0 Architecture
 
 1. **`telemetry_rx` (`SCHED_FIFO` 30):** Receives UDP telemetry on port `47910`, validates framing, CRC32, RFC 1982 sequence numbers, sender timestamp freshness, and numeric ranges before updating `safety_rm`.
 2. **`safety_rm` (`SCHED_FIFO` 50):** Exposes `/dev/navguard/control`, runs a 10 ms periodic safety loop using `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` and lock-free seqlock snapshots, enforces the 5-state safety state machine and command gate, and emits `DECISION` and `STATUS` frames on UDP `47911`.
 3. **`estimator` (unprivileged `uid 1000`):** Reads telemetry, computes deterministic waypoint proposals, writes them to `/dev/navguard/control`, and sends periodic heartbeats.
-4. **`supervisor`:** Spawns `estimator` via `posix_spawn`, monitors heartbeats and child exits (`waitpid` + `NG_PULSE_CHILD_EXIT`), enforces a bounded restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to recover from lockout.
+4. **`supervisor` (`SCHED_FIFO` 20):** Spawns `estimator` via `posix_spawn`, monitors heartbeats and child exits (`waitpid` + `NG_PULSE_CHILD_EXIT`), enforces a bounded restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to recover from lockout.
 
-## QNX Technologies Used
+### QNX Technologies Used
 
 - **QNX Resource Manager:** `dispatch_create`, `resmgr_attach`, `iofunc_func_init`, `dispatch_block`, `dispatch_handler` exposing `/dev/navguard/control` (`read`, `write`, `devctl`).
 - **Native Message Passing & Pulses:** `name_attach`, `name_open`, `MsgReceive`, `MsgReply`, `MsgSend`, `MsgSendPulse`, `TimerTimeout`.
@@ -33,30 +48,16 @@ NavGuard implements a 4-process QNX 8.0 safety architecture:
 - **Process Management & Least Privilege:** `posix_spawn`, `waitpid`, `kill`, `procmgr_ability`, `setgid`, `setuid`.
 - **Structured Logging:** `slog2_register`, `slog2f`.
 
-## Implementation
+### Portable Core, Host Tooling, and Verification
 
 - **Portable C11 safety core:** Protocol codec, CRC32, packet validation, command gate, state machine, safety tick, and restart policy compiled with `-std=c11 -Wall -Wextra -Werror` on both host (`gcc`) and QNX (`qcc`).
 - **Host tooling (Python 3 stdlib):** Deterministic UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, dark-mode Ground Control dashboard (HTML5/CSS/JS + SSE), 18-scenario fault runner (`F01`–`F18`), and optional PX4 SITL MAVLink v2 adapter.
-
-## Impact
-
-NavGuard demonstrates a reusable architectural pattern for isolating untrusted autonomy stacks on QNX 8.0: bounded non-blocking data exchange, strict input validation, least-privilege worker confinement, and verifiable recovery hysteresis (`FAILSAFE -> DEGRADED -> NORMAL` with 1000 ms holds).
-
-## Innovation
-
-- **Zero-blocking safety path:** Lock-free seqlocks and an SPSC decision ring ensure `safety_loop_thread` never blocks on `estimator`, UDP I/O, or `slog2`.
-- **Quarantine respawn in lockout:** After 3 crashes in 60 s trigger `RECOVERY_LOCKOUT`, `supervisor` permits a single quarantine worker respawn so health telemetry/heartbeats can become fresh before an operator reset is accepted.
-
-## Testing Evidence
-
-Executed on QNX 8.0 (`QNX localhost 8.0.0 ... RaspberryPi5 aarch64le`):
-
-- **Target C unit tests (`../artifacts/target_tests/*.txt`):**
+- **Target C unit tests on QNX 8.0 (`QNX localhost 8.0.0 ... RaspberryPi5 aarch64le`, `../artifacts/target_tests/*.txt`):**
   - `test_protocol`: 58 checks, 0 failures
   - `test_validation`: 38 checks, 0 failures
   - `test_gate`: 50 checks, 0 failures
   - `test_state_machine`: 1091 checks, 0 failures
-  - `test_safety_tick`: 289 checks, 0 failures
+  - `test_safety_tick`: 307 checks, 0 failures
   - `test_estimator`: 46 checks, 0 failures
   - `test_restart_policy`: 38 checks, 0 failures
 - **End-to-end fault suite on QNX Pi 5:** 18/18 scenarios (`F01`–`F18`) passed across three runs ([fault_run_qnx_pi5_run1.json](../artifacts/target_tests/fault_run_qnx_pi5_run1.json), [fault_run_qnx_pi5_run2.json](../artifacts/target_tests/fault_run_qnx_pi5_run2.json), and [fault_run_qnx_pi5_run4.json](../artifacts/target_tests/fault_run_qnx_pi5_run4.json) on the current build with the privilege checks).
@@ -64,10 +65,43 @@ Executed on QNX 8.0 (`QNX localhost 8.0.0 ... RaspberryPi5 aarch64le`):
 - **Timing and latency measurements ([RESULTS.md](RESULTS.md)):**
   - `baseline` (`14941` ticks) and `cpu_stress` (`37144` ticks) both recorded `0` deadline misses; max release lateness (`857 us` in both conditions) is bounded by the `1 ms` system tick (`ClockPeriod`, [pidin_priorities.txt](../artifacts/target_tests/pidin_priorities.txt)).
   - In `baseline`, `worker_crash` (`n=20`) was detected via `WORKER_CRASH` (`8.0 ms` p50, `12.5 ms` max). Under equal-priority CPU load (`cpu_stress`), crashed-worker teardown runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `247.0 ms` p50, `259.9 ms` max) and the safety island still reached `FAILSAFE`.
+  - **Kernel trace (`tracelogger`, 2 s windows, ~200 activations each; [summary.txt](../artifacts/target_tests/kernel_trace/summary.txt)):** activation period p50 `10000.0 us` (min `9997.9 us`, max `10001.3 us`), ready-to-running scheduling latency max `1.0 us` (`baseline`) and `1.1 us` (`cpu_stress`), loop body max `6.6 us` (`baseline`) and `3.0 us` (`cpu_stress`).
+
+---
+
+## Design
+
+### Problem & Trust Isolation
+
+When a navigation planner runs in the same trust domain as vehicle control, a single planner hang, memory bug, or numerical fault (`NaN`, `+Inf`, extreme velocity) can drive an aircraft into an unsafe state. Safety checks must be decoupled from planner execution so the safety layer never blocks on untrusted code.
+
+NavGuard enforces this separation through:
+
+- **Process & privilege boundaries:** `estimator` drops to `uid 1000` / `gid 1000` with `procmgr_ability` denying `SPAWN`, `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `CHROOT`, `REBOOT`, `POWER`, `SETUID`, and `SETGID`, while `safety_rm` and `estimator`/`supervisor` check `ConnectClientInfo()` `euid == 0` on all privileged `devctl` and IPC paths.
+- **State-machine hysteresis:** `FAILSAFE` never jumps straight to `NORMAL`; recovery requires 1000 ms of continuous healthy input to reach `DEGRADED` (tighter speed/attitude limits) and another 1000 ms of full health to return to `NORMAL`.
+- **Operator visibility:** The Ground Control dashboard (`host/dashboard/`) displays live telemetry, safety state, fault transitions, release lateness histograms, and 10 fault-injection controls driven directly by QNX `STATUS` and `DECISION` frames.
+
+---
+
+## Potential Impact
+
+In beyond-visual-line-of-sight (BVLOS) delivery, powerline inspection, and infrastructure-mapping drones, operators increasingly want to deploy fast-moving autonomy stacks or learned ML planners without re-certifying the entire flight-software stack on every planner update. NavGuard demonstrates a reusable run-time assurance pattern for bounding those untrusted planners: the planner proposes velocities and attitudes, while an independent safety island enforces freshness, worker health, and state-dependent envelopes (`NORMAL` vs `DEGRADED` vs `FAILSAFE`).
+
+A microkernel RTOS with strict preemptive priority scheduling fits this role naturally. QNX isolates each process in its own address space and schedules `safety_loop_thread` at `SCHED_FIFO` priority 50 above `telemetry_rx` (30), `supervisor` (20), and `estimator`/`cpu_hog` (10); in the recorded runs a crashing or CPU-hogging planner did not cause a deadline miss (0 misses in `baseline` and `cpu_stress`), and the planner has no write access to safety state (see [artifacts/target_tests/privilege_checks.txt](../artifacts/target_tests/privilege_checks.txt)). Combined with bounded recovery hysteresis (`FAILSAFE -> DEGRADED -> NORMAL` with 1000 ms holds), this architecture lets teams iterate on high-level autonomy while keeping fallback authority in a small, auditable C11 core.
+
+---
+
+## Innovation
+
+- **Untrusted AI/ML planner stand-in:** The `estimator` process serves as a deterministic, fault-injectable stand-in for an untrusted AI or ML navigation planner whose outputs NavGuard bounds (NavGuard itself does not include an AI/ML model). Even if the planner emits `NaN`/`+Inf`, commands `50 m/s`, freezes, or crashes, the command gate and supervisor contain the failure without ever blocking `safety_loop_thread`.
+- **Zero-blocking safety path:** Lock-free seqlocks and an SPSC decision ring ensure `safety_loop_thread` never blocks on `estimator`, UDP I/O, or `slog2`.
+- **Quarantine respawn in lockout:** After 3 crashes in 60 s trigger `RECOVERY_LOCKOUT`, `supervisor` permits a single quarantine worker respawn so health telemetry/heartbeats can become fresh before an operator reset is accepted.
+
+---
 
 ## Repository Instructions
 
-See [README.md](../README.md), [BUILD_AND_RUN.md](BUILD_AND_RUN.md), and [CODELAB.md](CODELAB.md).
+See `<repo-url>`, [README.md](../README.md), [BUILD_AND_RUN.md](BUILD_AND_RUN.md), and [CODELAB.md](CODELAB.md).
 
 ## Demo Video Outline (< 3 minutes, genuine QNX execution)
 

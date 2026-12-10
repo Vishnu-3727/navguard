@@ -13,7 +13,7 @@ elif [ $# -gt 0 ]; then
     exit 1
 fi
 
-QNX_SDP="${QNX_SDP:-<home>/qnx800}"
+QNX_SDP="${QNX_SDP:-${HOME}/qnx800}"
 if [ -z "${QNX_HOST:-}" ] || [ -z "${QNX_TARGET:-}" ]; then
     if [ -f "$QNX_SDP/qnxsdp-env.sh" ]; then
         # shellcheck disable=SC1091

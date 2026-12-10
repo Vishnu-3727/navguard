@@ -53,4 +53,6 @@ Defined in [host/tests/fault_runner.py](../host/tests/fault_runner.py). In **dev
 - Loop timing counters (`loop_seq`, `misses`, `min_per_us`, `max_per_us`, `max_late_us`, `max_exec_us`, `p99_exec_us`) over `--window-s`.
 - Target-clock (`CLOCK_MONOTONIC`) detection latencies for telemetry loss, heartbeat loss, and worker crash across `--reps` repetitions.
 
-Results are rendered from `artifacts/measurements/*.json` into [docs/RESULTS.md](RESULTS.md) by `tools/make_results.py`.
+Kernel-level timing of the `safety_rm` loop thread (`SCHED_FIFO` 50) is additionally captured with `tracelogger` on the instrumented QNX kernel (`baseline.kev`, `cpu_stress.kev`) and summarised by `tools/trace_summary.py` in [artifacts/target_tests/kernel_trace/summary.txt](../artifacts/target_tests/kernel_trace/summary.txt).
+
+Results are rendered from `artifacts/measurements/*.json` (and optionally `--trace <summary.txt>`) into [docs/RESULTS.md](RESULTS.md) by `tools/make_results.py`.
