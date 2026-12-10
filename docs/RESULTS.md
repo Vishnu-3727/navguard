@@ -54,26 +54,27 @@ Under equal-priority CPU load, process teardown of the crashed worker runs at th
 
 | id | name | outcome | host-observed detect (ms) | recovery, target clock (ms) |
 |---|---|---|---:|---:|
-| `F01` | `gps_degradation` | `pass` | 21.8 | 1050.0 |
-| `F02` | `telemetry_timeout` | `pass` | 601.2 | 2140.0 |
-| `F03` | `estimator_heartbeat_timeout` | `pass` | 256.9 | 2470.0 |
-| `F04` | `estimator_crash` | `pass` | 43.9 | 2290.0 |
-| `F05` | `nan_command` | `pass` | 42.8 | 0.0 |
-| `F06` | `infinity_command` | `pass` | 21.6 | 0.0 |
-| `F07` | `extreme_velocity` | `pass` | 49.5 | 0.0 |
+| `F01` | `gps_degradation` | `pass` | 22.3 | 1040.0 |
+| `F02` | `telemetry_timeout` | `pass` | 600.8 | 2160.0 |
+| `F03` | `estimator_heartbeat_timeout` | `pass` | 255.0 | 2450.0 |
+| `F04` | `estimator_crash` | `pass` | 22.0 | 2280.0 |
+| `F05` | `nan_command` | `pass` | 43.1 | 0.0 |
+| `F06` | `infinity_command` | `pass` | 21.7 | 0.0 |
+| `F07` | `extreme_velocity` | `pass` | 42.5 | 0.0 |
 | `F08` | `duplicate_telemetry` | `pass` | n/a | 0.0 |
 | `F09` | `out_of_order_telemetry` | `pass` | n/a | 0.0 |
 | `F10` | `stale_telemetry` | `pass` | n/a | 0.0 |
-| `F11` | `udp_link_interruption` | `pass` | 1001.3 | 2540.0 |
-| `F12` | `repeated_worker_crashes` | `pass` | 865.1 | 2030.0 |
-| `F13` | `recovery_lockout` | `pass` | 862.4 | 2030.0 |
-| `F14` | `worker_restart` | `pass` | 22.1 | 2240.0 |
+| `F11` | `udp_link_interruption` | `pass` | 1001.0 | 2540.0 |
+| `F12` | `repeated_worker_crashes` | `pass` | 862.5 | 2020.0 |
+| `F13` | `recovery_lockout` | `pass` | 863.1 | 2010.0 |
+| `F14` | `worker_restart` | `pass` | 27.3 | 2240.0 |
 | `F15` | `invalid_protocol_version` | `pass` | n/a | 0.0 |
 | `F16` | `bad_crc` | `pass` | n/a | 0.0 |
 | `F17` | `truncated_datagram` | `pass` | n/a | 0.0 |
 | `F18` | `duplicate_proposal` | `pass` | n/a | 0.0 |
-| `F19` | `safety_rm_restart` | `pass` | 218.5 | 2259.1 |
-| `F20` | `worker_hang_restart` | `pass` | 253.9 | 2480.0 |
+| `F19` | `safety_rm_restart` | `pass` | 225.6 | 2233.4 |
+| `F20` | `worker_hang_restart` | `pass` | 252.8 | 2470.0 |
+| `F21` | `safety_rm_stall` | `pass` | 496.3 | 2530.8 |
 
 In remote mode, `host-observed detect (ms)` is measured on the host from sending the fault to observing the result (including network transit and 10 Hz `STATUS` sampling), whereas `recovery, target clock (ms)` is measured on the target clock from transition timestamps; see the Detection Latencies table above for target-clock detection numbers.
 

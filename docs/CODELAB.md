@@ -24,13 +24,13 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
 
    Open `http://127.0.0.1:8080/` in your browser. The top bar displays `DEV STAND-IN · not QNX` and the 2D canvas animates the square mission in `NORMAL` state.
 
-2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 20-scenario fault suite against the stand-in:
+2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 21-scenario fault suite against the stand-in:
 
    ```sh
    python -m host.tests.fault_runner
    ```
 
-   **What you should see:** All 20 scenarios (`F01`–`F20`) report `pass`, and a JSON report is written to `artifacts/results/`.
+   **What you should see:** All 21 scenarios (`F01`–`F21`) report `pass`, and a JSON report is written to `artifacts/results/`.
 
 > **Concept — Decoupled Safety Architecture:**
 > Even in stand-in mode, the host simulator and dashboard never clamp or gate commands themselves. All validation happens inside the safety state machine ([qnx/safety_rm/state_machine.c](../qnx/safety_rm/state_machine.c)) and command gate ([qnx/safety_rm/command_gate.c](../qnx/safety_rm/command_gate.c)), which compile identically on host (`gcc`) and target (`qcc`).
@@ -126,10 +126,11 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
    deployed /tmp/test_validation to qnxuser@<target-host>
    ```
 
-2. Copy `scripts/run_target.sh` to `/tmp/run_target.sh` on the target:
+2. Copy `scripts/run_target.sh` and `scripts/target_authz_test.sh` to `/tmp` on the target:
 
    ```sh
    ssh qnxuser@<target-host> "cat > /tmp/run_target.sh && chmod +x /tmp/run_target.sh" < scripts/run_target.sh
+   ssh qnxuser@<target-host> "cat > /tmp/target_authz_test.sh && chmod +x /tmp/target_authz_test.sh" < scripts/target_authz_test.sh
    ```
 
 > **Concept — Caller Credential Checks in QNX IPC & `devctl`:**
@@ -164,9 +165,9 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 | `/tmp/hello` | `NavGuard hello from QNX QNX 8.0.0 RaspberryPi5` (`EXIT=0`) |
 | `/tmp/test_protocol` | 58 checks, 0 failures |
 | `/tmp/test_validation` | 38 checks, 0 failures |
-| `/tmp/test_gate` | 50 checks, 0 failures |
-| `/tmp/test_state_machine` | 1122 checks, 0 failures (`artifacts/target_tests/test_state_machine.txt`) |
-| `/tmp/test_safety_tick` | 310 checks, 0 failures (`artifacts/target_tests/test_safety_tick.txt`) |
+| `/tmp/test_gate` | 53 checks, 0 failures (`artifacts/target_tests/test_gate.txt`) |
+| `/tmp/test_state_machine` | 1140 checks, 0 failures (`artifacts/target_tests/test_state_machine.txt`) |
+| `/tmp/test_safety_tick` | 331 checks, 0 failures (`artifacts/target_tests/test_safety_tick.txt`) |
 | `/tmp/test_estimator` | 46 checks, 0 failures |
 | `/tmp/test_restart_policy` | 38 checks, 0 failures |
 
@@ -206,10 +207,27 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    ```
 
    **What you should see:**
-   - `safety_rm` thread 2 running `SCHED_FIFO` priority `50` (`50f`) at `uid 0`.
+   - `safety_rm` thread 2 running `SCHED_FIFO` priority `50` (`50f`, pinned to `cpu=3` of `4`) and thread 3 (`sender_thread`) running `SCHED_FIFO` `25` (`25f`) at `uid 0`.
    - `estimator` running `SCHED_RR` priority `10` (`10r`) after dropping to `uid 1000`.
    - `./ngctl status` printing `state=FAILSAFE ...` (until host telemetry starts arriving).
    - `./ngctl -U 1000 telem 3 90 0` failing with `Operation not permitted` (`EPERM`), proving an unprivileged caller cannot forge telemetry `devctl`s.
+
+3. Run the automated on-target access-control script as `root` from `/tmp` (while services are running):
+
+   ```sh
+   sh /tmp/target_authz_test.sh
+   ```
+
+   **What you should see (`6/6 PASS`, recorded in [authz_and_affinity.txt](../artifacts/target_tests/authz_and_affinity.txt)):**
+
+   ```
+   PASS uid1000_reset_eperm
+   PASS uid1000_timing_reset_eperm
+   PASS uid1000_telem_eperm
+   PASS uid1000_worker_eperm
+   PASS uid1000_hb_eperm
+   PASS root_reset_accepted
+   ```
 
 > **Concept — QNX Resource Manager (`/dev/navguard/control`):**
 > `safety_rm` registers `/dev/navguard/control` with mode `0660` owned by `root:<worker-gid>` (default `gid 1000`). Root and worker-group members can `open()` it: the unprivileged `estimator` (`uid 1000`) can `read()` state, send `NG_DCMD_HEARTBEAT` (verified against the registered `worker_pid`), and `write()` 24-byte proposals, while privileged `devctl()` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`) require `euid == 0`.
@@ -249,8 +267,8 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 > ```
 > See [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L460-L462) and [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L591-L592).
 
-> **Concept — `SCHED_FIFO` Priorities & Preemption:**
-> NavGuard orders real-time priorities so the safety loop always preempts telemetry ingress, supervision, and the estimator: `safety_loop_thread` at `SCHED_FIFO 50`, `telemetry_rx` at `SCHED_FIFO 30`, `safety_rm` `sender_thread` at `SCHED_FIFO 25`, `guardian` at `SCHED_FIFO 22`, `supervisor` at `SCHED_FIFO 20`, and `estimator` / `cpu_hog` at `SCHED_RR 10`.
+> **Concept — `SCHED_FIFO` Priorities, Preemption & CPU Pinning:**
+> NavGuard orders real-time priorities so the safety loop always preempts telemetry ingress, supervision, and the estimator: `safety_loop_thread` at `SCHED_FIFO 50` (pinned to `cpu 3` of `4` via `ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &runmask)`, configurable with `-c`), `telemetry_rx` at `SCHED_FIFO 30`, `safety_rm` `sender_thread` at `SCHED_FIFO 25`, `guardian` at `SCHED_FIFO 22`, `supervisor` at `SCHED_FIFO 20`, and `estimator` / `cpu_hog` at `SCHED_RR 10`.
 > ```c
 > // qnx/safety_rm/safety_rm.c:1274-1278
 > pthread_attr_setinheritsched(&lattr, PTHREAD_EXPLICIT_SCHED);
@@ -323,19 +341,27 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    ```
    **What you should see:** `guardian` detects the exit and respawns `supervisor` ~200 ms after the kill (`249 ms` in [guardian_supervisor_kill.txt](../artifacts/target_tests/guardian_supervisor_kill.txt)); the new `supervisor` adopts the surviving `safety_rm` (`/dev/navguard/control already exists; adopting safety_rm ...`), kills and replaces the orphaned `estimator` without charging the worker restart budget (`restarts=0`), and reconnects `NG_PULSE_GUARDIAN_HB`. Note that `safety_rm` keeps serving `/dev/navguard/control` throughout.
 
+6. **Guided Experiment E — Stall the Safety Monitor (`F21` `safety_rm_stall`):**
+   Click **`F21 safety_rm stall`** in the dashboard **`#faults`** view. Behind the scenes, `telemetry_rx` relays `safety_rm_stall` (`NG_CMD_SUP_RM_STALL`) to `supervisor`, which sends `SIGSTOP` to `safety_rm`.
+   Inspect `supervisor` and `safety_rm` logs on the target:
+   ```sh
+   slog2info -b navguard_supervisor | tail -n 10
+   ```
+   **What you should see:** `STATUS` frames stop briefly (`378 ms` gap in [fault_run_qnx_pi5_run8.json](../artifacts/target_tests/fault_run_qnx_pi5_run8.json)) while `safety_rm` is stopped; `supervisor`'s 100 ms `NG_DCMD_GET_STATUS` poll detects the stall within `200 ms`, logs `stalled safety_rm ... sending SIGKILL`, kills and respawns `safety_rm` (`496 ms` target clock from stall to new instance), `estimator` reconnects, and the state machine recovers through `INIT` back to `NORMAL` within `2.5 s` (`2531 ms`).
+
 ---
 
 ## Step 7: Run the Remote Fault-Injection Suite & Generate Results (~10 minutes)
 
 1. **Stop the dashboard first (`Ctrl+C`)**—both `host.dashboard.server` and `host/tests/fault_runner.py` bind local UDP port `47911`.
 
-2. Run the 20-scenario fault suite against the QNX target:
+2. Run the 21-scenario fault suite against the QNX target:
 
    ```sh
    python -m host.tests.fault_runner --target <target-host>:47910
    ```
 
-   **What you should see:** All 20 scenarios (`F01`–`F20`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
+   **What you should see:** All 21 scenarios (`F01`–`F21`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
 
 3. Optionally collect fresh `baseline` and `cpu_stress` target-clock timing measurements (~2–3 minutes):
 
@@ -369,13 +395,13 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 
 ## Success Checklist
 
-- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`20/20`) with no QNX hardware.
+- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`21/21`) with no QNX hardware.
 - [ ] `qcc -V` succeeds and `./qnx/build.sh --deploy <target-host>` builds 30 binaries (15 per architecture) and deploys 15 `aarch64le` binaries to `/tmp`.
 - [ ] All 7 on-target unit-test binaries pass (`0` failures) on the Pi 5.
 - [ ] `./run_target.sh start` starts `guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, and `estimator` (`uid 1000`).
-- [ ] `ngctl -U 1000 telem 3 90 0` is rejected with `EPERM`.
-- [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; `slay -s KILL supervisor` triggers `guardian` respawn (~200 ms) and `safety_rm` adoption; CPU stress records `0` deadline misses.
-- [ ] Remote `fault_runner.py` passes `20/20` and `make_results.py` generates `docs/RESULTS.md`.
+- [ ] `sh /tmp/target_authz_test.sh` passes `6/6` (`uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, `hb`; `root` reset accepted).
+- [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; `slay -s KILL supervisor` triggers `guardian` respawn (~200 ms) and `safety_rm` adoption; `F21` (`safety_rm_stall`) recovers from `SIGSTOP` via stall detection; CPU stress records `0` deadline misses.
+- [ ] Remote `fault_runner.py` passes `21/21` and `make_results.py` generates `docs/RESULTS.md`.
 
 ## Common Mistakes
 

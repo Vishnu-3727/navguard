@@ -13,7 +13,7 @@ An untrusted navigation or AI planning stack can hang, crash, consume stale sens
 NavGuard places an independent safety island on QNX Neutrino 8.0 between the navigation planner and the vehicle:
 
 - **Untrusted input everywhere:** UDP telemetry frames are CRC32-checked, sequence-checked (RFC 1982 serial arithmetic), timestamp-freshness-checked, and range-checked before entering the safety state.
-- **Non-blocking periodic safety loop:** A `SCHED_FIFO` thread runs every 10 ms using absolute monotonic time (`clock_nanosleep(TIMER_ABSTIME)`), reading lock-free seqlock snapshots without ever blocking on the planner, disk logging, or network I/O.
+- **Non-blocking periodic safety loop:** A `SCHED_FIFO` thread (pinned to `cpu 3` of 4 by default via `ThreadCtl` `_NTO_TCTL_RUNMASK_GET_AND_SET`, configurable with `-c` and reported in `STATUS` `cpu=`) runs every 10 ms using absolute monotonic time (`clock_nanosleep(TIMER_ABSTIME)`), reading lock-free seqlock snapshots without ever blocking on the planner, disk logging, or network I/O.
 - **State-dependent command gate:** Proposals are checked for NaN/Inf, stale age (> 100 ms), attitude > 2x limit, and state-specific velocity/yaw/attitude envelopes (`NORMAL` vs `DEGRADED`).
 - **Supervised unprivileged worker & safety monitor:** A `guardian` (`SCHED_FIFO` 22) spawns and monitors `supervisor` (respawn after 200 ms, cap 5 per 60 s, `SIGKILL` after 500 ms without heartbeat). `supervisor` (`SCHED_FIFO` 20) spawns or adopts `safety_rm` (respawn after 100 ms, cap 5 per 60 s, stall kill after 200 ms of unchanged `loop_seq`) and spawns the navigation estimator (which drops to UID/GID 1000 with restricted `procmgr_ability`), detects both process crashes and heartbeat hangs, enforces a bounded worker restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to leave lockout.
 
@@ -23,7 +23,7 @@ NavGuard uses native QNX Neutrino 8.0 mechanisms rather than a generic POSIX por
 
 - **Resource Manager (`/dev/navguard/control`):** `dispatch_create` / `resmgr_attach` / `iofunc_*` expose status (`read`), binary proposals (`write`), and structured queries/updates (`devctl`) through the standard QNX pathname space.
 - **Native Message Passing & Pulses:** `name_attach` / `name_open`, `MsgSend` with `TimerTimeout`, `MsgReceive` / `MsgReply`, and `MsgSendPulse` provide deterministic IPC between `telemetry_rx`, `estimator`, and `supervisor`.
-- **Real-Time Scheduling & Absolute Timers:** `SCHED_FIFO` priority 50 with `mlockall(MCL_CURRENT | MCL_FUTURE)` and `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` for the 10 ms safety loop, plus `timer_create(CLOCK_MONOTONIC)` with `SIGEV_PULSE_INIT` in `estimator` and `supervisor`.
+- **Real-Time Scheduling & Absolute Timers:** `SCHED_FIFO` priority 50 with `ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET)` CPU pinning (`cpu 3` of 4), `mlockall(MCL_CURRENT | MCL_FUTURE)`, and `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` for the 10 ms safety loop (`sender_thread` at `SCHED_FIFO` 25), plus `timer_create(CLOCK_MONOTONIC)` with `SIGEV_PULSE_INIT` in `estimator` and `supervisor`.
 - **Process Supervision & Least Privilege:** `posix_spawn`, `waitpid`, `kill`, and `procmgr_ability` (locking out `SPAWN`, `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `REBOOT`, `POWER`, etc. for the unprivileged estimator).
 - **Structured Logging:** `slog2_register` and `slog2f` across all five QNX processes.
 
@@ -64,8 +64,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, 
 - Portable C11 safety core (`ng_protocol`, `ng_crc32`, `packet_validation`, `command_gate`, `state_machine`, `safety_tick`, `restart_policy`) compiled identically on host (`gcc`) and target (`qcc`).
 - 5-state safety state machine with 1000 ms continuous healthy recovery hold and `RECOVERY_LOCKOUT`.
 - Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and optional PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`).
-- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 12 fault-injection controls.
-- Automated 20-scenario fault-injection suite (`F01`–`F20`) and target-clock measurement driver (`host/tests/measure.py`).
+- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 13 fault-injection controls.
+- Automated 21-scenario fault-injection suite (`F01`–`F21`) and target-clock measurement driver (`host/tests/measure.py`).
 
 ## Safety State Machine Summary
 
@@ -85,7 +85,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, 
 |---|---|---|
 | Resource Manager | `qnx/safety_rm/safety_rm.c` | `dispatch_create`, `resmgr_attach`, `iofunc_func_init`, `dispatch_block`, `dispatch_handler` |
 | Native IPC & Pulses | `qnx/estimator/estimator.c`, `qnx/supervisor/supervisor.c`, `qnx/guardian/guardian.c`, `qnx/telemetry/telemetry_rx.c` | `name_attach`, `name_open`, `MsgReceive`, `MsgReply`, `MsgSend`, `MsgSendPulse`, `TimerTimeout` |
-| Real-Time Loop & Timers | `qnx/safety_rm/safety_rm.c`, `estimator.c`, `supervisor.c`, `guardian.c` | `SCHED_FIFO`, `mlockall`, `clock_nanosleep(TIMER_ABSTIME)`, `timer_create(SIGEV_PULSE)` |
+| Real-Time Loop & Timers | `qnx/safety_rm/safety_rm.c`, `estimator.c`, `supervisor.c`, `guardian.c` | `SCHED_FIFO`, `ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET)`, `mlockall`, `clock_nanosleep(TIMER_ABSTIME)`, `timer_create(SIGEV_PULSE)` |
 | Process Management | `qnx/supervisor/supervisor.c`, `qnx/guardian/guardian.c` | `posix_spawn`, `waitpid`, `kill` |
 | Least Privilege | `qnx/estimator/estimator.c`, `qnx/supervisor/supervisor.c`, `qnx/guardian/guardian.c` | `procmgr_ability`, `setgid`, `setuid` |
 | Structured Logging | All 5 QNX processes | `slog2_register`, `slog2f` |
@@ -154,18 +154,19 @@ Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN
   - [hello.txt](artifacts/target_tests/hello.txt): `EXIT=0`
   - [test_protocol.txt](artifacts/target_tests/test_protocol.txt): 58 checks, 0 failures
   - [test_validation.txt](artifacts/target_tests/test_validation.txt): 38 checks, 0 failures
-  - [test_gate.txt](artifacts/target_tests/test_gate.txt): 50 checks, 0 failures
-  - [test_state_machine.txt](artifacts/target_tests/test_state_machine.txt): 1122 checks, 0 failures
-  - [test_safety_tick.txt](artifacts/target_tests/test_safety_tick.txt): 310 checks, 0 failures
+  - [test_gate.txt](artifacts/target_tests/test_gate.txt): 53 checks, 0 failures
+  - [test_state_machine.txt](artifacts/target_tests/test_state_machine.txt): 1140 checks, 0 failures
+  - [test_safety_tick.txt](artifacts/target_tests/test_safety_tick.txt): 331 checks, 0 failures
   - [test_estimator.txt](artifacts/target_tests/test_estimator.txt): 46 checks, 0 failures
   - [test_restart_policy.txt](artifacts/target_tests/test_restart_policy.txt): 38 checks, 0 failures
+- **Target access-control & CPU-affinity verification:** `scripts/target_authz_test.sh` recorded in [authz_and_affinity.txt](artifacts/target_tests/authz_and_affinity.txt) (6/6 `PASS`: `uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, `hb`, and `root` reset accepted; `safety_rm` loop `50f` pinned to `cpu=3` of 4 and `sender_thread` `25f`).
 - **Fault runner:**
   - Dev stand-in mode: `python -m host.tests.fault_runner`
   - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
 
-## Fault Scenarios (F01–F20)
+## Fault Scenarios (F01–F21)
 
-Latest on-target outcomes from [fault_run_qnx_pi5_run7.json](artifacts/target_tests/fault_run_qnx_pi5_run7.json) (20/20 passed including `F19` `safety_rm_restart` and `F20` `worker_hang_restart`; historical runs in [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json), [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json), [run4](artifacts/target_tests/fault_run_qnx_pi5_run4.json), and [run5](artifacts/target_tests/fault_run_qnx_pi5_run5.json)):
+Latest on-target outcomes from [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json) (21/21 passed including `F19` `safety_rm_restart`, `F20` `worker_hang_restart`, and `F21` `safety_rm_stall`; historical runs in [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json), [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json), [run4](artifacts/target_tests/fault_run_qnx_pi5_run4.json), [run5](artifacts/target_tests/fault_run_qnx_pi5_run5.json), and [run7](artifacts/target_tests/fault_run_qnx_pi5_run7.json)):
 
 | ID | Scenario | Expected State / Action / Reason | On-Target Outcome |
 |---|---|---|---|
@@ -189,6 +190,7 @@ Latest on-target outcomes from [fault_run_qnx_pi5_run7.json](artifacts/target_te
 | `F18` | `duplicate_proposal` | `NORMAL` / `REJECT` / `DUPLICATE` | `pass` |
 | `F19` | `safety_rm_restart` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pass` |
 | `F20` | `worker_hang_restart` | `FAILSAFE` / `HOLD` / `HB_STALE` | `pass` |
+| `F21` | `safety_rm_stall` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pass` |
 
 ## Results
 
@@ -204,8 +206,9 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
   - `heartbeat_loss`: `253.0 ms` p50 (`253.0 ms` max) in `baseline`; `255.0 ms` p50 (`260.0 ms` max) in `cpu_stress`.
   - `worker_crash`: in `baseline`, `20/20` were detected via `WORKER_CRASH` (`6.2 ms` p50, `12.6 ms` max). Under equal-priority CPU load (`cpu_stress`), process teardown of the crashed worker runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `248.0 ms` p50, `259.5 ms` max); the safety island still reached `FAILSAFE` in every repetition.
 - **`safety_rm`, worker-hang, and `supervisor` crash/stall recovery:**
-  - `F19` (`safety_rm_restart` in [fault_run_qnx_pi5_run7.json](artifacts/target_tests/fault_run_qnx_pi5_run7.json)): `supervisor` `SIGKILL`s `safety_rm`; new instance emitted `STATUS` after `218 ms` (target clock) and returned to `NORMAL` after `2259 ms` (historical `run5`: `252 ms` / `2231 ms`; manual external `SIGKILL` respawned `safety_rm` in `101 ms` and `estimator` reconnected `10 ms` later).
-  - `F20` (`worker_hang_restart` in [fault_run_qnx_pi5_run7.json](artifacts/target_tests/fault_run_qnx_pi5_run7.json)): hung worker stops heartbeating (`estimator_startup_hang`), triggering `HB_STALE` in `254 ms`, `supervisor` `SIGKILL` + respawn (`restarts` `0 -> 1`, first healthy `STATUS` at `794.2 ms` target clock), and recovery to `NORMAL` after `2.5 s` (`2480 ms`).
+  - `F19` (`safety_rm_restart` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): `supervisor` `SIGKILL`s `safety_rm`; new instance emitted `STATUS` after `226 ms` (target clock) and returned to `NORMAL` after `2233 ms` (historical `run7`: `218 ms` / `2259 ms`; `run5`: `252 ms` / `2231 ms`; manual external `SIGKILL` respawned `safety_rm` in `101 ms` and `estimator` reconnected `10 ms` later).
+  - `F20` (`worker_hang_restart` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): hung worker stops heartbeating (`estimator_startup_hang`), triggering `HB_STALE` in `253 ms`, `supervisor` `SIGKILL` + respawn (`restarts` `0 -> 1`, first healthy `STATUS` at `731.3 ms` target clock), and recovery to `NORMAL` after `2.5 s` (`2470 ms`; historical `run7`: `254 ms`, `794.2 ms`, `2480 ms`).
+  - `F21` (`safety_rm_stall` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): `supervisor` `SIGSTOP`s `safety_rm`, stall detection kills and respawns it; stall to new instance was `496 ms` (target clock, `status_gap` `378 ms`), returning to `NORMAL` after `2.5 s` (`2531 ms`).
   - `guardian` supervisor kill ([guardian_supervisor_kill.txt](artifacts/target_tests/guardian_supervisor_kill.txt)): after `slay -s KILL supervisor`, `guardian` respawned `supervisor` in `249 ms`; the new `supervisor` adopted the running `safety_rm` and replaced the orphaned `estimator` with `restarts=0`.
 
 ## Limitations

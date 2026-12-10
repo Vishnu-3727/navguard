@@ -80,6 +80,12 @@ cd /tmp
 
 `./run_target.sh start` prints `started: guardian=<pid> telemetry_rx=<pid>`; `guardian` spawns `supervisor`, which spawns `safety_rm` and `estimator` (`uid 1000`).
 
+To run the on-target access-control check while the services are running (from `/tmp` as `root`, after copying `scripts/target_authz_test.sh`):
+
+```sh
+sh /tmp/target_authz_test.sh
+```
+
 To stop all NavGuard processes on the target:
 
 ```sh
@@ -126,7 +132,7 @@ Or run from source with `python app.py` (or `python app.py --headless`).
 
 > **Important:** Both the dashboard (`host.dashboard.server`) and `host/tests/fault_runner.py` bind local UDP port `47911` to receive `DECISION` and `STATUS` frames from the target. Stop the dashboard before running `fault_runner.py`.
 
-Run the 20-scenario fault suite (`F01`–`F20`) against the local dev stand-in:
+Run the 21-scenario fault suite (`F01`–`F21`) against the local dev stand-in:
 
 ```sh
 python -m host.tests.fault_runner

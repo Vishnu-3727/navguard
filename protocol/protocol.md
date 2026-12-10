@@ -140,6 +140,7 @@ A STATUS payload is a single line of space-separated `key=value` pairs (under 64
 | `late_hist` | Six comma-separated release lateness bucket counts in microseconds (`<100`, `100-249`, `250-499`, `500-749`, `750-999`, `>=1000`) |
 | `loop_prio` | Safety loop thread real scheduling priority (`pthread_getschedparam`) |
 | `loop_policy` | Safety loop thread scheduling policy (`FIFO`) |
+| `cpu` | Safety loop CPU affinity (`0`-based CPU index pinned via `ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, ...)`, or `-1` if unpinned) |
 
 In addition to the periodic 100 ms status line, `safety_rm` emits one `NG_MSG_STATUS` frame per state transition (in order, before the periodic status of that cycle, capped at the newest 16 transitions if more than 16 occur between sender cycles):
 
@@ -155,11 +156,13 @@ A FAULT payload is a UTF-8 command word (leading/trailing whitespace trimmed and
 |---|---|---|
 | `estimator_freeze` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_FREEZE` |
 | `estimator_crash` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_CRASH` |
+| `estimator_startup_hang` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_STARTUP_HANG` |
 | `estimator_nan` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_NAN` |
 | `estimator_inf` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_INF` |
 | `estimator_extreme` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_EXTREME` |
 | `worker_restart` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RESTART_WORKER` |
 | `safety_rm_crash` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RM_CRASH` |
+| `safety_rm_stall` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RM_STALL` |
 | `cpu_stress_on` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_ON` |
 | `cpu_stress_off` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_OFF` |
 | `operator_reset` | `navguard_supervisor` (`supervisor`), fallback `safety_rm` | `ng_ipc_cmd_t` `NG_CMD_SUP_OPERATOR_RESET` (1500 ms), fallback `devctl(NG_DCMD_OPERATOR_RESET)` |
