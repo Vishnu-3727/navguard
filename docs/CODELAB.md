@@ -393,6 +393,42 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 
 ---
 
+## Step 8: Run Closed-Loop with PX4 SITL (Optional, ~15 minutes)
+
+Instead of the Python simulator (`host/simulator/drone_sim.py`), you can couple the QNX 8.0 safety island to a real PX4 flight stack in SITL (`sihsim_quadx`, verified with PX4 Release `1.16.1` in WSL Ubuntu 22.04) using `host/sitl/px4_adapter.py` and `host/sitl/px4_demo.py`.
+
+**Prerequisites:**
+- PX4 SITL already built in `~/PX4-Autopilot` (`make px4_sitl_default`; override path with `PX4_DIR`).
+- Stop the dashboard or `fault_runner.py` first so local UDP port `47911` is free.
+
+1. On the QNX target as `root` in `/tmp`, restart NavGuard in `host-planner` mode (`NG_HOST_PLANNER=1`: `estimator` keeps sending heartbeats to `safety_rm` and `supervisor` while skipping local `/dev/navguard/control` proposal `write()` calls so the host planner is the sole proposal source):
+
+   ```sh
+   sh run_target.sh stop
+   sh run_target.sh start-host-planner
+   ```
+
+2. In WSL / Linux from the repository root, run `scripts/px4_sitl_run.sh` (pass `START_MC=1` if your PX4 checkout does not auto-start `mc_rate_control`, `mc_att_control`, `mc_hover_thrust_estimator`, and `mc_pos_control`; `OUT` defaults to `artifacts/target_tests/px4_sitl_run`):
+
+   ```sh
+   TARGET=<target-host>:47910 scripts/px4_sitl_run.sh
+   ```
+
+   **What you should see (recorded in [px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt)):**
+   - `overall=PASS (8/8 phases passed)`: arm + offboard, climb to `5.07 m`, `3 m/s` square (`751` `PASS`), `15 m/s` proposal clamped to `10.00 m/s` (`CLAMP(SPEED)`), `estimator_crash` -> `FAILSAFE` (`1.26 s` with `HOLD` decelerating PX4 `3.09 -> 1.00 m/s`, first `0.5 m/s` drop after `0.401 s`), `DEGRADED` (`0.94 s`, decisions capped at `2.00 m/s`), automatic recovery to `NORMAL`, and land + auto-disarm.
+
+3. On the QNX target as `root` in `/tmp`, return to standard on-target estimator mode:
+
+   ```sh
+   sh run_target.sh stop
+   sh run_target.sh start
+   ```
+
+> **Scope & Limits:**
+> This run uses PX4 SITL (not real flight hardware) with SIH quadx physics, and `host/sitl/px4_demo.py` sends a deterministic scripted velocity sequence rather than an ML model. `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks in this run.
+
+---
+
 ## Success Checklist
 
 - [ ] Dev stand-in dashboard and `fault_runner.py` pass (`21/21`) with no QNX hardware.
@@ -402,6 +438,7 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 - [ ] `sh /tmp/target_authz_test.sh` passes `6/6` (`uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, `hb`; `root` reset accepted).
 - [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; `slay -s KILL supervisor` triggers `guardian` respawn (~200 ms) and `safety_rm` adoption; `F21` (`safety_rm_stall`) recovers from `SIGSTOP` via stall detection; CPU stress records `0` deadline misses.
 - [ ] Remote `fault_runner.py` passes `21/21` and `make_results.py` generates `docs/RESULTS.md`.
+- [ ] *(Optional, with PX4 SITL built)* `sh run_target.sh start-host-planner` + `TARGET=<target-host>:47910 scripts/px4_sitl_run.sh` passes `8/8` phases (`artifacts/target_tests/px4_sitl_run.txt`).
 
 ## Common Mistakes
 

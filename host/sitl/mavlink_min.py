@@ -1,11 +1,13 @@
 """Minimal MAVLink v2 wire codec (Python stdlib only).
 
-Supports only MAVLink v2 frames (STX ``0xFD``), little-endian, for the four
-messages needed by the NavGuard PX4 SITL adapter:
+Supports only MAVLink v2 frames (STX ``0xFD``), little-endian, for the messages
+needed by the NavGuard PX4 SITL adapter:
 
 - ``HEARTBEAT`` (id 0)
 - ``GPS_RAW_INT`` (id 24)
 - ``LOCAL_POSITION_NED`` (id 32)
+- ``COMMAND_LONG`` (id 76)
+- ``COMMAND_ACK`` (id 77)
 - ``SET_POSITION_TARGET_LOCAL_NED`` (id 84)
 """
 
@@ -18,7 +20,19 @@ MAVLINK_IFLAG_SIGNED = 0x01
 MSG_HEARTBEAT = 0
 MSG_GPS_RAW_INT = 24
 MSG_LOCAL_POSITION_NED = 32
+MSG_COMMAND_LONG = 76
+MSG_COMMAND_ACK = 77
 MSG_SET_POSITION_TARGET_LOCAL_NED = 84
+
+MAV_TYPE_ONBOARD_CONTROLLER = 18
+MAV_AUTOPILOT_INVALID = 8
+MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1
+MAV_CMD_NAV_RETURN_TO_LAUNCH = 20
+MAV_CMD_NAV_LAND = 21
+MAV_CMD_DO_SET_MODE = 176
+MAV_CMD_COMPONENT_ARM_DISARM = 400
+MAV_RESULT_ACCEPTED = 0
+PX4_CUSTOM_MAIN_MODE_OFFBOARD = 6
 
 MAV_FRAME_LOCAL_NED = 1
 VELOCITY_YAW_RATE_MASK = 0x05C7
@@ -76,6 +90,41 @@ MESSAGES = {
         base_len=28,
         packer=struct.Struct("<I6f"),
         fields=("time_boot_ms", "x", "y", "z", "vx", "vy", "vz"),
+    ),
+    MSG_COMMAND_LONG: _MsgSpec(
+        msgid=MSG_COMMAND_LONG,
+        name="COMMAND_LONG",
+        crc_extra=152,
+        base_len=33,
+        packer=struct.Struct("<7fH3B"),
+        fields=(
+            "param1",
+            "param2",
+            "param3",
+            "param4",
+            "param5",
+            "param6",
+            "param7",
+            "command",
+            "target_system",
+            "target_component",
+            "confirmation",
+        ),
+    ),
+    MSG_COMMAND_ACK: _MsgSpec(
+        msgid=MSG_COMMAND_ACK,
+        name="COMMAND_ACK",
+        crc_extra=143,
+        base_len=10,
+        packer=struct.Struct("<HBBiBB"),
+        fields=(
+            "command",
+            "result",
+            "progress",
+            "result_param2",
+            "target_system",
+            "target_component",
+        ),
     ),
     MSG_SET_POSITION_TARGET_LOCAL_NED: _MsgSpec(
         msgid=MSG_SET_POSITION_TARGET_LOCAL_NED,
@@ -262,6 +311,78 @@ def encode_velocity_setpoint(
     )
     return encode_frame(
         MSG_SET_POSITION_TARGET_LOCAL_NED,
+        seq,
+        sysid,
+        compid,
+        payload,
+        truncate=True,
+    )
+
+
+def encode_heartbeat(
+    seq,
+    sysid,
+    compid,
+    mav_type=MAV_TYPE_ONBOARD_CONTROLLER,
+    autopilot=MAV_AUTOPILOT_INVALID,
+    base_mode=0,
+    custom_mode=0,
+    system_status=0,
+    mavlink_version=3,
+) -> bytes:
+    """Encode a ``HEARTBEAT`` frame (defaulting to onboard controller)."""
+    spec = MESSAGES[MSG_HEARTBEAT]
+    payload = spec.packer.pack(
+        int(custom_mode) & 0xFFFFFFFF,
+        int(mav_type) & 0xFF,
+        int(autopilot) & 0xFF,
+        int(base_mode) & 0xFF,
+        int(system_status) & 0xFF,
+        int(mavlink_version) & 0xFF,
+    )
+    return encode_frame(
+        MSG_HEARTBEAT,
+        seq,
+        sysid,
+        compid,
+        payload,
+        truncate=True,
+    )
+
+
+def encode_command_long(
+    seq,
+    sysid,
+    compid,
+    target_sys,
+    target_comp,
+    command,
+    param1=0.0,
+    param2=0.0,
+    param3=0.0,
+    param4=0.0,
+    param5=0.0,
+    param6=0.0,
+    param7=0.0,
+    confirmation=0,
+) -> bytes:
+    """Encode a ``COMMAND_LONG`` frame."""
+    spec = MESSAGES[MSG_COMMAND_LONG]
+    payload = spec.packer.pack(
+        float(param1),
+        float(param2),
+        float(param3),
+        float(param4),
+        float(param5),
+        float(param6),
+        float(param7),
+        int(command) & 0xFFFF,
+        int(target_sys) & 0xFF,
+        int(target_comp) & 0xFF,
+        int(confirmation) & 0xFF,
+    )
+    return encode_frame(
+        MSG_COMMAND_LONG,
         seq,
         sysid,
         compid,

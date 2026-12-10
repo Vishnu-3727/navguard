@@ -59,11 +59,11 @@ All thresholds from `qnx/common/ng_config.h`:
 
 ## 4. Fallback Actions
 
-Configured at `safety_rm` startup via `-f hold|land|rtl` (default `hold`) and executed by the host simulator at simulation level:
+Configured at `safety_rm` startup via `-f hold|land|rtl` (default `hold`) and executed by the host simulator (`host/simulator/drone_sim.py`) or translated to MAVLink v2 by the PX4 SITL adapter (`host/sitl/px4_adapter.py`):
 
-- `HOLD` (`NG_ACT_HOLD`): zero velocity hover.
-- `LAND` (`NG_ACT_LAND`): descend at 1 m/s to altitude 0, then `GROUND`.
-- `RTL` (`NG_ACT_RTL`): fly to `(0, 0)` at 3 m/s, then `LAND`.
+- `HOLD` (`NG_ACT_HOLD`): zero velocity hover (zero-velocity MAVLink offboard setpoints in `px4_adapter.py`). Verified closed-loop against `PX4 Release 1.16.1 SIH quadx SITL` in [px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt): `estimator_crash` entered `FAILSAFE` for `1.26 s` with `HOLD`, decelerating PX4 from `3.09 m/s` to `1.00 m/s` (first `0.5 m/s` drop after `0.401 s`), followed by `0.94 s` in `DEGRADED` (decisions capped at `2.00 m/s`) before returning to `NORMAL`.
+- `LAND` (`NG_ACT_LAND`): descend at 1 m/s to altitude 0, then `GROUND` in the Python host simulator; mapped to `MAV_CMD_NAV_LAND` in `px4_adapter.py` (not exercised as a `FAILSAFE` fallback in the recorded PX4 SITL run).
+- `RTL` (`NG_ACT_RTL`): fly to `(0, 0)` at 3 m/s, then `LAND` in the Python host simulator; mapped to `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `px4_adapter.py` (not exercised as a `FAILSAFE` fallback in the recorded PX4 SITL run).
 - `DISARM` (`NG_ACT_DISARM`): host-simulator action only (`alt <= 0.2 m`); not a `safety_rm -f` option and never emitted by `safety_rm`.
 
 ## 5. Recovery Rules, Lockout, and Quarantine Worker
@@ -80,7 +80,7 @@ In `qnx/telemetry/telemetry_rx.c` (`maybe_reset_session`), if no valid telemetry
 
 ## 7. Trust Boundaries
 
-- **Untrusted:** Host UDP packets (telemetry, proposals, fault commands) and the `estimator` worker process (runs unprivileged as `uid 1000` with `PROCMGR_AID_CONNECTION` kept/locked for cross-uid `MsgSendPulse` to `supervisor`, and cannot bypass `/dev/navguard/control`).
+- **Untrusted:** Host UDP packets (telemetry, proposals, fault commands) and the `estimator` worker process (runs unprivileged as `uid 1000` with `PROCMGR_AID_CONNECTION` kept/locked for cross-uid `MsgSendPulse` to `supervisor`, and cannot bypass `/dev/navguard/control`). In `host-planner` mode (`NG_HOST_PLANNER=1`, started via `./run_target.sh start-host-planner`), `estimator` keeps sending `NG_DCMD_HEARTBEAT` and `NG_PULSE_HEARTBEAT` (preserving worker crash/hang supervision) while omitting its own proposal `write()` so UDP `NG_MSG_PROPOSAL` frames relayed by `telemetry_rx` are the sole proposal source; host proposals remain untrusted and go through `telemetry_rx` validation and `ng_gate_check()`.
 - **Trusted:** `safety_rm` (owns `/dev/navguard/control`, state machine, command gate, and `SCHED_FIFO` loop), `telemetry_rx` (after frame validation), `supervisor` (process lifecycle and lockout authority), and `guardian` (supervisor lifecycle only; no state-machine authority).
 - **Write-path authorization:** `/dev/navguard/control` is created as `root:<worker gid>` with mode `0660` (default `gid 1000`, overridable via `safety_rm -g <gid>`) so the unprivileged worker can open and reconnect to the node after a `safety_rm` restart. Every state-changing command into the safety island—`safety_rm` `devctl` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`), the `supervisor` IPC command channel, and the `estimator` fault-injection IPC channel—still requires an `euid == 0` caller (non-root callers are rejected with `EPERM`). `NG_DCMD_HEARTBEAT` is accepted only from the registered `worker_pid` set via `NG_DCMD_SET_WORKER` (or `euid == 0` when `worker_pid == 0`), and `NG_DCMD_SET_TELEMETRY` rejects out-of-range fields (`gps_quality > 100`, `nav_confidence > 100`, `estimator_health > NG_ESTIMATOR_FAILED`, `flight_mode > NG_FLIGHT_MODE_MAX`) with `EINVAL`. The untrusted `estimator` (`uid 1000`) may only read state, send heartbeats, and write proposals, and all proposals remain subject to `ng_gate_check()`. Verified on target by `scripts/target_authz_test.sh` (6/6 `PASS` in [authz_and_affinity.txt](../artifacts/target_tests/authz_and_affinity.txt): `uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, and `hb`, and `root` reset accepted).
 

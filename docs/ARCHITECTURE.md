@@ -1,6 +1,6 @@
 # NavGuard Architecture
 
-NavGuard separates untrusted navigation planning from the authoritative safety-control layer using five QNX 8.0 processes (`guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, `estimator`) and a Python 3 stdlib host suite (simulator, UDP bridge, dashboard, fault runner).
+NavGuard separates untrusted navigation planning from the authoritative safety-control layer using five QNX 8.0 processes (`guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, `estimator`) and a Python 3 stdlib host suite (simulator, UDP bridge, PX4 SITL MAVLink v2 adapter `host/sitl/px4_adapter.py`, dashboard, fault runner).
 
 ## 1. Processes, Threads, and Priorities
 
@@ -15,7 +15,7 @@ NavGuard separates untrusted navigation planning from the authoritative safety-c
 | `telemetry_rx` | main | Normal (default) | `root` | Signal handling and thread join |
 | `supervisor` | main (`MsgReceive`) | `SCHED_FIFO`, starts at `20` (`NG_SUPERVISOR_PRIO`), floats via QNX priority inheritance (observed at `10f` in `RECEIVE`) | `root` (`procmgr_ability` keeps `SPAWN`, `PUBLIC_CHANNEL`, `SETUID`, `SETGID`, and root `MEM_LOCK`/`PRIORITY` for spawned `safety_rm`; denies & locks `FORK`, `IO`, `CHROOT`, `REBOOT`, `POWER`, plus non-root `MEM_LOCK`/`PRIORITY`) | Spawns or adopts `safety_rm`, spawns `estimator` (at `SCHED_RR` 10) & `cpu_hog`; 50 ms `NG_PULSE_TICK` (includes the `NG_PULSE_GUARDIAN_HB` heartbeat), 100 ms `NG_DCMD_GET_STATUS` poll (200 ms `loop_seq` stall / poll timeout -> `SIGKILL`, tested by `F21` `NG_CMD_SUP_RM_STALL`), 100 ms `safety_rm` respawn (capped at 5 per 60 s), adopted `safety_rm` takeover after 300 ms gone, heartbeat deadline (default 400 ms) / startup grace (`NG_WORKER_STARTUP_GRACE_MS` 1000 ms), bounded estimator restart & lockout |
 | `supervisor` | `reaper_thread` | `SCHED_FIFO`, priority `20` (`NG_SUPERVISOR_PRIO`) | `root` | Calls `waitpid(-1, &status, 0)`, records exit status, sends `NG_PULSE_CHILD_EXIT` pulse |
-| `estimator` | main (`MsgReceive`) | `SCHED_RR`, priority `10` (explicit via `posix_spawnattr`) | Drops to `uid 1000` / `gid 1000` via `procmgr_ability` (keeps `PUBLIC_CHANNEL` and locked `CONNECTION`) + `setgid`/`setuid` | 20 ms `NG_PULSE_TICK` computes `ng_nav_step`, writes proposal & `NG_DCMD_HEARTBEAT` to `safety_rm`, sends `NG_PULSE_HEARTBEAT` to `supervisor` |
+| `estimator` | main (`MsgReceive`) | `SCHED_RR`, priority `10` (explicit via `posix_spawnattr`) | Drops to `uid 1000` / `gid 1000` via `procmgr_ability` (keeps `PUBLIC_CHANNEL` and locked `CONNECTION`) + `setgid`/`setuid` | 20 ms `NG_PULSE_TICK` computes `ng_nav_step`, writes proposal (unless `NG_HOST_PLANNER=1`) & `NG_DCMD_HEARTBEAT` to `safety_rm`, sends `NG_PULSE_HEARTBEAT` to `supervisor` |
 
 In QNX, `MsgReceive()` threads inherit the priority of each received message or pulse: `supervisor` main starts at `SCHED_FIFO` `20` (`NG_SUPERVISOR_PRIO`), floats to the priority of each heartbeat or tick pulse (observed at `10f` while blocked in `RECEIVE` in [pidin_priorities.txt](../artifacts/target_tests/pidin_priorities.txt)), and runs at `20` when `reaper_thread` (`20f`) sends `NG_PULSE_CHILD_EXIT`.
 
@@ -73,6 +73,15 @@ All UDP wire framing, byte order, CRC32, message types, field offsets, and valid
 3. Poll up to 5 seconds for `/dev/navguard/control` to appear.
 
 The process tree is `guardian > supervisor > safety_rm + estimator`; `telemetry_rx` is started alongside the tree, and `cpu_hog` is an optional `supervisor` child for stress tests. `run_target.sh stop` slays `guardian` first so it cannot respawn the supervisor.
+
+### Host-Planner Mode (`NG_HOST_PLANNER=1`)
+
+`scripts/run_target.sh start-host-planner` exports `NG_HOST_PLANNER=1` before launching `telemetry_rx` and `guardian` (which propagates the environment through `supervisor` to `estimator`). In [qnx/estimator/estimator.c](../qnx/estimator/estimator.c#L381-L392) and [L562-L572](../qnx/estimator/estimator.c#L562-L572):
+
+- `estimator` continues reading telemetry (`NG_DCMD_GET_TELEMETRY`), sending `NG_DCMD_HEARTBEAT` to `safety_rm`, and pulsing `NG_PULSE_HEARTBEAT` to `supervisor`, so worker crash, hang, and restart-lockout supervision work identically.
+- `estimator` skips `write(rm_fd, &prop, sizeof prop)` to `/dev/navguard/control`, leaving `telemetry_rx` (`NG_MSG_PROPOSAL` over UDP `47910` -> `rm_write_proposal`) as the sole proposal writer.
+
+This allows an external host planner (such as `host/sitl/px4_demo.py` paired with `host/sitl/px4_adapter.py` bridging MAVLink v2 UDP `14540`/`14580` to PX4 SITL) to drive the safety island without colliding with on-target `estimator` proposals. Use `scripts/run_target.sh stop` followed by `scripts/run_target.sh start` to return to on-target `estimator` proposals.
 
 ## 5. Failure Handling
 

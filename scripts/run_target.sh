@@ -5,7 +5,7 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 cd -- "$SCRIPT_DIR"
 
 # Runs on the QNX target as root from /tmp (or any directory).
-# Usage: ./run_target.sh start|stop|status
+# Usage: ./run_target.sh start|start-host-planner|stop|status
 
 PROCS="guardian safety_rm telemetry_rx supervisor estimator cpu_hog"
 
@@ -14,12 +14,17 @@ is_running() {
 }
 
 cmd_start() {
+    host_planner="${1:-0}"
     for p in guardian safety_rm telemetry_rx supervisor estimator; do
         if is_running "$p"; then
             echo "NavGuard already running ($p is active)."
             exit 0
         fi
     done
+
+    if [ "$host_planner" = "1" ]; then
+        export NG_HOST_PLANNER=1
+    fi
 
     ./telemetry_rx -K > /tmp/telemetry_rx.log 2>&1 &
     rx_pid=$!
@@ -43,7 +48,11 @@ cmd_start() {
         exit 1
     fi
 
-    echo "started: guardian=$gd_pid telemetry_rx=$rx_pid"
+    if [ "$host_planner" = "1" ]; then
+        echo "started: guardian=$gd_pid telemetry_rx=$rx_pid mode=host-planner"
+    else
+        echo "started: guardian=$gd_pid telemetry_rx=$rx_pid"
+    fi
 }
 
 cmd_stop() {
@@ -65,7 +74,10 @@ cmd_status() {
 
 case "${1:-}" in
 start)
-    cmd_start
+    cmd_start 0
+    ;;
+start-host-planner)
+    cmd_start 1
     ;;
 stop)
     cmd_stop
@@ -74,7 +86,7 @@ status)
     cmd_status
     ;;
 *)
-    echo "usage: $0 start|stop|status" >&2
+    echo "usage: $0 start|start-host-planner|stop|status" >&2
     exit 1
     ;;
 esac

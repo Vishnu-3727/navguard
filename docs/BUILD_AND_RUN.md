@@ -158,6 +158,36 @@ Generate [docs/RESULTS.md](RESULTS.md) from the measurement JSON and the newest 
 python tools/make_results.py artifacts/measurements/<measurement>.json --faults artifacts/results/<newest-fault-report>.json
 ```
 
+## 6. PX4 SITL Closed-Loop Run (WSL / Linux)
+
+Runs PX4 SITL (`sihsim_quadx`, verified with PX4 Release `1.16.1` in WSL Ubuntu 22.04) coupled to the QNX 8.0 safety island via `host/sitl/px4_adapter.py` and `host/sitl/px4_demo.py`.
+
+**Prerequisites:**
+- PX4 SITL already built in `~/PX4-Autopilot` (`make px4_sitl_default`; override location with `PX4_DIR`).
+- Stop any running Ground Control dashboard or `fault_runner.py` on the host so UDP port `47911` is free.
+
+1. On the QNX target as `root` in `/tmp`, switch to `host-planner` mode (stop first if already running, so `estimator` keeps heartbeats while omitting local proposals):
+
+   ```sh
+   sh run_target.sh stop
+   sh run_target.sh start-host-planner
+   ```
+
+2. In WSL / Linux from the repository root, launch PX4 SITL and the closed-loop demo (`OUT` defaults to `artifacts/target_tests/px4_sitl_run`; pass `START_MC=1` for PX4 checkouts that do not auto-start the multicopter control modules):
+
+   ```sh
+   TARGET=<target-host>:47910 scripts/px4_sitl_run.sh
+   ```
+
+3. On the QNX target as `root` in `/tmp`, switch back to standard on-target planner mode:
+
+   ```sh
+   sh run_target.sh stop
+   sh run_target.sh start
+   ```
+
+**Scope & limits:** This is a SITL closed-loop run (not real flight hardware) using PX4 SIH quadx physics, and the host planner in `host/sitl/px4_demo.py` is a deterministic scripted velocity sequence rather than an ML model. In the recorded run ([px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt), `8/8` phases `PASS`), `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks.
+
 ## Troubleshooting
 
 - **No ping to `<target-host>`:** Confirm the Raspberry Pi 5 and host laptop are on the same LAN/subnet, Ethernet is connected, and the Pi 5 booted `ifs-rpi5.bin`. Check your router DHCP lease table or attach a 3.3 V USB-to-UART adapter (`115200 8N1`) to see the boot console and IP address.

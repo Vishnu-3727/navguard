@@ -66,3 +66,22 @@ Defined in [host/tests/fault_runner.py](../host/tests/fault_runner.py). In **dev
 Kernel-level timing of the `safety_rm` loop thread (`SCHED_FIFO` 50) is additionally captured with `tracelogger` on the instrumented QNX kernel (`baseline.kev`, `cpu_stress.kev`) and summarised by `tools/trace_summary.py` in [artifacts/target_tests/kernel_trace/summary.txt](../artifacts/target_tests/kernel_trace/summary.txt).
 
 Results are rendered from `artifacts/measurements/*.json` (and optionally `--trace <summary.txt>`) into [docs/RESULTS.md](RESULTS.md) by `tools/make_results.py`.
+
+## 6. PX4 SITL Closed-Loop Verification
+
+[scripts/px4_sitl_run.sh](../scripts/px4_sitl_run.sh) runs PX4 SITL (`sihsim_quadx`, headless in WSL/Linux) coupled to the QNX 8.0 Pi 5 safety island via [host/sitl/px4_adapter.py](../host/sitl/px4_adapter.py) and [host/sitl/px4_demo.py](../host/sitl/px4_demo.py) (MAVLink v2 offboard velocity setpoints on UDP `14540`/`14580` <-> `QnxBridge` on UDP `47910`/`47911`). The target runs in `host-planner` mode (`./run_target.sh start-host-planner`, setting `NG_HOST_PLANNER=1`) so `estimator` keeps sending heartbeats while the host planner is the sole proposal source.
+
+Latest recorded run ([px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt), [px4_sitl_run.json](../artifacts/target_tests/px4_sitl_run.json); `PX4 Release 1.16.1 SIH quadx SITL`, `8/8` phases `PASS`):
+
+| Phase | Expectation | Observed Outcome | Status |
+|---|---|---|---|
+| `a_wait_px4_stream` | `LOCAL_POSITION_NED` within `30 s` and setpoints streamed | `got_local_pos=True`, `proposals=20` | `PASS` |
+| `b_arm_offboard` | `ARM (400)` and `OFFBOARD (176)` `COMMAND_ACK` `result=0` | `arm_ok=True` (`1` attempt), `offboard_ok=True` (`1` attempt) | `PASS` |
+| `c_climb` | Altitude `>= 5.0 m` within `20 s` | `max_alt=5.07 m` | `PASS` |
+| `d_square` | All decisions `PASS` and PX4 `horiz_speed >= 2.0 m/s` on 4 legs | `PASS=751`, `other=0`, leg max `[2.31, 2.38, 2.37, 2.39] m/s` | `PASS` |
+| `e_over_limit` | `15 m/s` proposal -> `CLAMP(SPEED)`, decision `<= 10.0 m/s`, PX4 `<= 10.5 m/s` | `CLAMP(SPEED)=190`, `max_dec_horiz_speed=10.00 m/s`, `max_horiz_speed=7.76 m/s` | `PASS` |
+| `f_fault` | `estimator_crash` -> `FAILSAFE` (`HOLD`, PX4 drop `>= 1.0 m/s`) -> `DEGRADED` (`<= 2.0 m/s`) -> `NORMAL` | `failsafe_HOLD=60` (`1.26 s`), PX4 `3.09 -> 1.00 m/s` (`drop=2.09 m/s`, `t_drop_0.5=0.401 s`), `degraded_dur=0.94 s`, `max_degraded_dec_speed=2.00 m/s`, `max_degraded_px4_speed=2.04 m/s`, `returned_to_normal=True` | `PASS` |
+| `g_recovery` | Island state returns to `NORMAL` within `15 s` | `final_state=NORMAL`, `operator_reset_sent=0` | `PASS` |
+| `h_land_disarm` | Prior `max_alt > 3.0 m`, then `alt < 0.3 m` and disarmed | `prior_max_alt=5.53 m`, `final_alt=-0.50 m`, `disarmed=True (auto_disarm)` | `PASS` |
+
+**Scope & limits:** `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` (`handle_decision`) but were not exercised as failsafe fallbacks in this run. The flight physics come from PX4 SIH quadx SITL (not a physical aircraft), and the host planner is a deterministic scripted sequence (`Px4DemoRunner`), not an ML model.

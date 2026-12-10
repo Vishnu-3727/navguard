@@ -378,10 +378,17 @@ int main(int argc, char **argv)
         }
     }
 
+    const char *host_planner_env = getenv("NG_HOST_PLANNER");
+    int host_planner_mode = (host_planner_env != NULL &&
+                             strcmp(host_planner_env, "1") == 0);
+
     init_slog2();
     if (g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_INFO, "starting period_ms=%u target_uid=%u target_gid=%u",
                (unsigned)period_ms, (unsigned)uid, (unsigned)gid);
+        slog2f(g_slog, 0, SLOG2_INFO, "mode: %s (NG_HOST_PLANNER=%s)",
+               host_planner_mode ? "host-planner" : "local-planner",
+               (host_planner_env != NULL) ? host_planner_env : "<unset>");
     }
 
     struct sigaction sa;
@@ -552,7 +559,7 @@ int main(int argc, char **argv)
                 ng_nav_step(&nav, &ta.telem, ta.valid, ta.age_ns,
                             now_ns, &prop, &conf);
 
-                if (rm_fd >= 0) {
+                if (!host_planner_mode && rm_fd >= 0) {
                     ssize_t w = rm_write_once(rm_fd, &prop, sizeof prop);
                     if (w != (ssize_t)sizeof prop) {
                         int e = (w < 0) ? errno : EIO;

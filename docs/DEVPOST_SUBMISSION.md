@@ -27,7 +27,7 @@ An independent QNX 8.0 real-time safety island that validates untrusted UAV navi
 
 ## Long Description
 
-Autonomous UAVs increasingly rely on complex navigation, perception, and AI planning software. Those planners can hang, crash, consume stale sensor data, or emit non-finite or extreme movement commands. NavGuard isolates an untrusted navigation planner behind an independent QNX Neutrino 8.0 safety island running on a Raspberry Pi 5. Every proposed velocity and attitude command passes through a strict validation pipeline and a 10 ms `SCHED_FIFO` safety loop before any decision reaches the vehicle simulator.
+Autonomous UAVs increasingly rely on complex navigation, perception, and AI planning software. Those planners can hang, crash, consume stale sensor data, or emit non-finite or extreme movement commands. NavGuard isolates an untrusted navigation planner behind an independent QNX Neutrino 8.0 safety island running on a Raspberry Pi 5. Every proposed velocity and attitude command passes through a strict validation pipeline and a 10 ms `SCHED_FIFO` safety loop before any decision reaches the vehicle simulator or PX4 SITL flight stack.
 
 ---
 
@@ -52,7 +52,7 @@ Autonomous UAVs increasingly rely on complex navigation, perception, and AI plan
 ### Portable Core, Host Tooling, and Verification
 
 - **Portable C11 safety core:** Protocol codec, CRC32, packet validation, command gate, state machine, safety tick, and restart policy compiled with `-std=c11 -Wall -Wextra -Werror` on both host (`gcc`) and QNX (`qcc`).
-- **Host tooling (Python 3 stdlib):** Deterministic UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, dark-mode Ground Control dashboard (HTML5/CSS/JS + SSE), 21-scenario fault runner (`F01`–`F21`), and optional PX4 SITL MAVLink v2 adapter.
+- **Host tooling (Python 3 stdlib):** Deterministic UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, dark-mode Ground Control dashboard (HTML5/CSS/JS + SSE), 21-scenario fault runner (`F01`–`F21`), and PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`, `host/sitl/px4_demo.py`).
 - **Target C unit tests on QNX 8.0 (`QNX localhost 8.0.0 ... RaspberryPi5 aarch64le`, `../artifacts/target_tests/*.txt`):**
   - `test_protocol`: 58 checks, 0 failures
   - `test_validation`: 38 checks, 0 failures
@@ -68,6 +68,10 @@ Autonomous UAVs increasingly rely on complex navigation, perception, and AI plan
   - In `baseline`, `worker_crash` (`n=20`) was detected via `WORKER_CRASH` (`9.5 ms` p50, `13.0 ms` max). Under equal-priority CPU load (`cpu_stress`), crashed-worker teardown runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `245.3 ms` p50, `259.9 ms` max) and the safety island still reached `FAILSAFE`.
   - **Kernel trace (`tracelogger`, 2 s windows, ~200 activations each; [summary.txt](../artifacts/target_tests/kernel_trace/summary.txt)):** activation period p50 `10000.0 us` (min `9997.9 us`, max `10001.3 us`), ready-to-running scheduling latency max `1.0 us` (`baseline`) and `1.1 us` (`cpu_stress`), loop body max `6.6 us` (`baseline`) and `3.0 us` (`cpu_stress`).
   - **`safety_rm`, worker-hang, and `supervisor` crash/stall recovery:** In [fault_run_qnx_pi5_run8.json](../artifacts/target_tests/fault_run_qnx_pi5_run8.json), `F19` (`safety_rm_restart`) emitted `STATUS` after `226 ms` (target clock) and returned to `NORMAL` after `2233 ms` (historical `run7`: `218 ms` / `2259 ms`; `run5`: `252 ms` / `2231 ms`; manual `SIGKILL` `101 ms`), `F20` (`worker_hang_restart`) entered `FAILSAFE / HB_STALE` in `253 ms`, respawned the hung worker (`restarts` `0 -> 1`, first healthy `STATUS` at `731.3 ms`), and returned to `NORMAL` after `2.5 s` (`2470 ms`; historical `run7`: `254 ms`, `794.2 ms`), and `F21` (`safety_rm_stall`, `supervisor` `SIGSTOP`s `safety_rm` and stall detection kills and respawns it) reached the new instance in `496 ms` (target clock, `status_gap` `378 ms`) and returned to `NORMAL` after `2.5 s` (`2531 ms`). In [guardian_supervisor_kill.txt](../artifacts/target_tests/guardian_supervisor_kill.txt), killing `supervisor` with `SIGKILL` triggered a `guardian` respawn in `249 ms`, adopting the running `safety_rm` and replacing the orphaned `estimator` with `restarts=0`.
+- **PX4 SITL closed-loop verification on QNX Pi 5 ([px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt), [px4_sitl_run.json](../artifacts/target_tests/px4_sitl_run.json)):**
+  - Coupled `PX4 Release 1.16.1 SIH quadx SITL` (running in WSL Ubuntu 22.04) <-> `host/sitl/px4_adapter.py` + `host/sitl/px4_demo.py` (MAVLink v2 offboard velocity setpoints) <-> the QNX 8.0 safety island on Raspberry Pi 5 started in `host-planner` mode (`./run_target.sh start-host-planner`, setting `NG_HOST_PLANNER=1` so `estimator` keeps heartbeats while the host planner is the sole proposal source).
+  - **8/8 phases `PASS`:** wait for `LOCAL_POSITION_NED` + setpoint stream (`20` proposals), arm + offboard (`COMMAND_ACK` `result=0`), climb to `5.07 m`, `3 m/s` square (`751/751` `PASS`, leg max speeds `2.31`–`2.39 m/s`), `15 m/s` over-limit proposal clamped to `10.00 m/s` (`CLAMP(SPEED)=190`, PX4 max `7.76 m/s`), `estimator_crash` -> `FAILSAFE` (`1.26 s`, `60` `HOLD` decisions) executed by the real PX4 flight stack (decelerating PX4 `3.09 -> 1.00 m/s`, `2.09 m/s` drop, first `0.5 m/s` drop after `0.401 s`), `DEGRADED` (`0.94 s`, decisions capped at `2.00 m/s`, PX4 max `2.04 m/s`), automatic recovery to `NORMAL`, and land + auto-disarm (`prior_max_alt=5.53 m`, `final_alt=-0.50 m`).
+  - **Fallback behaviour scope:** `HOLD` was executed by a real PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` (`handle_decision`) but were not exercised as failsafe fallbacks in this run.
 
 ---
 
@@ -95,7 +99,7 @@ A microkernel RTOS with strict preemptive priority scheduling fits this role nat
 
 ## Innovation
 
-- **Untrusted AI/ML planner stand-in:** The `estimator` process serves as a deterministic, fault-injectable stand-in for an untrusted AI or ML navigation planner whose outputs NavGuard bounds (NavGuard itself does not include an AI/ML model). Even if the planner emits `NaN`/`+Inf`, commands `50 m/s`, freezes, or crashes, the command gate and supervisor contain the failure without ever blocking `safety_loop_thread`.
+- **Untrusted AI/ML planner stand-in & host-planner mode:** The on-target `estimator` process serves as a deterministic, fault-injectable stand-in for an untrusted AI or ML navigation planner, and `NG_HOST_PLANNER=1` (`./run_target.sh start-host-planner`) lets an external host planner serve as the sole proposal source while `estimator` continues sending heartbeats (in the PX4 SITL run, `host/sitl/px4_demo.py` runs a scripted velocity sequence rather than an ML model). Even if the planner emits `NaN`/`+Inf`, commands `50 m/s` or `15 m/s`, freezes, or crashes, the command gate and supervisor contain the failure without ever blocking `safety_loop_thread`.
 - **Zero-blocking safety path:** Lock-free seqlocks and an SPSC decision ring ensure `safety_loop_thread` never blocks on `estimator`, UDP I/O, or `slog2`.
 - **Quarantine respawn in lockout:** After 3 crashes in 60 s trigger `RECOVERY_LOCKOUT`, `supervisor` permits a single quarantine worker respawn so health telemetry/heartbeats can become fresh before an operator reset is accepted.
 
@@ -121,5 +125,6 @@ See `<repo-url>`, [README.md](../README.md), [BUILD_AND_RUN.md](BUILD_AND_RUN.md
 
 ## Limitations
 
-- Software safety demonstrator using a simulated UAV; not flown on a physical drone and not certified for flight.
+- Software safety demonstrator verified against a deterministic Python UAV simulator and PX4 Release 1.16.1 SIH quadx SITL (using SIH physics, with a scripted host planner sequence in `host/sitl/px4_demo.py` rather than an ML model); not flown on a physical drone and not certified for flight.
+- In the PX4 SITL closed-loop run, `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks in this run.
 - Verified on a single Raspberry Pi 5 QNX 8.0 target; no QNX-vs-Linux performance comparison was made.

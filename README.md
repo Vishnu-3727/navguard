@@ -1,6 +1,6 @@
 # NavGuard
 
-NavGuard is an independent QNX 8.0 real-time safety island for autonomous UAVs. It separates untrusted navigation and AI planning software from the authoritative vehicle safety layer, validating every proposed movement command against telemetry freshness, worker health, and state-dependent safety envelopes before any command reaches the vehicle simulator.
+NavGuard is an independent QNX 8.0 real-time safety island for autonomous UAVs. It separates untrusted navigation and AI planning software from the authoritative vehicle safety layer, validating every proposed movement command against telemetry freshness, worker health, and state-dependent safety envelopes before any command reaches the vehicle simulator or PX4 SITL flight stack.
 
 This is a software safety demonstrator. It is not a certified flight controller and has not been flown on a physical aircraft.
 
@@ -63,7 +63,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, 
 
 - Portable C11 safety core (`ng_protocol`, `ng_crc32`, `packet_validation`, `command_gate`, `state_machine`, `safety_tick`, `restart_policy`) compiled identically on host (`gcc`) and target (`qcc`).
 - 5-state safety state machine with 1000 ms continuous healthy recovery hold and `RECOVERY_LOCKOUT`.
-- Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and optional PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`).
+- Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and verified PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`, `host/sitl/px4_demo.py`).
 - Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 13 fault-injection controls.
 - Automated 21-scenario fault-injection suite (`F01`–`F21`) and target-clock measurement driver (`host/tests/measure.py`).
 
@@ -144,7 +144,7 @@ On the host, start the dashboard pointing at the QNX target:
 ./scripts/run_demo.sh <target-host>
 ```
 
-Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md) and [docs/CODELAB.md](docs/CODELAB.md).
+Then open `http://127.0.0.1:8080/`. To run closed-loop with PX4 SITL instead of the Python simulator, start the target with `./run_target.sh start-host-planner` and run `TARGET=<target-host>:47910 scripts/px4_sitl_run.sh` in WSL/Linux (then `./run_target.sh stop && ./run_target.sh start` to switch back). Full instructions are in [docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md) and [docs/CODELAB.md](docs/CODELAB.md).
 
 ## Testing
 
@@ -163,6 +163,7 @@ Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN
 - **Fault runner:**
   - Dev stand-in mode: `python -m host.tests.fault_runner`
   - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
+- **PX4 SITL closed-loop verification:** `PX4 Release 1.16.1 SIH quadx SITL` in WSL Ubuntu 22.04 <-> `host/sitl/px4_adapter.py` + `host/sitl/px4_demo.py` <-> QNX 8.0 Raspberry Pi 5 (`host-planner` mode) recorded **8/8 phases `PASS`** in [px4_sitl_run.txt](artifacts/target_tests/px4_sitl_run.txt) ([px4_sitl_run.json](artifacts/target_tests/px4_sitl_run.json)): arm + offboard, climb to `5.07 m`, `3 m/s` square (`751` `PASS`), `15 m/s` proposal clamped to `10.00 m/s` (`CLAMP(SPEED)`), `estimator_crash` -> `FAILSAFE` (`1.26 s`, `60` `HOLD` decisions) decelerating PX4 `3.09 -> 1.00 m/s` (first `0.5 m/s` drop after `0.401 s`), `DEGRADED` (`0.94 s`, decisions capped at `2.00 m/s`), automatic recovery to `NORMAL`, and land + auto-disarm.
 
 ## Fault Scenarios (F01–F21)
 
@@ -213,7 +214,8 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
 
 ## Limitations
 
-- Software demonstrator using a deterministic Python UAV simulator; not tested on a physical aircraft and not certified for flight.
+- Software demonstrator verified against a deterministic Python UAV simulator and PX4 Release 1.16.1 SIH quadx SITL (using SIH physics, with a scripted host planner sequence in `host/sitl/px4_demo.py` rather than an ML model); not tested on a physical aircraft and not certified for flight.
+- In the PX4 SITL closed-loop run, `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks in this run.
 - Tested on a single Raspberry Pi 5 (8 GB, `aarch64le`) QNX 8.0 target; `x86_64` binaries are cross-compiled but not executed (`NOT VERIFIED` without QEMU/x86_64 target).
 - No QNX-vs-Linux performance comparison was conducted.
 - Prebuilt Pi 5 IFS boots with a read-only root filesystem and RAM-backed `/tmp` (`/dev/shmem`).

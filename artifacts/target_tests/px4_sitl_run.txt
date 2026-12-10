@@ -1,0 +1,15 @@
+NavGuard PX4 SITL Closed-Loop Run
+px4_version=PX4 Release 1.16.1 SIH quadx SITL
+target=<target>
+duration_scale=1.0
+note=QNX 8.0 Raspberry Pi 5 target in host-planner mode
+overall=PASS (8/8 phases passed)
+
+a_wait_px4_stream: expect=LOCAL_POSITION_NED within 30 s and setpoints streamed | observed=got_local_pos=True, proposals=20 | PASS
+b_arm_offboard: expect=ARM (400) and OFFBOARD (176) COMMAND_ACK result=0 | observed=arm_ok=True (1 attempts), offboard_ok=True (1 attempts) | PASS
+c_climb: expect=altitude >= 5.0 m within 20 s | observed=max_alt=5.07 m | PASS
+d_square: expect=all decisions PASS and PX4 horiz_speed >= 2.0 m/s in each of 4 legs | observed=PASS=751, other=0, leg_max_speeds=[2.31, 2.38, 2.37, 2.39] m/s | PASS
+e_over_limit: expect=CLAMP with SPEED reason, decision horiz_speed <= 10.0 m/s, PX4 max horiz_speed <= 10.5 m/s | observed=CLAMP(SPEED)=190, max_dec_horiz_speed=10.00 m/s, max_horiz_speed=7.76 m/s | PASS
+f_fault: expect=leave NORMAL, HOLD in FAILSAFE with PX4 speed drop >= 1.0 m/s, DEGRADED decision horiz_speed <= 2.0 m/s, return to NORMAL | observed=left_normal=True, returned_to_normal=True, failsafe_HOLD=60, failsafe_dur=1.26 s, degraded_dur=0.94 s, speed_at_fault=3.09 m/s, min_failsafe_speed=1.00 m/s, drop=2.09 m/s, t_drop_0.5=0.401 s, max_degraded_dec_speed=2.00 m/s, max_degraded_px4_speed=2.04 m/s | PASS
+g_recovery: expect=island state returns to NORMAL within 15 s | observed=final_state=NORMAL, operator_reset_sent=0 | PASS
+h_land_disarm: expect=prior max_alt > 3.0 m, then alt < 0.3 m and disarmed | observed=prior_max_alt=5.53 m, final_alt=-0.50 m, was_airborne=True, landed=True, disarmed=True (auto_disarm) | PASS

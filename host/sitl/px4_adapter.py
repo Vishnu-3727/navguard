@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 _MAV_MODE_FLAG_SAFETY_ARMED = 0x80
 _TELEM_PERIOD_S = 0.020
+_HEARTBEAT_PERIOD_S = 1.0
 
 
 def _clamp(value, lo, hi):
@@ -68,6 +69,7 @@ class Px4Adapter:
         sysid=255,
         compid=190,
         telem_period_s=_TELEM_PERIOD_S,
+        heartbeat_period_s=_HEARTBEAT_PERIOD_S,
     ):
         self.bridge = bridge
         self.listen_addr = (listen[0], int(listen[1]))
@@ -75,6 +77,7 @@ class Px4Adapter:
         self.sysid = int(sysid) & 0xFF
         self.compid = int(compid) & 0xFF
         self.telem_period_s = float(telem_period_s)
+        self.heartbeat_period_s = float(heartbeat_period_s)
 
         self.target_sys = 1
         self.target_comp = 1
@@ -82,16 +85,24 @@ class Px4Adapter:
         self.latest_local_pos = None
         self.latest_gps = None
         self.latest_heartbeat = None
+        self.latest_autopilot_version = None
+        self.command_acks = {}
         self.logged_actions = deque(maxlen=200)
 
         self._tx_seq = 0
+        self._tx_lock = threading.Lock()
+        self._ack_counts = {}
+        self._ack_cv = threading.Condition()
         self._last_telem_s = None
+        self._last_decision_action = None
         self._decision_index = 0
 
         self._sock = None
         self._running = threading.Event()
+        self._stop_event = threading.Event()
         self._rx_thread = None
         self._tx_thread = None
+        self._hb_thread = None
 
     def start(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -100,6 +111,7 @@ class Px4Adapter:
         sock.settimeout(0.2)
         self.listen_addr = sock.getsockname()
         self._sock = sock
+        self._stop_event.clear()
         self._running.set()
 
         self._rx_thread = threading.Thread(
@@ -108,11 +120,16 @@ class Px4Adapter:
         self._tx_thread = threading.Thread(
             target=self._decision_loop, name="px4-decision-tx", daemon=True
         )
+        self._hb_thread = threading.Thread(
+            target=self._hb_loop, name="px4-heartbeat-tx", daemon=True
+        )
         self._rx_thread.start()
         self._tx_thread.start()
+        self._hb_thread.start()
 
     def stop(self):
         self._running.clear()
+        self._stop_event.set()
         cv = getattr(self.bridge, "_cv", None)
         if cv is not None:
             with cv:
@@ -129,11 +146,22 @@ class Px4Adapter:
         if self._tx_thread is not None:
             self._tx_thread.join(2.0)
             self._tx_thread = None
+        if self._hb_thread is not None:
+            self._hb_thread.join(2.0)
+            self._hb_thread = None
 
     def is_alive(self):
-        return (self._rx_thread is not None and self._rx_thread.is_alive()) or (
-            self._tx_thread is not None and self._tx_thread.is_alive()
+        return (
+            (self._rx_thread is not None and self._rx_thread.is_alive())
+            or (self._tx_thread is not None and self._tx_thread.is_alive())
+            or (self._hb_thread is not None and self._hb_thread.is_alive())
         )
+
+    def _hb_loop(self):
+        while self._running.is_set():
+            self.send_heartbeat()
+            if self._stop_event.wait(self.heartbeat_period_s):
+                break
 
     def _rx_loop(self):
         while self._running.is_set():
@@ -204,9 +232,17 @@ class Px4Adapter:
             elif msgid == mavlink_min.MSG_GPS_RAW_INT:
                 self.latest_gps = payload
             elif msgid == mavlink_min.MSG_HEARTBEAT:
-                self.latest_heartbeat = payload
-                self.target_sys = sysid
-                self.target_comp = compid
+                if sysid != self.sysid or compid != self.compid:
+                    self.latest_heartbeat = payload
+                    self.target_sys = sysid
+                    self.target_comp = compid
+            elif msgid == mavlink_min.MSG_COMMAND_ACK:
+                cmd_id = int(payload["command"])
+                ack = dict(payload)
+                with self._ack_cv:
+                    self.command_acks[cmd_id] = ack
+                    self._ack_counts[cmd_id] = self._ack_counts.get(cmd_id, 0) + 1
+                    self._ack_cv.notify_all()
 
         if self.latest_local_pos is None:
             return None
@@ -227,9 +263,74 @@ class Px4Adapter:
             return 0
         return self._sock.sendto(frame, self.px4_addr)
 
+    def send_heartbeat(self):
+        """Encode and send a MAVLink ``HEARTBEAT`` frame to PX4."""
+        with self._tx_lock:
+            seq = self._tx_seq
+            self._tx_seq = (self._tx_seq + 1) & 0xFF
+            frame = mavlink_min.encode_heartbeat(
+                seq,
+                self.sysid,
+                self.compid,
+            )
+            self._send_px4(frame)
+        return frame
+
+    def send_command_long(self, command, params=(), confirmation=0):
+        """Encode and send a MAVLink ``COMMAND_LONG`` frame to PX4."""
+        padded = [0.0] * 7
+        if params is not None:
+            for idx, val in enumerate(params):
+                if idx >= 7:
+                    break
+                padded[idx] = float(val)
+        with self._tx_lock:
+            seq = self._tx_seq
+            self._tx_seq = (self._tx_seq + 1) & 0xFF
+            frame = mavlink_min.encode_command_long(
+                seq,
+                self.sysid,
+                self.compid,
+                self.target_sys,
+                self.target_comp,
+                int(command),
+                *padded,
+                confirmation=confirmation,
+            )
+            self._send_px4(frame)
+        return frame
+
+    def get_command_ack(self, command):
+        """Return the latest ``COMMAND_ACK`` payload dict for ``command``, or ``None``."""
+        cmd_id = int(command)
+        with self._ack_cv:
+            ack = self.command_acks.get(cmd_id)
+            return dict(ack) if ack is not None else None
+
+    def get_command_ack_count(self, command):
+        """Return how many ``COMMAND_ACK`` frames have been received for ``command``."""
+        cmd_id = int(command)
+        with self._ack_cv:
+            return self._ack_counts.get(cmd_id, 0)
+
+    def wait_command_ack(self, command, timeout=1.0, after_count=0):
+        """Wait for a ``COMMAND_ACK`` for ``command`` newer than ``after_count``."""
+        cmd_id = int(command)
+        deadline = time.monotonic() + float(timeout)
+        with self._ack_cv:
+            while self._ack_counts.get(cmd_id, 0) <= after_count:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._ack_cv.wait(min(remaining, 0.1))
+            return dict(self.command_acks[cmd_id])
+
     def handle_decision(self, decision):
-        """Translate a NavGuard ``Decision`` into a PX4 velocity setpoint or log it."""
+        """Translate a NavGuard ``Decision`` into a PX4 setpoint/command or log it."""
         action = int(decision.action)
+        prev_action = self._last_decision_action
+        self._last_decision_action = action
+
         if action in (ngproto.ACT_PASS, ngproto.ACT_CLAMP):
             vx = float(decision.vx)
             vy = float(decision.vy)
@@ -240,6 +341,22 @@ class Px4Adapter:
             vy = 0.0
             vz = 0.0
             yaw_rate = 0.0
+        elif action in (ngproto.ACT_LAND, ngproto.ACT_RTL):
+            cmd_id = (
+                mavlink_min.MAV_CMD_NAV_LAND
+                if action == ngproto.ACT_LAND
+                else mavlink_min.MAV_CMD_NAV_RETURN_TO_LAUNCH
+            )
+            self.logged_actions.append(action)
+            if prev_action == action:
+                return None
+            logger.warning(
+                "NavGuard decision action=%s reason=%s -> PX4 cmd=%d",
+                ngproto.action_name(action),
+                ngproto.reason_name(decision.reason),
+                cmd_id,
+            )
+            return self.send_command_long(cmd_id)
         else:
             if not self.logged_actions or self.logged_actions[-1] != action:
                 msg = (
@@ -255,20 +372,22 @@ class Px4Adapter:
             if self.latest_local_pos is not None
             else int(time.monotonic() * 1000.0) & 0xFFFFFFFF
         )
-        frame = mavlink_min.encode_velocity_setpoint(
-            self._tx_seq,
-            self.sysid,
-            self.compid,
-            self.target_sys,
-            self.target_comp,
-            time_boot_ms,
-            vx,
-            vy,
-            vz,
-            yaw_rate,
-        )
-        self._tx_seq = (self._tx_seq + 1) & 0xFF
-        self._send_px4(frame)
+        with self._tx_lock:
+            seq = self._tx_seq
+            self._tx_seq = (self._tx_seq + 1) & 0xFF
+            frame = mavlink_min.encode_velocity_setpoint(
+                seq,
+                self.sysid,
+                self.compid,
+                self.target_sys,
+                self.target_comp,
+                time_boot_ms,
+                vx,
+                vy,
+                vz,
+                yaw_rate,
+            )
+            self._send_px4(frame)
         return frame
 
 
