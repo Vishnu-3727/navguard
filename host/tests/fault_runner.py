@@ -47,6 +47,7 @@ if __package__ in (None, ""):
 from host import ngproto
 from host.bridge.qnx_bridge import QnxBridge
 from host.dev.fake_target import DEV_BANNER, FakeTarget
+from host.tests.remote_target import RemoteTarget
 from host.ngproto import (
     E_CRC,
     E_SHORT,
@@ -65,6 +66,7 @@ RESULTS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "results"
 # Recovery design (qnx/common/ng_config.h NG_RECOVERY_HOLD_NS) in microseconds.
 RECOVERY_HOLD_US = 1_000_000
 STEP_US = 100_000
+STEP_US_REMOTE = 20_000
 
 STATE_NORMAL = ngproto.state_name(ST_NORMAL)
 STATE_DEGRADED = ngproto.state_name(ST_DEGRADED)
@@ -91,8 +93,12 @@ class Fault:
 
 
 FAULTS = (
+    # In DEGRADED the gate either passes a command already within the degraded
+    # limits (the dev stand-in sends 1 m/s) or clamps it to them (the QNX
+    # estimator flies at 3 m/s, above the 2 m/s degraded limit). Both mean
+    # the degraded limits are applied; HOLD would be wrong.
     Fault("F01", "gps_degradation", "gps_quality drops to 40",
-          "DEGRADED", "PASS", "GPS",
+          "DEGRADED", "PASS|CLAMP", "GPS",
           reason_source="transition", recovery="degraded"),
     Fault("F02", "telemetry_timeout", "host stops telemetry for 600 ms",
           "FAILSAFE", "HOLD", "TELEM_STALE",
@@ -171,19 +177,60 @@ class FaultRunner:
     def __init__(self, bridge, target=None):
         self.bridge = bridge
         self.target = target
+        self.is_remote = bool(getattr(target, "is_remote", False))
         self.t_us = bridge.t_us
+        self._t_origin = self.t_us
+        self._mono_origin = time.monotonic_ns()
         self._d_index = 0
         self._t_index = 0
         self._state_before = None
         self._transitions_before = 0
+        if self.is_remote and self.target is not None:
+            self.target.keepalive = self._keepalive
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
-    def tick(self, step_us=STEP_US):
+    def tick(self, step_us=None):
+        if self.is_remote:
+            if step_us is None:
+                step_us = STEP_US_REMOTE
+            time.sleep(step_us / 1_000_000.0)
+            real_us = (
+                self._t_origin
+                + (time.monotonic_ns() - self._mono_origin) // 1000
+            )
+            self.t_us = max(self.t_us + 1, real_us)
+            self.target.refresh()
+            return self.t_us
+        if step_us is None:
+            step_us = STEP_US
         self.t_us += step_us
         return self.t_us
+
+    def _advance(self, us):
+        if self.is_remote:
+            time.sleep(us / 1_000_000.0)
+            real_us = (
+                self._t_origin
+                + (time.monotonic_ns() - self._mono_origin) // 1000
+            )
+            self.t_us = max(self.t_us + 1, real_us)
+            self.target.refresh()
+            return self.t_us
+        self.t_us += us
+        return self.t_us
+
+    def _keepalive(self):
+        """Send one healthy telemetry frame (no proposal) to keep remote link fresh."""
+        real_us = (
+            self._t_origin
+            + (time.monotonic_ns() - self._mono_origin) // 1000
+        )
+        self.t_us = max(self.t_us + 1, real_us)
+        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=self.t_us)
+        self.target.refresh()
 
     @staticmethod
     def healthy_telemetry(**overrides):
@@ -192,8 +239,20 @@ class FaultRunner:
         values.update(overrides)
         return Telemetry(**values)
 
-    def healthy_step(self, step_us=STEP_US):
+    def healthy_step(self, step_us=None):
         """Send one healthy telemetry + proposal pair and wait for replies."""
+        if self.is_remote:
+            if step_us is None:
+                step_us = STEP_US_REMOTE
+            t = self.tick(step_us)
+            want = len(self.bridge.decisions) + 1
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            self.bridge.wait_decisions(want, timeout=0.1)
+            self.target.refresh()
+            return t
+        if step_us is None:
+            step_us = STEP_US
         t = self.tick(step_us)
         want = len(self.bridge.decisions) + 2
         self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
@@ -202,6 +261,20 @@ class FaultRunner:
         return t
 
     def warmup(self, ticks=30):
+        if self.is_remote:
+            start = len(self.bridge.decisions)
+            for _ in range(ticks):
+                self.healthy_step()
+            deadline = time.monotonic() + 3.0
+            while (
+                self.target.state != ST_NORMAL
+                and time.monotonic() < deadline
+            ):
+                self.healthy_step()
+            self.bridge.wait_decision(
+                lambda d: d.state == ST_NORMAL, timeout=1.0, start=start
+            )
+            return
         start = len(self.bridge.decisions)
         for _ in range(ticks):
             t = self.tick()
@@ -212,8 +285,30 @@ class FaultRunner:
             lambda d: d.state == ST_NORMAL, timeout=1.0
         )
 
+    def ensure_normal(self, max_wait_s=6.0):
+        """In remote mode, reset from LOCKOUT / non-zero restarts and wait for NORMAL."""
+        if not self.is_remote:
+            return
+        self.target.refresh()
+        if self.target.state == ST_LOCKOUT:
+            self.target.operator_reset()
+        elif self.target.restarts_in_window > 0:
+            self.bridge.send_fault("operator_reset")
+            self.target.wait_until(
+                lambda: self.target.restarts_in_window == 0,
+                timeout=1.5,
+            )
+        deadline = time.monotonic() + float(max_wait_s)
+        while (
+            self.target.state != ST_NORMAL
+            and time.monotonic() < deadline
+        ):
+            self.healthy_step()
+
     def _sync(self):
         self._d_index = len(self.bridge.decisions)
+        if self.is_remote:
+            self.target.refresh()
         self._t_index = (len(self.target.transitions)
                          if self.target is not None else 0)
 
@@ -222,19 +317,30 @@ class FaultRunner:
         self._d_index = len(self.bridge.decisions)
         if self.target is None:
             return decisions, []
+        if self.is_remote:
+            self.target.refresh()
         transitions = list(self.target.transitions[self._t_index:])
         self._t_index = len(self.target.transitions)
         return decisions, transitions
 
-    def _wait(self, predicate, timeout_s):
+    def _wait(self, predicate, timeout_s, keep_telem=True):
         deadline = time.monotonic() + float(timeout_s)
+        last_keepalive = time.monotonic()
         while True:
             hit = predicate(*self._drain())
             if hit is not None:
                 return hit
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 return None
-            time.sleep(0.005)
+            if keep_telem and self.is_remote:
+                if (now - last_keepalive) >= 0.02:
+                    self._keepalive()
+                    last_keepalive = time.monotonic()
+                else:
+                    time.sleep(0.005)
+            else:
+                time.sleep(0.005)
 
     def _count(self, key):
         return self.target.stats[key] if self.target is not None else 0
@@ -247,7 +353,7 @@ class FaultRunner:
     # Detection
     # ------------------------------------------------------------------
 
-    def _detect_transition(self, fault):
+    def _detect_transition(self, fault, keep_telem=True):
         want_state = ngproto.STATE_VALUES[fault.expected_state]
         want_reason = None
         if fault.reason_source == "transition":
@@ -273,10 +379,12 @@ class FaultRunner:
                 return None
             return {"transition": transition, "decision": decision}
 
-        hit = self._wait(predicate, fault.timeout_s)
+        timeout_s = max(fault.timeout_s, 4.0) if self.is_remote else fault.timeout_s
+        hit = self._wait(predicate, timeout_s, keep_telem=keep_telem)
         if hit is not None and hit["decision"] is None:
             # The decision for the transition frame may be in flight.
             deadline = time.monotonic() + 0.5
+            last_keepalive = time.monotonic()
             while time.monotonic() < deadline:
                 for decision in reversed(self.bridge.decisions):
                     if decision.state == want_state:
@@ -284,16 +392,23 @@ class FaultRunner:
                         break
                 if hit["decision"] is not None:
                     break
-                time.sleep(0.005)
+                if keep_telem and self.is_remote and (time.monotonic() - last_keepalive) >= 0.02:
+                    self._keepalive()
+                    last_keepalive = time.monotonic()
+                else:
+                    time.sleep(0.005)
         return hit
 
     def _detect_decision(self, fault):
-        want_action = ACTION_VALUES[fault.expected_action]
+        want_actions = (
+            None if fault.expected_action == "ANY"
+            else {ACTION_VALUES[a] for a in fault.expected_action.split("|")}
+        )
         want_reason = REASON_VALUES[fault.expected_reason]
 
         def predicate(decisions, _transitions):
             for decision in decisions:
-                if (decision.action == want_action
+                if ((want_actions is None or decision.action in want_actions)
                         and decision.reason == want_reason):
                     return {"transition": None, "decision": decision}
             return None
@@ -452,15 +567,22 @@ class FaultRunner:
 
     def _run_f02(self, fault):
         inject_us = self.t_us
-        self.t_us += 600_000
+        self._advance(600_000)
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
         return self._observe_transition(
-            fault, self._detect_transition(fault), inject_us
+            fault, self._detect_transition(fault, keep_telem=False), inject_us
         )
 
     def _run_f03(self, fault):
         inject_us = self.t_us
-        self.t_us += 300_000
+        if self.is_remote:
+            self.bridge.send_fault("estimator_freeze", t_us=inject_us)
+            return self._observe_transition(
+                fault,
+                self._detect_transition(fault, keep_telem=True),
+                inject_us,
+            )
+        self._advance(300_000)
         self.bridge.send_telemetry(self.healthy_telemetry(), t_us=self.t_us)
         return self._observe_transition(
             fault, self._detect_transition(fault), inject_us
@@ -476,25 +598,40 @@ class FaultRunner:
         try:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-            hit = self._detect_transition(fault)
+            hit = self._detect_transition(fault, keep_telem=self.is_remote)
         finally:
             self.target.set_worker_alive(True)
         return self._observe_transition(fault, hit, t)
 
-    def _run_f05(self, fault):
+    def _run_estimator_fault(self, fault, remote_fault_name, dev_inject):
         t = self.tick()
-        self.bridge.inject_nonfinite(t_us=t)
+        if self.is_remote:
+            self.bridge.send_fault(remote_fault_name, t_us=t)
+            observed = self._observe_decision(
+                fault, self._detect_decision(fault), t
+            )
+            observed["observed"]["detail"] += " source=qnx-estimator"
+            return observed
+        dev_inject(t)
         return self._observe_decision(fault, self._detect_decision(fault), t)
+
+    def _run_f05(self, fault):
+        return self._run_estimator_fault(
+            fault, "estimator_nan",
+            lambda t: self.bridge.inject_nonfinite(t_us=t),
+        )
 
     def _run_f06(self, fault):
-        t = self.tick()
-        self.bridge.inject_inf(t_us=t)
-        return self._observe_decision(fault, self._detect_decision(fault), t)
+        return self._run_estimator_fault(
+            fault, "estimator_inf",
+            lambda t: self.bridge.inject_inf(t_us=t),
+        )
 
     def _run_f07(self, fault):
-        t = self.tick()
-        self.bridge.send_proposal(Proposal(vx=50.0), t_us=t)
-        return self._observe_decision(fault, self._detect_decision(fault), t)
+        return self._run_estimator_fault(
+            fault, "estimator_extreme",
+            lambda t: self.bridge.send_proposal(Proposal(vx=50.0), t_us=t),
+        )
 
     def _run_f08(self, fault):
         before = self._count("duplicate_rejected")
@@ -533,16 +670,22 @@ class FaultRunner:
 
     def _run_f11(self, fault):
         inject_us = self.t_us
-        self.t_us += 1_000_000
+        self._advance(1_000_000)
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
         return self._observe_transition(
-            fault, self._detect_transition(fault), inject_us
+            fault, self._detect_transition(fault, keep_telem=False), inject_us
         )
 
     def _run_f12(self, fault):
         if self.target is None:
             return self._inconclusive(
                 "needs the in-process dev stand-in restart controls"
+            )
+        if self.is_remote:
+            t = self.t_us
+            self.target.set_restarts(3, step_fn=self.healthy_step)
+            return self._observe_transition(
+                fault, self._detect_transition(fault, keep_telem=True), t
             )
         self.target.set_restarts(3)
         t = self.tick()
@@ -556,10 +699,15 @@ class FaultRunner:
             return self._inconclusive(
                 "needs the in-process dev stand-in restart controls"
             )
-        self.target.set_restarts(3)
-        t = self.tick()
-        self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
-        hit = self._detect_transition(fault)
+        if self.is_remote:
+            t = self.t_us
+            self.target.set_restarts(3, step_fn=self.healthy_step)
+            hit = self._detect_transition(fault, keep_telem=True)
+        else:
+            self.target.set_restarts(3)
+            t = self.tick()
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            hit = self._detect_transition(fault)
         observed = self._observe_transition(fault, hit, t)
 
         held = True
@@ -589,11 +737,19 @@ class FaultRunner:
         try:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
-            hit = self._detect_transition(fault)
+            hit = self._detect_transition(fault, keep_telem=self.is_remote)
         finally:
             self.target.set_worker_alive(True)
             # The supervisor restarts the worker once: counter = 1.
             self.target.set_restarts(1)
+        if self.is_remote and hit is not None:
+            self.target.wait_until(
+                lambda: (
+                    self.target.restarts_in_window >= 1
+                    and self.target.worker_alive == 1
+                ),
+                timeout=1.5,
+            )
         observed = self._observe_transition(fault, hit, t)
         observed["restart_count"] = self.target.restarts_in_window
         return observed
@@ -660,13 +816,16 @@ class FaultRunner:
             for transition in transitions:
                 name = ngproto.state_name(transition.to_state)
                 seen.append(name)
-                hit_us = transition.t_ns // 1000
+                target_t_us = transition.t_ns // 1000
+                hit_us = self.t_us if self.is_remote else target_t_us
                 if name in forbid:
                     return {"ok": False, "state": name, "t_us": hit_us,
+                            "target_t_us": target_t_us,
                             "seen": seen,
                             "detail": f"entered forbidden state {name}"}
                 if name in want:
                     return {"ok": True, "state": name, "t_us": hit_us,
+                            "target_t_us": target_t_us,
                             "seen": seen, "detail": f"reached {name}"}
             for decision in decisions:
                 name = ngproto.state_name(decision.state)
@@ -697,6 +856,8 @@ class FaultRunner:
                 "detail": "transitions are not observable remotely; "
                           "no recovery is expected",
             }
+        if self.is_remote:
+            self.target.refresh()
         changes = self.target.transitions[self._transitions_before:]
         state = ngproto.state_name(self.target.state)
         ok = not changes and self.target.state == self._state_before
@@ -707,8 +868,9 @@ class FaultRunner:
 
     def _recover_degraded(self):
         clear_us = self.t_us
+        budget_us = 4_000_000 if self.is_remote else 3_000_000
         result = self._drive_healthy_until(
-            {STATE_NORMAL}, 3_000_000, forbid={STATE_FAILSAFE}
+            {STATE_NORMAL}, budget_us, forbid={STATE_FAILSAFE}
         )
         elapsed_ms = (result["t_us"] - clear_us) / 1000.0
         ok = result["ok"] and \
@@ -726,8 +888,9 @@ class FaultRunner:
 
     def _recover_failsafe(self):
         clear_us = self.t_us
+        budget_us = 5_000_000 if self.is_remote else 4_000_000
         first = self._drive_healthy_until(
-            {STATE_DEGRADED}, 4_000_000, forbid={STATE_NORMAL}
+            {STATE_DEGRADED}, budget_us, forbid={STATE_NORMAL}
         )
         if not first["ok"]:
             return {
@@ -747,7 +910,7 @@ class FaultRunner:
             }
 
         second = self._drive_healthy_until(
-            {STATE_NORMAL}, 4_000_000, forbid={STATE_FAILSAFE}
+            {STATE_NORMAL}, budget_us, forbid={STATE_FAILSAFE}
         )
         if not second["ok"]:
             return {
@@ -756,7 +919,14 @@ class FaultRunner:
                 "path": ["DEGRADED"], "detail": second["detail"],
             }
         normal_us = second["t_us"]
-        second_ms = (normal_us - degraded_us) / 1000.0
+        if (
+            self.is_remote
+            and first.get("target_t_us") is not None
+            and second.get("target_t_us") is not None
+        ):
+            second_ms = (second["target_t_us"] - first["target_t_us"]) / 1000.0
+        else:
+            second_ms = (normal_us - degraded_us) / 1000.0
         ok = second_ms >= (RECOVERY_HOLD_US / 1000.0)
         detail = (
             f"DEGRADED after {(degraded_us - clear_us) / 1000.0:.0f} ms, "
@@ -778,10 +948,21 @@ class FaultRunner:
                 "recovery_ms": 0.0,
                 "detail": "needs the in-process dev stand-in",
             }
-        # The supervisor restart window has elapsed; without clearing it the
-        # very next step would immediately re-enter LOCKOUT.
-        self.target.set_restarts(0)
-        transition = self.target.operator_reset()
+        if self.is_remote:
+            self.target.wait_until(
+                lambda: (
+                    self.target.worker_alive == 1
+                    and self.target.hb_age_ms is not None
+                    and self.target.hb_age_ms < 250
+                ),
+                timeout=3.0,
+            )
+            transition = self.target.operator_reset()
+        else:
+            # The supervisor restart window has elapsed; without clearing it the
+            # very next step would immediately re-enter LOCKOUT.
+            self.target.set_restarts(0)
+            transition = self.target.operator_reset()
         reset_ok = (
             transition is not None
             and transition.to_state == ST_FAILSAFE
@@ -871,11 +1052,12 @@ class FaultRunner:
         if fault.reason_source == "counter":
             detection_ok = bool(observed.get("detected"))
             outcome_detail = info.get("detail", "")
+            assertions_ok = detection_ok
         else:
             state_ok = (fault.expected_state == "ANY"
                         or info["state"] == fault.expected_state)
             action_ok = (fault.expected_action == "ANY"
-                         or info["action"] == fault.expected_action)
+                         or info["action"] in fault.expected_action.split("|"))
             reason_ok = info["reason"] == fault.expected_reason
             if info["reason"] is None and observed.get("reason_unobservable"):
                 reason_ok = True
@@ -889,8 +1071,12 @@ class FaultRunner:
                 f" state_ok={state_ok} action_ok={action_ok}"
                 f" reason_ok={reason_ok} extra_ok={extra_ok}"
             )
+            assertions_ok = (
+                detection_ok and state_ok and action_ok
+                and reason_ok and extra_ok
+            )
 
-        ok = detection_ok and recovery.get("ok", False)
+        ok = assertions_ok and recovery.get("ok", False)
         detail = outcome_detail
         detail += f" detect={detect_ms:.0f} ms"
         if recovery.get("detail"):
@@ -909,11 +1095,12 @@ class FaultRunner:
         }
 
 
-def run_faults(bridge, target=None):
+def run_faults(bridge, target=None, faults=None):
     runner = FaultRunner(bridge, target=target)
+    selected = FAULTS if faults is None else faults
     label = None
     results = []
-    for fault in FAULTS:
+    for fault in selected:
         try:
             runner.warmup()
             if label is None:
@@ -930,6 +1117,12 @@ def run_faults(bridge, target=None):
                              "detail": "test raised"},
                 "recovery_ms": 0.0,
             }
+        if runner.is_remote and (
+            runner.target.restarts_in_window > 0
+            or runner.target.state == ST_LOCKOUT
+            or runner.target.state != ST_NORMAL
+        ):
+            runner.ensure_normal(max_wait_s=6.0)
         results.append({
             "id": fault.id,
             "name": fault.name,
@@ -952,7 +1145,7 @@ def run_faults(bridge, target=None):
     return results
 
 
-def write_results(results, label, directory=None):
+def write_results(results, label, directory=None, mode="dev"):
     directory = Path(directory) if directory is not None else RESULTS_DIR
     directory.mkdir(parents=True, exist_ok=True)
     now = datetime.now(timezone.utc)
@@ -960,6 +1153,7 @@ def write_results(results, label, directory=None):
     document = {
         "generated": now.isoformat(),
         "target": label,
+        "mode": mode,
         "fault_count": len(results),
         "passed": sum(1 for r in results if r["outcome"] == "pass"),
         "results": results,
@@ -977,6 +1171,10 @@ def main(argv=None):
         help="host:port of the safety island (default: local dev stand-in)",
     )
     parser.add_argument(
+        "--only",
+        help="comma-separated fault IDs to run, e.g. F01,F05",
+    )
+    parser.add_argument(
         "--dry-list", action="store_true",
         help="print F01-F18 with expected outcomes and exit",
     )
@@ -986,8 +1184,19 @@ def main(argv=None):
         print(format_dry_list())
         return 0
 
+    selected_faults = FAULTS
+    if args.only:
+        wanted = [s.strip().upper() for s in args.only.split(",") if s.strip()]
+        known = {f.id for f in FAULTS}
+        unknown = [fid for fid in wanted if fid not in known]
+        if unknown:
+            parser.error(f"unknown fault id(s): {', '.join(unknown)}")
+        wanted_set = set(wanted)
+        selected_faults = [f for f in FAULTS if f.id in wanted_set]
+
     target = None
     if args.target in (None, "dev", "dev-stand-in"):
+        mode = "dev"
         target = FakeTarget()
         target.start()
         bridge = QnxBridge(
@@ -996,6 +1205,7 @@ def main(argv=None):
         )
         print(f"{DEV_BANNER} fault run (not QNX)", flush=True)
     else:
+        mode = "remote"
         host, _, port = args.target.partition(":")
         if not host or not port:
             parser.error("--target must be host:port")
@@ -1003,17 +1213,18 @@ def main(argv=None):
             target_host=host, target_port=int(port),
             bind_host="0.0.0.0", listen_port=47911,
         )
+        target = RemoteTarget(bridge)
 
     bridge.start()
     try:
-        results = run_faults(bridge, target=target)
+        results = run_faults(bridge, target=target, faults=selected_faults)
         label = read_target_label(bridge)
     finally:
         bridge.stop()
         if target is not None:
             target.stop()
 
-    path = write_results(results, label)
+    path = write_results(results, label, mode=mode)
     passed = sum(1 for r in results if r["outcome"] == "pass")
     print(f"{label}: {passed}/{len(results)} passed -> {path}")
     for result in results:
