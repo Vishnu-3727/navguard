@@ -82,3 +82,7 @@ In `qnx/telemetry/telemetry_rx.c` (`maybe_reset_session`), if no valid telemetry
 - **Untrusted:** Host UDP packets (telemetry, proposals, fault commands) and the `estimator` worker process (runs unprivileged as `uid 1000` with `PROCMGR_AID_CONNECTION` kept/locked for cross-uid `MsgSendPulse` to `supervisor`, and cannot bypass `/dev/navguard/control`).
 - **Trusted:** `safety_rm` (owns `/dev/navguard/control`, state machine, command gate, and `SCHED_FIFO` loop), `telemetry_rx` (after frame validation), and `supervisor` (process lifecycle and lockout authority).
 - **Write-path authorization:** `/dev/navguard/control` is created as `root:<worker gid>` with mode `0660` (default `gid 1000`, overridable via `safety_rm -g <gid>`) so the unprivileged worker can open and reconnect to the node after a `safety_rm` restart. Every state-changing command into the safety island—`safety_rm` `devctl` commands (`NG_DCMD_SET_*`, `NG_DCMD_OPERATOR_RESET`, `NG_DCMD_RESET_TIMING`), the `supervisor` IPC command channel, and the `estimator` fault-injection IPC channel—still requires an `euid == 0` caller (non-root callers are rejected with `EPERM`). The untrusted `estimator` (`uid 1000`) may only read state, send heartbeats, and write proposals, and all proposals remain subject to `ng_gate_check()`.
+
+## 8. Limitations
+
+- The remaining single point of failure is `supervisor` itself (a hardware watchdog via `wdtkick` or QNX High Availability Manager (HAM) would cover it; not implemented).

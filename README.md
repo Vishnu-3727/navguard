@@ -15,7 +15,7 @@ NavGuard places an independent safety island on QNX Neutrino 8.0 between the nav
 - **Untrusted input everywhere:** UDP telemetry frames are CRC32-checked, sequence-checked (RFC 1982 serial arithmetic), timestamp-freshness-checked, and range-checked before entering the safety state.
 - **Non-blocking periodic safety loop:** A `SCHED_FIFO` thread runs every 10 ms using absolute monotonic time (`clock_nanosleep(TIMER_ABSTIME)`), reading lock-free seqlock snapshots without ever blocking on the planner, disk logging, or network I/O.
 - **State-dependent command gate:** Proposals are checked for NaN/Inf, stale age (> 100 ms), attitude > 2x limit, and state-specific velocity/yaw/attitude envelopes (`NORMAL` vs `DEGRADED`).
-- **Supervised unprivileged worker:** A dedicated supervisor spawns and monitors the navigation estimator (which drops to UID/GID 1000 with restricted `procmgr_ability`), detects both process crashes and heartbeat hangs, enforces a bounded restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to leave lockout.
+- **Supervised unprivileged worker & safety monitor:** A dedicated supervisor spawns and monitors both `safety_rm` (respawn after 100 ms, cap 5 per 60 s, stall kill after 200 ms of unchanged `loop_seq`) and the navigation estimator (which drops to UID/GID 1000 with restricted `procmgr_ability`), detects both process crashes and heartbeat hangs, enforces a bounded worker restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to leave lockout.
 
 ## Why QNX 8.0
 
@@ -160,7 +160,7 @@ Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN
 
 ## Fault Scenarios (F01–F19)
 
-Latest on-target outcomes from [fault_run_qnx_pi5_run4.json](artifacts/target_tests/fault_run_qnx_pi5_run4.json) (18/18 passed after supervisor priority/spawn updates; [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json) and [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json) also 18/18 passed):
+Latest on-target outcomes from [fault_run_qnx_pi5_run5.json](artifacts/target_tests/fault_run_qnx_pi5_run5.json) (19/19 passed including `F19` `safety_rm_restart`; historical 18/18 runs in [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json), [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json), and [run4](artifacts/target_tests/fault_run_qnx_pi5_run4.json)):
 
 | ID | Scenario | Expected State / Action / Reason | On-Target Outcome |
 |---|---|---|---|
@@ -182,7 +182,7 @@ Latest on-target outcomes from [fault_run_qnx_pi5_run4.json](artifacts/target_te
 | `F16` | `bad_crc` | `ANY` / `REJECT` / `NG_E_CRC` | `pass` |
 | `F17` | `truncated_datagram` | `ANY` / `REJECT` / `NG_E_SHORT` | `pass` |
 | `F18` | `duplicate_proposal` | `NORMAL` / `REJECT` / `DUPLICATE` | `pass` |
-| `F19` | `safety_rm_restart` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pending` (new) |
+| `F19` | `safety_rm_restart` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pass` |
 
 ## Results
 
@@ -197,6 +197,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
   - `telemetry_loss`: `504.4 ms` p50 (`508.7 ms` max) in `baseline`; `504.0 ms` p50 (`509.6 ms` max) in `cpu_stress`.
   - `heartbeat_loss`: `256.0 ms` p50 (`256.0 ms` max) in `baseline`; `256.0 ms` p50 (`260.0 ms` max) in `cpu_stress`.
   - `worker_crash`: in `baseline`, `20/20` were detected via `WORKER_CRASH` (`8.0 ms` p50, `12.5 ms` max). Under equal-priority CPU load (`cpu_stress`), process teardown of the crashed worker runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `247.0 ms` p50, `259.9 ms` max); the safety island still reached `FAILSAFE` in every repetition.
+- **`safety_rm` crash/stall recovery (`F19` in [fault_run_qnx_pi5_run5.json](artifacts/target_tests/fault_run_qnx_pi5_run5.json)):** `supervisor` `SIGKILL`s `safety_rm`; new instance emitted `STATUS` after `252 ms` (target clock) and returned to `NORMAL` after `2231 ms`. A manual external `SIGKILL` of `safety_rm` was respawned in `101 ms` and `estimator` reconnected `10 ms` later.
 
 ## Limitations
 

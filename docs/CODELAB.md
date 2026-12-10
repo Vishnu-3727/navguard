@@ -306,19 +306,22 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 3. **Guided Experiment B — CPU Stress & Release Lateness Histogram:**
    Click **CPU Stress** in the dashboard (or run `/tmp/cpu_hog -t 4` on the target). Open the dashboard **Real-time** view and watch the **Release Lateness** histogram and **Deadline Misses** counter: `safety_loop_thread` runs at `SCHED_FIFO 50` above `cpu_hog` (`SCHED_RR 10`); in the recorded run, deadline misses were `0` and maximum release lateness was `857 us` (below the 1 ms system tick). Stop CPU stress before moving on.
 
+4. **Guided Experiment C — Crash the Safety Monitor (`safety_rm`):**
+   Trigger a `safety_rm` crash via `ngctl` or the dashboard **`SAFETY_RM CRASH`** button, or run `slay -s KILL safety_rm` as `root` on the target. Watch `slog2info` (`slog2info -b navguard_supervisor` and `slog2info -b navguard_estimator`) for `spawned safety_rm` and `reconnected`. Expected: `safety_rm` respawns, `estimator` reconnects, and the system returns to `NORMAL` within a few seconds with healthy telemetry.
+
 ---
 
 ## Step 7: Run the Remote Fault-Injection Suite & Generate Results (~10 minutes)
 
 1. **Stop the dashboard first (`Ctrl+C`)**—both `host.dashboard.server` and `host/tests/fault_runner.py` bind local UDP port `47911`.
 
-2. Run the 18-scenario fault suite against the QNX target:
+2. Run the 19-scenario fault suite against the QNX target:
 
    ```sh
    python -m host.tests.fault_runner --target <target-host>:47910
    ```
 
-   **What you should see:** All 18 scenarios (`F01`–`F18`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
+   **What you should see:** All 19 scenarios (`F01`–`F19`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
 
 3. Optionally collect fresh `baseline` and `cpu_stress` target-clock timing measurements (~2–3 minutes):
 
@@ -352,13 +355,13 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
 
 ## Success Checklist
 
-- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`18/18`) with no QNX hardware.
+- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`19/19`) with no QNX hardware.
 - [ ] `qcc -V` succeeds and `./qnx/build.sh --deploy <target-host>` builds 28 binaries and deploys 14 `aarch64le` binaries to `/tmp`.
 - [ ] All 7 on-target unit-test binaries pass (`0` failures) on the Pi 5.
 - [ ] `./run_target.sh start` starts `safety_rm`, `telemetry_rx`, `supervisor`, and `estimator` (`uid 1000`).
 - [ ] `ngctl -U 1000 telem 3 90 0` is rejected with `EPERM`.
 - [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; CPU stress records `0` deadline misses.
-- [ ] Remote `fault_runner.py` passes `18/18` and `make_results.py` generates `docs/RESULTS.md`.
+- [ ] Remote `fault_runner.py` passes `19/19` and `make_results.py` generates `docs/RESULTS.md`.
 
 ## Common Mistakes
 
