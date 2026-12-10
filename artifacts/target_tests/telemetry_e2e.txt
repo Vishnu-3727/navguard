@@ -1,0 +1,38 @@
+# Task 14 end-to-end, laptop host bridge -> Pi 5 telemetry_rx -> safety_rm, 2026-12-10
+## laptop (host/bridge/qnx_bridge.py driver)
+healthy 3s     state=NORMAL act=PASS reason=NONE vx=1.00 | state=NORMAL rx_ok=291 dup_rej=0 old_rej=0 stale_rej=0 crc_rej=0 range_rej=0 misses=0 telem_age_ms=16 hold_ms=1000
+replay x3      state=NORMAL act=HOLD reason=STALE_PROPOSAL vx=0.00 | state=NORMAL rx_ok=300 dup_rej=1 old_rej=0 stale_rej=0 crc_rej=0 range_rej=0 misses=0 telem_age_ms=80 hold_ms=1000
+stale x1       state=NORMAL act=HOLD reason=STALE_PROPOSAL vx=0.00 | state=NORMAL rx_ok=304 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=0 range_rej=0 misses=0 telem_age_ms=97 hold_ms=1000
+bad crc x1     state=NORMAL act=HOLD reason=STALE_PROPOSAL vx=0.00 | state=NORMAL rx_ok=309 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=1 range_rej=0 misses=0 telem_age_ms=112 hold_ms=1000
+range x1       state=NORMAL act=HOLD reason=STALE_PROPOSAL vx=0.00 | state=NORMAL rx_ok=312 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=1 range_rej=1 misses=0 telem_age_ms=129 hold_ms=1000
+overspeed      state=NORMAL act=CLAMP reason=SPEED vx=10.00 | state=NORMAL rx_ok=312 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=1 range_rej=1 misses=0 telem_age_ms=129 hold_ms=1000
+nan            state=NORMAL act=HOLD reason=NONFINITE vx=0.00 | state=NORMAL rx_ok=317 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=1 range_rej=1 misses=0 telem_age_ms=62 hold_ms=1000
+silence 1s     state=FAILSAFE act=HOLD reason=STATE vx=0.00 | state=FAILSAFE rx_ok=321 dup_rej=3 old_rej=0 stale_rej=1 crc_rej=1 range_rej=1 misses=0 telem_age_ms=1012 hold_ms=0
+decisions 248 statuses 50 decode_errors 0
+## target
+== timing
+ticks=1800 misses=0 last_exec_ns=148 max_exec_ns=1000 last_period_ns=10000241 min_period_ns=9997797 max_period_ns=10002352 max_lateness_ns=929648 p50_exec_ns=112 p99_exec_ns=314
+== faults
+count=4
+  INIT -> FAILSAFE reason=TELEM_STALE t_ns=1232034002537
+  FAILSAFE -> DEGRADED reason=NONE t_ns=1236344001852
+  DEGRADED -> NORMAL reason=NONE t_ns=1237364001796
+  NORMAL -> FAILSAFE reason=HB_STALE t_ns=1239774001981
+== sched
+     pid tid name                         prio STATE          Blocked                     
+  954399   1 ./safety_rm                   10r RECEIVE        1                           
+  954399   2 ./safety_rm                   50f NANOSLEEP                                  
+  954399   3 ./safety_rm                   10r NANOSLEEP                                  
+     pid tid name                         prio STATE          Blocked                     
+  954400   1 ./telemetry_rx                10r JOIN           2                           
+  954400   2 ./telemetry_rx                30f REPLY          147474                      
+== rm.log
+safety_rm: path=/dev/navguard/control prio=50 fallback=HOLD udp=peer
+transition INIT -> FAILSAFE reason=TELEM_STALE t_ns=1232034002537
+transition FAILSAFE -> DEGRADED reason=NONE t_ns=1236344001852
+transition DEGRADED -> NORMAL reason=NONE t_ns=1237364001796
+transition NORMAL -> FAILSAFE reason=HB_STALE t_ns=1239774001981
+== rx.log
+telemetry_rx: port=47910 prio=30 heartbeat=interim
+telemetry_rx: peer <lan>:47911
+Connection to <lan> closed.

@@ -88,11 +88,24 @@ typedef struct {
     uint32_t        telem_accepted;
 } output_slot_t;
 
+typedef struct {
+    ng_seqlock_t lock;
+    uint8_t      has_peer;
+    ng_rm_peer_t peer;
+} peer_slot_t;
+
+typedef struct {
+    ng_seqlock_t    lock;
+    ng_rm_rxstats_t stats;
+} rxstats_slot_t;
+
 static telem_slot_t    g_telem_slot;
 static hb_slot_t       g_hb_slot;
 static worker_slot_t   g_worker_slot;
 static proposal_slot_t g_prop_slot;
 static output_slot_t   g_out_slot;
+static peer_slot_t     g_peer_slot;
+static rxstats_slot_t  g_rxstats_slot;
 
 static atomic_int      g_stop = 0;
 static atomic_int      g_reset_req = 0;
@@ -105,6 +118,7 @@ static int             g_prio = 50;
 static int             g_udp_fd = -1;
 static struct sockaddr_in g_udp_dst;
 static int             g_udp_enabled = 0;
+static int             g_udp_fixed = 0;
 
 /* --- Helpers --- */
 
@@ -243,11 +257,17 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     max_exec_us = (unsigned long)(out->timing.max_exec_ns / 1000ull);
     t_us = (unsigned long long)(now_ns / 1000ull);
 
+    rxstats_slot_t rx;
+    memset(&rx, 0, sizeof rx);
+    if (!ng_seq_read(&g_rxstats_slot.lock, &rx, &g_rxstats_slot, sizeof rx))
+        memset(&rx, 0, sizeof rx);
+
     int n = snprintf(buf, cap,
         "target=qnx state=%s gps=%u conf=%u est=%u worker_alive=%u restarts=%u "
         "telem_age_ms=%llu hb_age_ms=%llu hold_ms=%lu prop_age_ms=%llu "
-        "loop_seq=%u prop_ok=%u prop_rej=%u telem_rx=%u transitions=%u "
-        "misses=%llu max_exec_us=%lu t_us=%llu\n",
+        "loop_seq=%u prop_ok=%u prop_rej=%u telem_rx=%u "
+        "rx_ok=%u dup_rej=%u old_rej=%u stale_rej=%u crc_rej=%u range_rej=%u "
+        "transitions=%u misses=%llu max_exec_us=%lu t_us=%llu\n",
         state_name(st.state),
         (unsigned)st.gps_quality, (unsigned)st.nav_confidence,
         (unsigned)st.estimator_health, st.worker_alive ? 1u : 0u,
@@ -255,7 +275,11 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         telem_age_ms, hb_age_ms, hold_ms, prop_age_ms,
         (unsigned)st.loop_seq,
         (unsigned)st.proposals_accepted, (unsigned)st.proposals_rejected,
-        (unsigned)st.telem_accepted, (unsigned)st.transitions,
+        (unsigned)st.telem_accepted,
+        (unsigned)rx.stats.rx_ok, (unsigned)rx.stats.dup_rej,
+        (unsigned)rx.stats.old_rej, (unsigned)rx.stats.stale_rej,
+        (unsigned)rx.stats.crc_rej, (unsigned)rx.stats.range_rej,
+        (unsigned)st.transitions,
         (unsigned long long)out->timing.misses, max_exec_us, t_us);
     if (n < 0)
         return 0;
@@ -479,6 +503,29 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         return EOK;
     }
 
+    case NG_DCMD_SET_PEER: {
+        if (msg->i.nbytes != sizeof(ng_rm_peer_t))
+            return EINVAL;
+        ng_rm_peer_t p;
+        memcpy(&p, data, sizeof p);
+        ng_seq_write_begin(&g_peer_slot.lock);
+        g_peer_slot.has_peer = 1u;
+        g_peer_slot.peer = p;
+        ng_seq_write_end(&g_peer_slot.lock);
+        return EOK;
+    }
+
+    case NG_DCMD_SET_RX_STATS: {
+        if (msg->i.nbytes != sizeof(ng_rm_rxstats_t))
+            return EINVAL;
+        ng_rm_rxstats_t rs;
+        memcpy(&rs, data, sizeof rs);
+        ng_seq_write_begin(&g_rxstats_slot.lock);
+        g_rxstats_slot.stats = rs;
+        ng_seq_write_end(&g_rxstats_slot.lock);
+        return EOK;
+    }
+
     case NG_DCMD_OPERATOR_RESET: {
         atomic_store(&g_reset_result, -1);
         atomic_store(&g_reset_req, 1);
@@ -680,6 +727,18 @@ static void *sender_thread(void *arg)
         nanosleep(&interval, NULL);
         tick_20ms++;
 
+        if (!g_udp_fixed) {
+            peer_slot_t ps;
+            if (ng_seq_read(&g_peer_slot.lock, &ps, &g_peer_slot, sizeof ps) &&
+                ps.has_peer) {
+                memset(&g_udp_dst, 0, sizeof g_udp_dst);
+                g_udp_dst.sin_family = AF_INET;
+                g_udp_dst.sin_addr.s_addr = ps.peer.ipv4_be;
+                g_udp_dst.sin_port = ps.peer.port_be;
+                g_udp_enabled = 1;
+            }
+        }
+
         if (!read_output_snapshot(&snap))
             continue;
 
@@ -827,12 +886,12 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
 
+    g_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (g_udp_fd < 0) {
+        perror("socket");
+        return 1;
+    }
     if (host != NULL) {
-        g_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
-        if (g_udp_fd < 0) {
-            perror("socket");
-            return 1;
-        }
         memset(&g_udp_dst, 0, sizeof g_udp_dst);
         g_udp_dst.sin_family = AF_INET;
         g_udp_dst.sin_port = htons(port);
@@ -841,6 +900,7 @@ int main(int argc, char **argv)
             close(g_udp_fd);
             return 1;
         }
+        g_udp_fixed = 1;
         g_udp_enabled = 1;
     }
 
@@ -850,6 +910,8 @@ int main(int argc, char **argv)
     ng_seq_init(&g_worker_slot.lock);
     ng_seq_init(&g_prop_slot.lock);
     ng_seq_init(&g_out_slot.lock);
+    ng_seq_init(&g_peer_slot.lock);
+    ng_seq_init(&g_rxstats_slot.lock);
     g_worker_slot.alive = 1u;
 
     if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
@@ -927,11 +989,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (g_udp_enabled) {
+    if (g_udp_fixed) {
         printf("safety_rm: path=%s prio=%d fallback=%s udp=%s:%u\n",
                NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback), host, (unsigned)port);
     } else {
-        printf("safety_rm: path=%s prio=%d fallback=%s udp=disabled\n",
+        printf("safety_rm: path=%s prio=%d fallback=%s udp=peer\n",
                NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback));
     }
     fflush(stdout);

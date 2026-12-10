@@ -78,6 +78,9 @@ Any other type value is rejected with `NG_E_TYPE`.
   based (see §7).
 - Telemetry/proposals share port 47910 and are distinguished by `msg_type`; the header
   must therefore be validated before the payload is dispatched.
+- On the target, `telemetry_rx` owns UDP 47910 and forwards to `safety_rm` over
+  `/dev/navguard/control`; `safety_rm` sends `DECISION` and `STATUS` to the
+  source address of the latest valid frame unless started with `-H`.
 
 ## 6. Payload sizes
 
@@ -111,6 +114,12 @@ A STATUS payload is a single line of space-separated `key=value` pairs (under 51
 | `prop_ok` | Accepted proposals (`PASS` or `CLAMP`) |
 | `prop_rej` | Rejected/held proposals |
 | `telem_rx` | Accepted telemetry packets |
+| `rx_ok` | Accepted frames at telemetry ingress |
+| `dup_rej` | Duplicate-sequence frames rejected |
+| `old_rej` | Out-of-order (old-sequence) frames rejected |
+| `stale_rej` | Stale-timestamp telemetry frames rejected |
+| `crc_rej` | Frames rejected for CRC32 mismatch |
+| `range_rej` | Telemetry frames rejected for out-of-range or non-finite fields |
 | `transitions` | Total state transitions |
 | `misses` | Safety loop deadline misses |
 | `max_exec_us` | Maximum safety loop execution time in microseconds |

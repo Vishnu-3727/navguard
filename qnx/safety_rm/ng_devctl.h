@@ -66,6 +66,23 @@ typedef struct {
     uint32_t p99_exec_ns;
 } ng_rm_timing_t;
 
+typedef struct {
+    uint32_t ipv4_be;
+    uint16_t port_be;
+    uint16_t pad;
+} ng_rm_peer_t;
+
+typedef struct {
+    uint32_t rx_ok;
+    uint32_t dup_rej;
+    uint32_t old_rej;
+    uint32_t stale_rej;
+    uint32_t crc_rej;
+    uint32_t bad_rej;
+    uint32_t range_rej;
+    uint32_t fault_rx;
+} ng_rm_rxstats_t;
+
 #ifdef __QNX__
 #define NG_DCMD_GET_STATUS     __DIOF(_DCMD_MISC, 0x40, ng_rm_status_t)
 #define NG_DCMD_GET_DECISION   __DIOF(_DCMD_MISC, 0x41, ng_decision_t)
@@ -75,6 +92,8 @@ typedef struct {
 #define NG_DCMD_HEARTBEAT      __DION(_DCMD_MISC, 0x45)
 #define NG_DCMD_SET_WORKER     __DIOT(_DCMD_MISC, 0x46, ng_rm_worker_t)
 #define NG_DCMD_OPERATOR_RESET __DION(_DCMD_MISC, 0x47)
+#define NG_DCMD_SET_PEER       __DIOT(_DCMD_MISC, 0x48, ng_rm_peer_t)
+#define NG_DCMD_SET_RX_STATS   __DIOT(_DCMD_MISC, 0x49, ng_rm_rxstats_t)
 #endif
 
 #endif /* NG_DEVCTL_H */

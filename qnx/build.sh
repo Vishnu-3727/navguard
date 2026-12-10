@@ -53,6 +53,10 @@ for ARCH in aarch64le x86_64; do
     echo "build/qnx/safety_rm_$ARCH"
     count=$((count + 1))
 
+    qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/telemetry -Iqnx/safety_rm qnx/common/ng_crc32.c qnx/common/ng_protocol.c qnx/telemetry/packet_validation.c qnx/telemetry/telemetry_rx.c -o build/qnx/telemetry_rx_$ARCH -lm -lslog2 -lsocket
+    echo "build/qnx/telemetry_rx_$ARCH"
+    count=$((count + 1))
+
     qcc -Vgcc_nto$ARCH -std=c11 -Wall -Wextra -Werror -O2 -Iqnx/common -Iqnx/safety_rm qnx/tools/ngctl.c -o build/qnx/ngctl_$ARCH
     echo "build/qnx/ngctl_$ARCH"
     count=$((count + 1))
