@@ -151,9 +151,9 @@ class BridgeCase(unittest.TestCase):
 
     def test_fault_runner_labels_from_status(self):
         results = fault_runner.run_faults(self.bridge, self.target)
-        self.assertEqual(len(results), 20)
+        self.assertEqual(len(results), 21)
         ids = [r["id"] for r in results]
-        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 21)])
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 22)])
         counter_ids = {"F08", "F09", "F10", "F15", "F16", "F17", "F18"}
         for result in results:
             self.assertEqual(result["target"], "dev-stand-in")
@@ -166,7 +166,7 @@ class BridgeCase(unittest.TestCase):
             else:
                 self.assertIsInstance(result["detect_ms"], float)
         by_id = {r["id"]: r for r in results}
-        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19", "F20"):
+        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19", "F20", "F21"):
             self.assertEqual(by_id[fault_id]["outcome"], "pass", fault_id)
         self.assertEqual(
             [r["id"] for r in results if r["outcome"] == "pass"], ids
@@ -201,6 +201,64 @@ class BridgeCase(unittest.TestCase):
         self.assertIsInstance(res.get("first_healthy_status_ms"), float)
         self.assertGreaterEqual(res["first_healthy_status_ms"], 600.0)
         self.assertLessEqual(res["recovery_ms"], 6000.0)
+
+    def test_f21_safety_rm_stall_passes_on_stand_in(self):
+        self.assertIn("safety_rm_stall", ngproto.FAULT_WORDS)
+        f21 = [f for f in fault_runner.FAULTS if f.id == "F21"]
+        self.assertEqual(len(f21), 1)
+        results = fault_runner.run_faults(self.bridge, self.target, faults=f21)
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res["id"], "F21")
+        self.assertEqual(res["outcome"], "pass", res)
+        self.assertEqual(res["observed"]["state"], "NORMAL")
+        self.assertEqual(res["observed"]["reason"], "NONE")
+        self.assertTrue(res["recovery"]["ok"], res["recovery"])
+        self.assertLessEqual(res["recovery_ms"], 6000.0)
+        self.assertIsInstance(res.get("stall_to_new_instance_ms"), float)
+        self.assertGreaterEqual(res["stall_to_new_instance_ms"], 250.0)
+
+    def test_safety_rm_stall_stand_in_silence_then_init_loop_seq_zero(self):
+        import time
+
+        self.warm()
+        s_before = len(self.bridge.statuses)
+        self.t_us += 100_000
+        self.bridge.send_fault("safety_rm_stall", t_us=self.t_us)
+
+        # STATUS must stay silent while safety_rm is stalled (300 ms).
+        for _ in range(3):
+            time.sleep(0.04)
+            self.t_us += 100_000
+            self.bridge.send_telemetry(
+                Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                          flight_mode=ngproto.MODE_MISSION),
+                t_us=self.t_us,
+            )
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+        self.assertEqual(len(self.bridge.statuses), s_before)
+
+        # After 300 ms, a new instance resumes at INIT with loop_seq=0.
+        time.sleep(0.25)
+        self.t_us += 100_000
+        self.bridge.send_telemetry(
+            Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,
+                      flight_mode=ngproto.MODE_MISSION),
+            t_us=self.t_us,
+        )
+        self.bridge.send_proposal(Proposal(vx=1.0), t_us=self.t_us)
+        # A new instance is recognised by loop_seq=0; like safety_rm it may
+        # already have left INIT (no heartbeat yet) in its first tick.
+        status = self.bridge.wait_status(
+            lambda s: " loop_seq=0 " in s + " ",
+            timeout=TIMEOUT,
+            start=s_before,
+        )
+        self.assertIsNotNone(status, "expected restarted STATUS with loop_seq=0")
+
+        # Healthy ticks bring the state back to NORMAL.
+        self.warm(require_normal=True)
+        self.assertEqual(self.target.state, ST_NORMAL)
 
     def test_estimator_startup_hang_stand_in_hb_stale_kill_and_respawn(self):
         self.warm()
@@ -317,13 +375,14 @@ class BridgeCase(unittest.TestCase):
         with self.assertRaises(SystemExit):
             fault_runner.main(["--dry-list", "--label", "lies"])
 
-    def test_dry_list_prints_f01_to_f20(self):
+    def test_dry_list_prints_f01_to_f21(self):
         text = fault_runner.format_dry_list()
-        for i in range(1, 21):
+        for i in range(1, 22):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
         self.assertIn("SIGKILLs safety_rm", text)
         self.assertIn("hung worker fails heartbeat", text)
+        self.assertIn("safety_rm SIGSTOPped", text)
 
     def test_concurrent_send_proposal_unique_seqs(self):
         barrier = threading.Barrier(2)

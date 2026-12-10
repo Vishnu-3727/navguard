@@ -49,6 +49,7 @@ FAULT_SPECS = (
     ("worker_restart", "F14", "wkr restart"),
     ("safety_rm_crash", "F19", "safety_rm crash"),
     ("estimator_startup_hang", "F20", "wkr hang"),
+    ("safety_rm_stall", "F21", "safety_rm stall"),
 )
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
@@ -68,6 +69,7 @@ FAULT_TIMEOUTS = {
     "worker_restart": (2.5, 6.5),
     "safety_rm_crash": (3.0, 6.5),
     "estimator_startup_hang": (2.5, 7.0),
+    "safety_rm_stall": (3.0, 6.5),
 }
 
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
@@ -430,7 +432,14 @@ class FlightLoop:
             if not frame:
                 raise RuntimeError("failed to send extreme proposal")
             entry["stages"]["injected"] = "reached"
-        elif name in ("estimator_freeze", "estimator_crash", "worker_restart", "safety_rm_crash", "estimator_startup_hang"):
+        elif name in (
+            "estimator_freeze",
+            "estimator_crash",
+            "worker_restart",
+            "safety_rm_crash",
+            "estimator_startup_hang",
+            "safety_rm_stall",
+        ):
             frame = self.bridge.send_fault(name)
             if not frame:
                 raise RuntimeError(f"failed to send {name} frame")
@@ -1122,7 +1131,7 @@ class FlightLoop:
                 "state=FAILSAFE" in s or "state=RECOVERY_LOCKOUT" in s
                 for s in new_stats
             )
-        if name == "safety_rm_crash":
+        if name in ("safety_rm_crash", "safety_rm_stall"):
             seq_start = (ctx or {}).get("loop_seq_start")
             for s in new_stats:
                 fields = _parse_status_fields(s)
@@ -1142,7 +1151,7 @@ class FlightLoop:
             ):
                 return len(new_decs)
             return None
-        if name == "safety_rm_crash":
+        if name in ("safety_rm_crash", "safety_rm_stall"):
             seq_start = (ctx or {}).get("loop_seq_start")
             for i, d in enumerate(new_decs):
                 if d.state == ST_INIT:

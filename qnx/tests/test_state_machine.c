@@ -211,6 +211,42 @@ static void test_failsafe_recovery_hold(void)
     NG_CHECK(tr.to == NG_ST_DEGRADED);
 }
 
+/*
+ * A4 gap audit finding 8: documents current behaviour (no code change).
+ * FAILSAFE recovery uses ng_hold_ok(..., 1, ...) so GPS/confidence are not
+ * required to leave FAILSAFE; it promotes to DEGRADED only and stays DEGRADED
+ * (never NORMAL) while GPS remains degraded.
+ */
+static void test_failsafe_recovery_ignores_gps_confidence(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.telem_age_ns = NG_TELEM_STALE_NS + 1u;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1000), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+
+    health_healthy(&h);
+    h.gps_quality = 30u; /* degraded, but telem/hb/estimator/worker fresh */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1000), &tr) == 0); /* hold starts */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1999), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(2000), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_DEGRADED);
+    NG_CHECK(tr.from == NG_ST_FAILSAFE);
+    NG_CHECK(tr.to == NG_ST_DEGRADED);
+
+    /* Stays DEGRADED (never NORMAL) while GPS remains below the healthy floor. */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(3000), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_DEGRADED);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(4000), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_DEGRADED);
+}
+
 /* Review Focus 5: one bad cycle inside the hold restarts the timer. */
 static void test_failsafe_flicker_restarts_hold(void)
 {
@@ -251,6 +287,24 @@ static void test_restarts_force_lockout(void)
     drive_to_normal(&sm);
     health_healthy(&h);
     h.restarts_in_window = NG_MAX_RESTARTS;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+    NG_CHECK(tr.from == NG_ST_NORMAL);
+    NG_CHECK(tr.to == NG_ST_LOCKOUT);
+    NG_CHECK(tr.reason == NG_R_LOCKOUT);
+}
+
+/* A4 gap audit finding 2: lockout precedence over a simultaneous failsafe trigger. */
+static void test_lockout_precedence_over_failsafe(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.restarts_in_window = NG_MAX_RESTARTS;
+    h.telem_age_ns = NG_TELEM_STALE_NS + 1u; /* simultaneous failsafe trigger */
     NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
     NG_CHECK(sm.state == NG_ST_LOCKOUT);
     NG_CHECK(tr.from == NG_ST_NORMAL);
@@ -396,8 +450,10 @@ int main(void)
     test_gps_and_confidence_degrade();
     test_degraded_recovers_to_normal_after_hold();
     test_failsafe_recovery_hold();
+    test_failsafe_recovery_ignores_gps_confidence();
     test_failsafe_flicker_restarts_hold();
     test_restarts_force_lockout();
+    test_lockout_precedence_over_failsafe();
     test_lockout_ignores_healthy();
     test_operator_reset();
     test_operator_reset_refuses_max_restarts();

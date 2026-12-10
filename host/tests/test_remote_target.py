@@ -93,6 +93,14 @@ class RemoteTargetTests(unittest.TestCase):
         rt.refresh()
         self.assertEqual(rt.transition_count, 2)
 
+        # Restarted safety_rm resets n=1 at a newer t_us; must not be deduped.
+        bridge.statuses.append(
+            "event=transition n=1 from=INIT to=NORMAL reason=NONE t_us=5000"
+        )
+        rt.refresh()
+        self.assertEqual(rt.transition_count, 3)
+        self.assertEqual(rt.transitions[-1].t_ns, 5_000_000)
+
     def test_malformed_text_ignored(self):
         bridge = _FakeBridge(
             [

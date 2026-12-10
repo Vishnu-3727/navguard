@@ -688,6 +688,9 @@ static void *rx_thread(void *arg)
             } else if (strcmp(word, "safety_rm_crash") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_RM_CRASH;
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_RM_CRASH, word);
+            } else if (strcmp(word, "safety_rm_stall") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_RM_STALL;
+                send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_RM_STALL, word);
             } else if (strcmp(word, "cpu_stress_on") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_CPU_STRESS_ON;
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_ON, word);

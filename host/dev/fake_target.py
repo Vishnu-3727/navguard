@@ -401,6 +401,32 @@ class FakeTarget:
                 self._record_transition(transition)
             return transition
 
+    def _restart_rm(self, down_s):
+        self._rm_down_until_mono = time.monotonic() + down_s
+        self.sm = SafetyStateMachine()
+        self._decision_seq = 0
+        self._status_seq = 0
+        self._sent_first_status = False
+        self._last_status_us = None
+        self.last_telem_us = None
+        self.last_proposal_us = None
+        self._last_proposal = None
+        self._last_telem_rx_mono = None
+        self._last_prop_rx_mono = None
+        self._telem_last_seq = None
+        self._prop_last_seq = None
+        self.last_now_us = 0
+        self._gps = 0
+        self._conf = 0
+        self._est = EST_OK
+        self.worker_alive = True
+        self.restarts_in_window = 0
+        self._pending_restarts = 0
+        self._frozen_until_us = None
+        self._crash_until_us = None
+        self._hang_kill_us = None
+        self._hang_respawn_us = None
+
     # ------------------------------------------------------------------
     # Receive loop
     # ------------------------------------------------------------------
@@ -639,26 +665,9 @@ class FakeTarget:
                 self._send_status(t_us, addr)
                 self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
         elif cmd == "safety_rm_crash":
-            self._rm_down_until_mono = time.monotonic() + 0.150
-            self.sm = SafetyStateMachine()
-            self._decision_seq = 0
-            self._status_seq = 0
-            self._sent_first_status = False
-            self._last_status_us = None
-            self.last_telem_us = None
-            self.last_proposal_us = None
-            self._last_proposal = None
-            self._last_telem_rx_mono = None
-            self._last_prop_rx_mono = None
-            self._telem_last_seq = None
-            self._prop_last_seq = None
-            self.worker_alive = True
-            self.restarts_in_window = 0
-            self._pending_restarts = 0
-            self._frozen_until_us = None
-            self._crash_until_us = None
-            self._hang_kill_us = None
-            self._hang_respawn_us = None
+            self._restart_rm(0.150)
+        elif cmd == "safety_rm_stall":
+            self._restart_rm(0.300)
         elif cmd in ("cpu_stress_on", "cpu_stress_off"):
             pass
 

@@ -24,6 +24,7 @@ EXPECTED_FAULT_CODES = [
     ("worker_restart", "F14"),
     ("safety_rm_crash", "F19"),
     ("estimator_startup_hang", "F20"),
+    ("safety_rm_stall", "F21"),
 ]
 
 REQUIRED_KEYS = (
@@ -280,6 +281,48 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(
             saw_worker_dead,
             "snapshot did not show recovery.worker_alive false within 3 s",
+        )
+
+    def test_safety_rm_stall_fault_reaches_response_and_recovers(self):
+        self._wait_normal_snapshot(timeout=3.0)
+
+        req = urllib.request.Request(
+            f"{self.base_url}/fault/safety_rm_stall",
+            data=b"",
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            self.assertEqual(resp.status, 200)
+
+        deadline = time.monotonic() + 5.0
+        recovered = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=5.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                stages = snap.get("faults", {}).get("safety_rm_stall", {}).get("stages", {})
+                if (
+                    stages.get("detected") == "reached"
+                    and stages.get("response") == "reached"
+                    and stages.get("recovery") == "reached"
+                ):
+                    recovered = True
+                    break
+        finally:
+            conn.close()
+
+        self.assertTrue(
+            recovered,
+            "safety_rm_stall did not reach detected/response/recovery within 5 s",
         )
 
     def test_unknown_fault_returns_404(self):

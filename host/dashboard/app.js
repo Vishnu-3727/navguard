@@ -31,6 +31,7 @@
     "worker_restart",
     "safety_rm_crash",
     "estimator_startup_hang",
+    "safety_rm_stall",
   ];
 
   const FAULT_CODES = {
@@ -46,6 +47,7 @@
     worker_restart: "F14",
     safety_rm_crash: "F19",
     estimator_startup_hang: "F20",
+    safety_rm_stall: "F21",
   };
 
   const FAULT_LABELS = {
@@ -61,6 +63,7 @@
     worker_restart: "wkr restart",
     safety_rm_crash: "safety_rm crash",
     estimator_startup_hang: "wkr hang",
+    safety_rm_stall: "safety_rm stall",
   };
 
   const STATE_CLASS = {

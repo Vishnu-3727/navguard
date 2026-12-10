@@ -1,0 +1,16 @@
+On-target access-control and CPU-pinning check, QNX 8.0 / Raspberry Pi 5, 2026-12-10 (scripts/target_authz_test.sh run as root; uid 1000 cases use ngctl -U 1000).
+safety_rm threads: tid 2 = 10 ms safety loop (FIFO 50, pinned to cpu 3), tid 3 = UDP sender (FIFO 25).
+
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le
+     pid tid name                         prio STATE          Blocked                     
+27918374   1 tmp/safety_rm                 22f RECEIVE        1                           
+27918374   2 tmp/safety_rm                 50f NANOSLEEP                                  
+27918374   3 tmp/safety_rm                 25f NANOSLEEP                                  
+Jan 01 13:29:36.932    navguard_safety_rm.27918374               safety*     0  safety_loop pinned to cpu=3 (num_cpu=4, prev_mask=0xf)
+PASS uid1000_reset_eperm
+PASS uid1000_timing_reset_eperm
+PASS uid1000_telem_eperm
+PASS uid1000_worker_eperm
+PASS uid1000_hb_eperm
+PASS root_reset_accepted
+exit=0

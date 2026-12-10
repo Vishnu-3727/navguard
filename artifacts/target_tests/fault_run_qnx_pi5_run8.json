@@ -1,0 +1,667 @@
+{
+  "generated": "2026-12-10T15:06:11.874410+00:00",
+  "target": "qnx",
+  "mode": "remote",
+  "fault_count": 21,
+  "passed": 21,
+  "results": [
+    {
+      "id": "F01",
+      "name": "gps_degradation",
+      "injection": "gps_quality drops to 40",
+      "expected": {
+        "state": "DEGRADED",
+        "action": "PASS|CLAMP",
+        "reason": "GPS",
+        "timeout_s": 2.0,
+        "recovery": "degraded"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "DEGRADED",
+        "action": "PASS",
+        "reason": "GPS",
+        "detail": "transition=NORMAL->DEGRADED/GPS decision=DEGRADED/PASS/NONE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=22 ms (host-observed) recovery=reached NORMAL after 1040 ms healthy"
+      },
+      "detect_ms": 22.297,
+      "recovery": {
+        "required": "DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 1040.0,
+        "path": [
+          "NORMAL"
+        ],
+        "detail": "reached NORMAL after 1040 ms healthy"
+      },
+      "recovery_ms": 1040.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F02",
+      "name": "telemetry_timeout",
+      "injection": "host stops telemetry for 600 ms",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "TELEM_STALE",
+        "timeout_s": 2.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "TELEM_STALE",
+        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=601 ms (host-observed) recovery=DEGRADED after 1140 ms, NORMAL after a further 1020 ms"
+      },
+      "detect_ms": 600.8219,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2160.0,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1140 ms, NORMAL after a further 1020 ms"
+      },
+      "recovery_ms": 2160.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F03",
+      "name": "estimator_heartbeat_timeout",
+      "injection": "worker heartbeat stops for 300 ms",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "HB_STALE",
+        "timeout_s": 2.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "HB_STALE",
+        "detail": "transition=NORMAL->FAILSAFE/HB_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=255 ms (host-observed) recovery=DEGRADED after 1440 ms, NORMAL after a further 1010 ms"
+      },
+      "detect_ms": 254.9937,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2450.0,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1440 ms, NORMAL after a further 1010 ms"
+      },
+      "recovery_ms": 2450.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F04",
+      "name": "estimator_crash",
+      "injection": "worker reported dead",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "WORKER_CRASH",
+        "timeout_s": 2.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "WORKER_CRASH",
+        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=22 ms (host-observed) recovery=DEGRADED after 1260 ms, NORMAL after a further 1020 ms"
+      },
+      "detect_ms": 22.0199,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2279.999,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1260 ms, NORMAL after a further 1020 ms"
+      },
+      "recovery_ms": 2279.999,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F05",
+      "name": "nan_command",
+      "injection": "NaN vz in a proposal",
+      "expected": {
+        "state": "NORMAL",
+        "action": "HOLD",
+        "reason": "NONFINITE",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "decision",
+      "observed": {
+        "state": "NORMAL",
+        "action": "HOLD",
+        "reason": "NONFINITE",
+        "detail": "decision=NORMAL/HOLD/NONFINITE source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=43 ms (host-observed) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": 43.1374,
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F06",
+      "name": "infinity_command",
+      "injection": "+Inf vx in a proposal",
+      "expected": {
+        "state": "NORMAL",
+        "action": "HOLD",
+        "reason": "NONFINITE",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "decision",
+      "observed": {
+        "state": "NORMAL",
+        "action": "HOLD",
+        "reason": "NONFINITE",
+        "detail": "decision=NORMAL/HOLD/NONFINITE source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=22 ms (host-observed) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": 21.6976,
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F07",
+      "name": "extreme_velocity",
+      "injection": "50 m/s horizontal proposal",
+      "expected": {
+        "state": "NORMAL",
+        "action": "CLAMP",
+        "reason": "SPEED",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "decision",
+      "observed": {
+        "state": "NORMAL",
+        "action": "CLAMP",
+        "reason": "SPEED",
+        "detail": "decision=NORMAL/CLAMP/SPEED source=qnx-estimator state_ok=True action_ok=True reason_ok=True extra_ok=True detect=42 ms (host-observed) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": 42.4689,
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F08",
+      "name": "duplicate_telemetry",
+      "injection": "same telemetry seq twice",
+      "expected": {
+        "state": "NORMAL",
+        "action": "REJECT",
+        "reason": "DUPLICATE",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "DUPLICATE",
+        "detail": "duplicate_rejected 0 -> 1 detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F09",
+      "name": "out_of_order_telemetry",
+      "injection": "telemetry n+2 then n+1",
+      "expected": {
+        "state": "NORMAL",
+        "action": "REJECT",
+        "reason": "OLD",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "OLD",
+        "detail": "old_rejected 0 -> 1 detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F10",
+      "name": "stale_telemetry",
+      "injection": "newer seq, sender t_us 600 ms older",
+      "expected": {
+        "state": "NORMAL",
+        "action": "REJECT",
+        "reason": "STALE",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "STALE",
+        "detail": "stale_rejected 0 -> 1 detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F11",
+      "name": "udp_link_interruption",
+      "injection": "host sends nothing for 1000 ms",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "TELEM_STALE",
+        "timeout_s": 2.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "TELEM_STALE",
+        "detail": "transition=NORMAL->FAILSAFE/TELEM_STALE decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=1001 ms (host-observed) recovery=DEGRADED after 1520 ms, NORMAL after a further 1020 ms"
+      },
+      "detect_ms": 1000.9927,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2540.0,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1520 ms, NORMAL after a further 1020 ms"
+      },
+      "recovery_ms": 2540.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F12",
+      "name": "repeated_worker_crashes",
+      "injection": "3 crashes inside the window",
+      "expected": {
+        "state": "RECOVERY_LOCKOUT",
+        "action": "HOLD",
+        "reason": "LOCKOUT",
+        "timeout_s": 4.0,
+        "recovery": "operator"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "RECOVERY_LOCKOUT",
+        "action": "HOLD",
+        "reason": "LOCKOUT",
+        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT state_ok=True action_ok=True reason_ok=True extra_ok=True detect=862 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms"
+      },
+      "detect_ms": 862.4607,
+      "recovery": {
+        "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2020.0,
+        "path": [
+          "FAILSAFE",
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1010 ms, NORMAL after a further 1010 ms",
+        "operator_reset": true
+      },
+      "recovery_ms": 2020.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F13",
+      "name": "recovery_lockout",
+      "injection": "3000 ms healthy while locked out",
+      "expected": {
+        "state": "RECOVERY_LOCKOUT",
+        "action": "HOLD",
+        "reason": "LOCKOUT",
+        "timeout_s": 6.0,
+        "recovery": "operator"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "RECOVERY_LOCKOUT",
+        "action": "HOLD",
+        "reason": "LOCKOUT",
+        "detail": "transition=FAILSAFE->RECOVERY_LOCKOUT/LOCKOUT decision=RECOVERY_LOCKOUT/HOLD/LOCKOUT lockout_held=True for 3000 ms healthy state_ok=True action_ok=True reason_ok=True extra_ok=True detect=863 ms (host-observed) recovery=operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1000 ms, NORMAL after a further 1010 ms"
+      },
+      "detect_ms": 863.1208,
+      "recovery": {
+        "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2010.0,
+        "path": [
+          "FAILSAFE",
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "operator reset -> FAILSAFE/OPERATOR (attempts=1); DEGRADED after 1000 ms, NORMAL after a further 1010 ms",
+        "operator_reset": true
+      },
+      "recovery_ms": 2010.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F14",
+      "name": "worker_restart",
+      "injection": "one crash, worker alive again",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "WORKER_CRASH",
+        "timeout_s": 4.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "WORKER_CRASH",
+        "detail": "transition=NORMAL->FAILSAFE/WORKER_CRASH decision=FAILSAFE/HOLD/STATE state_ok=True action_ok=True reason_ok=True extra_ok=True detect=27 ms (host-observed) recovery=DEGRADED after 1220 ms, NORMAL after a further 1020 ms"
+      },
+      "detect_ms": 27.2558,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2240.0,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1220 ms, NORMAL after a further 1020 ms"
+      },
+      "recovery_ms": 2240.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F15",
+      "name": "invalid_protocol_version",
+      "injection": "frame version set to 2",
+      "expected": {
+        "state": "ANY",
+        "action": "REJECT",
+        "reason": "NG_E_VERSION",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "NG_E_VERSION",
+        "detail": "rejected_frames 0 -> 1 last_reject=NG_E_VERSION detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F16",
+      "name": "bad_crc",
+      "injection": "one CRC byte flipped",
+      "expected": {
+        "state": "ANY",
+        "action": "REJECT",
+        "reason": "NG_E_CRC",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "NG_E_CRC",
+        "detail": "rejected_frames 1 -> 2 last_reject=NG_E_CRC detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F17",
+      "name": "truncated_datagram",
+      "injection": "10-byte datagram",
+      "expected": {
+        "state": "ANY",
+        "action": "REJECT",
+        "reason": "NG_E_SHORT",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "NG_E_SHORT",
+        "detail": "rejected_frames 2 -> 3 last_reject=NG_E_SHORT detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F18",
+      "name": "duplicate_proposal",
+      "injection": "same proposal seq twice",
+      "expected": {
+        "state": "NORMAL",
+        "action": "REJECT",
+        "reason": "DUPLICATE",
+        "timeout_s": 2.0,
+        "recovery": "unchanged"
+      },
+      "reason_source": "counter",
+      "observed": {
+        "state": "REJECTED",
+        "action": "REJECT",
+        "reason": "DUPLICATE",
+        "detail": "duplicate_rejected 1 -> 2 detect=n/a (counter) recovery=state=NORMAL transitions=0"
+      },
+      "detect_ms": "n/a (counter)",
+      "recovery": {
+        "required": "no state change",
+        "ok": true,
+        "recovery_ms": 0.0,
+        "detail": "state=NORMAL transitions=0"
+      },
+      "recovery_ms": 0.0,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F19",
+      "name": "safety_rm_restart",
+      "injection": "supervisor SIGKILLs safety_rm",
+      "expected": {
+        "state": "NORMAL",
+        "action": "PASS|CLAMP",
+        "reason": "NONE",
+        "timeout_s": 6.0,
+        "recovery": "restart"
+      },
+      "reason_source": "restart",
+      "observed": {
+        "state": "NORMAL",
+        "action": "PASS",
+        "reason": "NONE",
+        "detail": "loop_seq=6646->10 restart=226 ms (target-clock) normal=2233 ms detect=226 ms (host-observed) recovery=loop_seq=6646->10 restart=226 ms (target-clock) normal=2233 ms"
+      },
+      "detect_ms": 225.614,
+      "recovery": {
+        "required": "new instance -> INIT -> NORMAL within 6 s",
+        "ok": true,
+        "recovery_ms": 2233.370100002503,
+        "path": [
+          "INIT",
+          "NORMAL"
+        ],
+        "detail": "loop_seq=6646->10 restart=226 ms (target-clock) normal=2233 ms"
+      },
+      "recovery_ms": 2233.370100002503,
+      "outcome": "pass",
+      "target": "qnx"
+    },
+    {
+      "id": "F20",
+      "name": "worker_hang_restart",
+      "injection": "hung worker fails heartbeat; supervisor kills and respawns",
+      "expected": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "HB_STALE",
+        "timeout_s": 6.0,
+        "recovery": "failsafe"
+      },
+      "reason_source": "transition",
+      "observed": {
+        "state": "FAILSAFE",
+        "action": "HOLD",
+        "reason": "HB_STALE",
+        "detail": "transition=NORMAL->FAILSAFE/HB_STALE decision=FAILSAFE/HOLD/STATE restarts=0->1 first_healthy_status=731.3 ms (target-clock) state_ok=True action_ok=True reason_ok=True extra_ok=True detect=253 ms (host-observed) recovery=DEGRADED after 1450 ms, NORMAL after a further 1020 ms"
+      },
+      "detect_ms": 252.7661,
+      "recovery": {
+        "required": "FAILSAFE -> DEGRADED -> NORMAL",
+        "ok": true,
+        "recovery_ms": 2470.0,
+        "path": [
+          "DEGRADED",
+          "NORMAL"
+        ],
+        "detail": "DEGRADED after 1450 ms, NORMAL after a further 1020 ms"
+      },
+      "recovery_ms": 2470.0,
+      "outcome": "pass",
+      "target": "qnx",
+      "first_healthy_status_ms": 731.262
+    },
+    {
+      "id": "F21",
+      "name": "safety_rm_stall",
+      "injection": "safety_rm SIGSTOPped; supervisor stall check kills and respawns",
+      "expected": {
+        "state": "NORMAL",
+        "action": "PASS|CLAMP",
+        "reason": "NONE",
+        "timeout_s": 6.0,
+        "recovery": "restart"
+      },
+      "reason_source": "restart",
+      "observed": {
+        "state": "NORMAL",
+        "action": "PASS",
+        "reason": "NONE",
+        "detail": "loop_seq=629->10 status_gap=378 ms stall_to_new=496 ms (target-clock) normal=2531 ms detect=496 ms (host-observed) recovery=loop_seq=629->10 status_gap=378 ms stall_to_new=496 ms (target-clock) normal=2531 ms"
+      },
+      "detect_ms": 496.284,
+      "recovery": {
+        "required": "STATUS stops -> new instance -> INIT -> NORMAL within 6 s",
+        "ok": true,
+        "recovery_ms": 2530.813199999102,
+        "path": [
+          "INIT",
+          "NORMAL"
+        ],
+        "detail": "loop_seq=629->10 status_gap=378 ms stall_to_new=496 ms (target-clock) normal=2531 ms"
+      },
+      "recovery_ms": 2530.813199999102,
+      "outcome": "pass",
+      "target": "qnx",
+      "stall_to_new_instance_ms": 496.284
+    }
+  ]
+}

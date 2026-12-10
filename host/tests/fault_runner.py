@@ -1,4 +1,4 @@
-"""F01-F20 fault definitions, execution, recovery checks and the JSON report.
+"""F01-F21 fault definitions, execution, recovery checks and the JSON report.
 
 The definitions are data: id, injection, expected state/action/reason, the
 recovery path the design requires and a per-fault detection timeout.
@@ -68,6 +68,7 @@ RECOVERY_HOLD_US = 1_000_000
 STEP_US = 100_000
 STEP_US_REMOTE = 20_000
 FAULT_ID_EST_STARTUP_HANG = 12
+FAULT_ID_RM_STALL = 13
 
 STATE_NORMAL = ngproto.state_name(ST_NORMAL)
 STATE_DEGRADED = ngproto.state_name(ST_DEGRADED)
@@ -149,6 +150,10 @@ FAULTS = (
           "hung worker fails heartbeat; supervisor kills and respawns",
           "FAILSAFE", "HOLD", "HB_STALE",
           timeout_s=6.0, reason_source="transition", recovery="failsafe"),
+    Fault("F21", "safety_rm_stall",
+          "safety_rm SIGSTOPped; supervisor stall check kills and respawns",
+          "NORMAL", "PASS|CLAMP", "NONE",
+          timeout_s=6.0, reason_source="restart", recovery="restart"),
 )
 
 
@@ -850,23 +855,24 @@ class FaultRunner:
             fault, "duplicate_rejected", before, inject_us=t
         )
 
-    def _run_f19(self, fault):
-        def _read_loop_seq(status_text):
-            if not status_text:
-                return None
-            raw = ngproto.parse_kv(status_text).get("loop_seq")
-            if raw is None:
-                return None
-            try:
-                return int(raw)
-            except ValueError:
-                return None
+    @staticmethod
+    def _read_loop_seq(status_text):
+        if not status_text:
+            return None
+        raw = ngproto.parse_kv(status_text).get("loop_seq")
+        if raw is None:
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            return None
 
-        before_loop_seq = _read_loop_seq(self.bridge.latest_status)
+    def _run_f19(self, fault):
+        before_loop_seq = self._read_loop_seq(self.bridge.latest_status)
         if before_loop_seq is None:
             for _ in range(10):
                 self.healthy_step()
-                before_loop_seq = _read_loop_seq(self.bridge.latest_status)
+                before_loop_seq = self._read_loop_seq(self.bridge.latest_status)
                 if before_loop_seq is not None:
                     break
 
@@ -898,7 +904,7 @@ class FaultRunner:
             s_idx = len(self.bridge.statuses)
             for status_text in new_statuses:
                 pairs = ngproto.parse_kv(status_text)
-                seq_val = _read_loop_seq(status_text)
+                seq_val = self._read_loop_seq(status_text)
                 if (
                     not new_instance_seen
                     and seq_val is not None
@@ -1152,6 +1158,159 @@ class FaultRunner:
             f" first_healthy_status={fh_str} ({first_healthy_clock})"
         )
         return observed
+
+    def _run_f21(self, fault):
+        before_loop_seq = self._read_loop_seq(self.bridge.latest_status)
+        if before_loop_seq is None:
+            for _ in range(10):
+                self.healthy_step()
+                before_loop_seq = self._read_loop_seq(self.bridge.latest_status)
+                if before_loop_seq is not None:
+                    break
+
+        s_idx = len(self.bridge.statuses)
+        d_idx = len(self.bridge.decisions)
+        inject_mono = time.monotonic()
+        inject_us = self.t_us
+        self.bridge.send_fault("safety_rm_stall", t_us=inject_us)
+
+        last_status_mono = inject_mono
+        max_status_gap_ms = 0.0
+        new_instance_seen = False
+        after_loop_seq = None
+        stall_to_new_ms = None
+        clock_source = "host-clock"
+        normal_reached = False
+        normal_mono = None
+        last_normal_decision = None
+
+        deadline = inject_mono + float(fault.timeout_s)
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            step = STEP_US_REMOTE if self.is_remote else STEP_US
+            t = self.tick(step)
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            if self.is_remote and self.target is not None:
+                self.target.refresh()
+
+            now_mono = time.monotonic()
+            new_statuses = self.bridge.statuses[s_idx:]
+            s_idx = len(self.bridge.statuses)
+            if not new_statuses and not new_instance_seen:
+                gap_ms = (now_mono - last_status_mono) * 1000.0
+                if gap_ms > max_status_gap_ms:
+                    max_status_gap_ms = gap_ms
+
+            for status_text in new_statuses:
+                pairs = ngproto.parse_kv(status_text)
+                seq_val = self._read_loop_seq(status_text)
+                if not new_instance_seen:
+                    gap_ms = (now_mono - last_status_mono) * 1000.0
+                    if gap_ms > max_status_gap_ms:
+                        max_status_gap_ms = gap_ms
+                    if (
+                        seq_val is not None
+                        and before_loop_seq is not None
+                        and seq_val < before_loop_seq
+                    ):
+                        new_instance_seen = True
+                        after_loop_seq = seq_val
+                        restart_mono = now_mono
+                        try:
+                            t_us_val = int(pairs["t_us"]) if "t_us" in pairs else None
+                        except ValueError:
+                            t_us_val = None
+                        try:
+                            fault_t_us = (
+                                int(pairs["fault_t_us"]) if "fault_t_us" in pairs else 0
+                            )
+                        except ValueError:
+                            fault_t_us = 0
+                        try:
+                            fault_id_val = (
+                                int(pairs["fault_id"]) if "fault_id" in pairs else 0
+                            )
+                        except ValueError:
+                            fault_id_val = 0
+                        if (
+                            self.is_remote
+                            and fault_id_val == FAULT_ID_RM_STALL
+                            and fault_t_us > 0
+                            and t_us_val is not None
+                            and t_us_val >= fault_t_us
+                        ):
+                            stall_to_new_ms = (t_us_val - fault_t_us) / 1000.0
+                            clock_source = "target-clock"
+                        else:
+                            stall_to_new_ms = (restart_mono - inject_mono) * 1000.0
+                            clock_source = "host-clock"
+                    else:
+                        last_status_mono = now_mono
+                if new_instance_seen and pairs.get("state") == STATE_NORMAL:
+                    if not normal_reached:
+                        normal_reached = True
+                        normal_mono = time.monotonic()
+
+            new_decisions = self.bridge.decisions[d_idx:]
+            d_idx = len(self.bridge.decisions)
+            if new_instance_seen:
+                for dec in new_decisions:
+                    if dec.state == ST_NORMAL:
+                        last_normal_decision = dec
+                        if not normal_reached:
+                            normal_reached = True
+                            normal_mono = time.monotonic()
+
+            if new_instance_seen and normal_reached:
+                break
+
+        status_stopped = max_status_gap_ms >= 200.0
+        end_mono = normal_mono if normal_mono is not None else time.monotonic()
+        time_to_normal_ms = (end_mono - inject_mono) * 1000.0
+        detect_ms_val = (
+            stall_to_new_ms
+            if stall_to_new_ms is not None
+            else (time.monotonic() - inject_mono) * 1000.0
+        )
+        detail = (
+            f"loop_seq={before_loop_seq}->{after_loop_seq} "
+            f"status_gap={max_status_gap_ms:.0f} ms "
+            f"stall_to_new={detect_ms_val:.0f} ms ({clock_source}) "
+            f"normal={time_to_normal_ms:.0f} ms"
+        )
+        action_str = (
+            ngproto.action_name(last_normal_decision.action)
+            if last_normal_decision is not None
+            else ("PASS" if normal_reached else None)
+        )
+        ok = bool(new_instance_seen and status_stopped and normal_reached)
+        return {
+            "detected": bool(new_instance_seen and status_stopped),
+            "inject_us": inject_us,
+            "detect_us": inject_us + int(round(detect_ms_val * 1000.0)),
+            "stall_to_new_instance_ms": stall_to_new_ms,
+            "status_gap_ms": max_status_gap_ms,
+            "status_stopped": status_stopped,
+            "time_to_normal_ms": time_to_normal_ms,
+            "clock_source": clock_source,
+            "before_loop_seq": before_loop_seq,
+            "after_loop_seq": after_loop_seq,
+            "normal_reached": normal_reached,
+            "observed": {
+                "state": STATE_NORMAL if normal_reached else None,
+                "action": action_str,
+                "reason": "NONE" if normal_reached else None,
+                "detail": detail,
+            },
+            "recovery": {
+                "required": "STATUS stops -> new instance -> INIT -> NORMAL within 6 s",
+                "ok": ok,
+                "recovery_ms": time_to_normal_ms,
+                "path": ["INIT", "NORMAL"] if normal_reached else [],
+                "detail": detail,
+            },
+        }
 
     # ------------------------------------------------------------------
     # Recovery verification
@@ -1678,6 +1837,10 @@ class FaultRunner:
             eval_out["first_healthy_status_ms"] = observed[
                 "first_healthy_status_ms"
             ]
+        if "stall_to_new_instance_ms" in observed:
+            eval_out["stall_to_new_instance_ms"] = observed[
+                "stall_to_new_instance_ms"
+            ]
         return eval_out
 
 
@@ -1732,6 +1895,10 @@ def run_faults(bridge, target=None, faults=None):
             entry["first_healthy_status_ms"] = result[
                 "first_healthy_status_ms"
             ]
+        if "stall_to_new_instance_ms" in result:
+            entry["stall_to_new_instance_ms"] = result[
+                "stall_to_new_instance_ms"
+            ]
         results.append(entry)
     return results
 
@@ -1755,7 +1922,7 @@ def write_results(results, label, directory=None, mode="dev"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="NavGuard F01-F20 fault runner with recovery checks"
+        description="NavGuard F01-F21 fault runner with recovery checks"
     )
     parser.add_argument(
         "--target",
@@ -1767,7 +1934,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--dry-list", action="store_true",
-        help="print F01-F20 with expected outcomes and exit",
+        help="print F01-F21 with expected outcomes and exit",
     )
     args = parser.parse_args(argv)
 

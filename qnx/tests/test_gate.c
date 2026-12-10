@@ -70,6 +70,21 @@ static void test_just_over_limit_clamped(void)
     NG_CHECK(out.vx == 10.0f);
 }
 
+/* A4 gap audit finding 7: exactly-at-limit horizontal magnitude passes. */
+static void test_horizontal_at_limit_passes(void)
+{
+    ng_proposal_t p;
+    ng_proposal_t out;
+    ng_reason_t why = NG_R_NONE;
+
+    proposal_zero(&p);
+    p.vx = 10.0f; /* exactly NG_LIMIT_NORMAL_MAX_H */
+
+    NG_CHECK(ng_gate_check(&p, NG_ST_NORMAL, &out, &why) == NG_ACT_PASS);
+    NG_CHECK(why == NG_R_NONE);
+    NG_CHECK(out.vx == 10.0f);
+}
+
 static void test_clamp_degraded_preserves_direction(void)
 {
     ng_proposal_t p;
@@ -203,6 +218,7 @@ int main(void)
     test_pass_unchanged();
     test_clamp_horizontal_normal();
     test_just_over_limit_clamped();
+    test_horizontal_at_limit_passes();
     test_clamp_degraded_preserves_direction();
     test_clamp_vertical_yaw_attitude();
     test_nonfinite_rejected();

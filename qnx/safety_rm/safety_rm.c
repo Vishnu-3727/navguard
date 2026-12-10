@@ -27,6 +27,7 @@
 #include <sys/resmgr.h>
 #include <sys/slog2.h>
 #include <sys/socket.h>
+#include <sys/syspage.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -127,11 +128,14 @@ static atomic_int      g_reset_req = 0;
 static atomic_int      g_reset_result = -1;
 static atomic_int      g_timing_reset_req = 0;
 static atomic_int      g_loop_prio = 0;
+static atomic_int      g_loop_cpu = -1;
 static atomic_uint     g_udp_errors = 0;
 
 static slog2_buffer_t  g_slog = NULL;
 static ng_action_t     g_fallback = NG_ACT_HOLD;
 static int             g_prio = 50;
+static int             g_cpu_auto = 1;
+static int             g_cpu_opt = -1;
 static gid_t           g_gid = (gid_t)NG_EST_DEFAULT_GID;
 static int             g_udp_fd = -1;
 static struct sockaddr_in g_udp_dst;
@@ -303,6 +307,7 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
     unsigned long long ring_drops =
         (unsigned long long)atomic_load_explicit(&g_dec_ring.drops, memory_order_relaxed);
     int loop_prio = atomic_load_explicit(&g_loop_prio, memory_order_acquire);
+    int loop_cpu = atomic_load_explicit(&g_loop_cpu, memory_order_acquire);
 
     int n = snprintf(buf, cap,
         "target=qnx state=%s gps=%u conf=%u est=%u worker_alive=%u restarts=%u "
@@ -316,7 +321,7 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         "p99_exec_us=%lu p99_exec_ns=%lu "
         "fault_t_us=%llu fault_id=%u "
         "late_hist=%llu,%llu,%llu,%llu,%llu,%llu "
-        "loop_prio=%d loop_policy=FIFO\n",
+        "loop_prio=%d loop_policy=FIFO cpu=%d\n",
         state_name(st.state),
         (unsigned)st.gps_quality, (unsigned)st.nav_confidence,
         (unsigned)st.estimator_health, st.worker_alive ? 1u : 0u,
@@ -343,7 +348,7 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         (unsigned long long)out->timing.late_hist[3],
         (unsigned long long)out->timing.late_hist[4],
         (unsigned long long)out->timing.late_hist[5],
-        loop_prio);
+        loop_prio, loop_cpu);
     if (n < 0)
         return 0;
     if ((size_t)n >= cap)
@@ -752,6 +757,46 @@ static void *safety_loop_thread(void *arg)
             atomic_store_explicit(&g_loop_prio, g_prio, memory_order_release);
     }
 
+    {
+        int num_cpu = (_syspage_ptr != NULL) ? (int)_syspage_ptr->num_cpu : 0;
+        int target_cpu = g_cpu_auto ? (num_cpu - 1) : g_cpu_opt;
+
+        if (!g_cpu_auto && g_cpu_opt == -1) {
+            atomic_store_explicit(&g_loop_cpu, -1, memory_order_release);
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_INFO,
+                       "safety_loop cpu pinning disabled (-c -1, num_cpu=%d)",
+                       num_cpu);
+            }
+        } else if (target_cpu < 0 || (num_cpu > 0 && target_cpu >= num_cpu) ||
+                   target_cpu >= (int)(sizeof(unsigned) * 8u)) {
+            atomic_store_explicit(&g_loop_cpu, -1, memory_order_release);
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "safety_loop cpu pinning skipped: invalid cpu=%d (num_cpu=%d); running unpinned",
+                       target_cpu, num_cpu);
+            }
+        } else {
+            unsigned runmask = 1u << (unsigned)target_cpu;
+            if (ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, &runmask) == -1) {
+                int err = errno;
+                atomic_store_explicit(&g_loop_cpu, -1, memory_order_release);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_WARNING,
+                           "ThreadCtl(_NTO_TCTL_RUNMASK_GET_AND_SET, cpu=%d) failed: %s; running unpinned",
+                           target_cpu, strerror(err));
+                }
+            } else {
+                atomic_store_explicit(&g_loop_cpu, target_cpu, memory_order_release);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_INFO,
+                           "safety_loop pinned to cpu=%d (num_cpu=%d, prev_mask=0x%x)",
+                           target_cpu, num_cpu, runmask);
+                }
+            }
+        }
+    }
+
     ng_sm_t sm;
     ng_sm_init(&sm, g_fallback);
 
@@ -1122,7 +1167,7 @@ static void init_slog2(void)
 
 static void usage(const char *prog)
 {
-    fprintf(stderr, "usage: %s [-p prio] [-H host] [-P port] [-f hold|land|rtl] [-g gid]\n",
+    fprintf(stderr, "usage: %s [-p prio] [-H host] [-P port] [-f hold|land|rtl] [-g gid] [-c cpu]\n",
             prog);
 }
 
@@ -1132,7 +1177,7 @@ int main(int argc, char **argv)
     uint16_t port = 47911u;
     int opt;
 
-    while ((opt = getopt(argc, argv, "p:H:P:f:g:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:H:P:f:g:c:")) != -1) {
         switch (opt) {
         case 'p':
             g_prio = atoi(optarg);
@@ -1168,6 +1213,18 @@ int main(int argc, char **argv)
                 return 1;
             }
             g_gid = (gid_t)v;
+            break;
+        }
+        case 'c': {
+            char *end = NULL;
+            errno = 0;
+            long v = strtol(optarg, &end, 10);
+            if (errno != 0 || end == optarg || *end != '\0' || v < -1 || v > 1024) {
+                fprintf(stderr, "invalid cpu: %s\n", optarg);
+                return 1;
+            }
+            g_cpu_opt = (int)v;
+            g_cpu_auto = 0;
             break;
         }
     default:

@@ -1,3 +1,3 @@
 QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le
-=== test_estimator (rerun 2026-12-10, commit 0a1b28e build, on target)
+=== test_estimator (rerun 2026-12-10, build after commit a619a8b, on target)
 test_estimator: 46 checks, 0 failures

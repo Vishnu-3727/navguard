@@ -111,6 +111,91 @@ static void test_stale_telem_failsafe(void)
     NG_CHECK(dec.vx == 0.0f && dec.vy == 0.0f && dec.vz == 0.0f && dec.yaw_rate == 0.0f);
 }
 
+/* A4 gap audit finding 3: HB stale-after-receipt -> FAILSAFE at decision-output. */
+static void test_hb_stale_to_failsafe(void)
+{
+    ng_sm_t sm;
+    uint64_t t = NG_MS_TO_NS(100u);
+    ng_sm_init(&sm, NG_ACT_RTL);
+
+    ng_tick_in_t in = healthy_in(t);
+    ng_decision_t dec;
+    ng_transition_t tr;
+
+    ng_safety_tick(&sm, &in, t, 1u, &dec, &tr);
+    t += NG_RECOVERY_HOLD_NS;
+    in = healthy_in(t);
+    ng_safety_tick(&sm, &in, t, 2u, &dec, &tr);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    t += NG_MS_TO_NS(100u);
+    in = healthy_in(t);
+    in.hb_ns = t - NG_HB_STALE_NS - 1u; /* stale-after-receipt */
+    NG_CHECK(ng_safety_tick(&sm, &in, t, 3u, &dec, &tr) == 1);
+    NG_CHECK(dec.state == (uint8_t)NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_HB_STALE);
+    NG_CHECK(dec.action == (uint8_t)NG_ACT_RTL);
+    NG_CHECK(dec.reason == (uint16_t)NG_R_STATE);
+    NG_CHECK(dec.vx == 0.0f && dec.vy == 0.0f && dec.vz == 0.0f &&
+             dec.yaw_rate == 0.0f);
+}
+
+static void test_est_failed_to_failsafe(void)
+{
+    ng_sm_t sm;
+    uint64_t t = NG_MS_TO_NS(100u);
+    ng_sm_init(&sm, NG_ACT_RTL);
+
+    ng_tick_in_t in = healthy_in(t);
+    ng_decision_t dec;
+    ng_transition_t tr;
+
+    ng_safety_tick(&sm, &in, t, 1u, &dec, &tr);
+    t += NG_RECOVERY_HOLD_NS;
+    in = healthy_in(t);
+    ng_safety_tick(&sm, &in, t, 2u, &dec, &tr);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    t += NG_MS_TO_NS(10u);
+    in = healthy_in(t);
+    in.estimator_health = 2u; /* FAILED */
+    NG_CHECK(ng_safety_tick(&sm, &in, t, 3u, &dec, &tr) == 1);
+    NG_CHECK(dec.state == (uint8_t)NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_EST_FAILED);
+    NG_CHECK(dec.action == (uint8_t)NG_ACT_RTL);
+    NG_CHECK(dec.reason == (uint16_t)NG_R_STATE);
+    NG_CHECK(dec.vx == 0.0f && dec.vy == 0.0f && dec.vz == 0.0f &&
+             dec.yaw_rate == 0.0f);
+}
+
+static void test_worker_crash_to_failsafe(void)
+{
+    ng_sm_t sm;
+    uint64_t t = NG_MS_TO_NS(100u);
+    ng_sm_init(&sm, NG_ACT_RTL);
+
+    ng_tick_in_t in = healthy_in(t);
+    ng_decision_t dec;
+    ng_transition_t tr;
+
+    ng_safety_tick(&sm, &in, t, 1u, &dec, &tr);
+    t += NG_RECOVERY_HOLD_NS;
+    in = healthy_in(t);
+    ng_safety_tick(&sm, &in, t, 2u, &dec, &tr);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    t += NG_MS_TO_NS(10u);
+    in = healthy_in(t);
+    in.worker_alive = 0u;
+    NG_CHECK(ng_safety_tick(&sm, &in, t, 3u, &dec, &tr) == 1);
+    NG_CHECK(dec.state == (uint8_t)NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_WORKER_CRASH);
+    NG_CHECK(dec.action == (uint8_t)NG_ACT_RTL);
+    NG_CHECK(dec.reason == (uint16_t)NG_R_STATE);
+    NG_CHECK(dec.vx == 0.0f && dec.vy == 0.0f && dec.vz == 0.0f &&
+             dec.yaw_rate == 0.0f);
+}
+
 static void test_nan_and_clamp(void)
 {
     ng_sm_t sm;
@@ -283,6 +368,9 @@ int main(void)
     test_init_and_normal_pass();
     test_stale_proposal();
     test_stale_telem_failsafe();
+    test_hb_stale_to_failsafe();
+    test_est_failed_to_failsafe();
+    test_worker_crash_to_failsafe();
     test_nan_and_clamp();
     test_degraded_and_lockout_and_no_telem();
     test_timing_record();

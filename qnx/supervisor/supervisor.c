@@ -199,6 +199,7 @@ static int check_sup_msg_auth(const struct _msg_info *msg_info,
     static atomic_int warned_stress_off = 0;
     static atomic_int warned_op_reset = 0;
     static atomic_int warned_rm_crash = 0;
+    static atomic_int warned_rm_stall = 0;
     static atomic_int warned_unknown_cmd = 0;
     static atomic_int warned_unknown_msg = 0;
 
@@ -227,6 +228,10 @@ static int check_sup_msg_auth(const struct _msg_info *msg_info,
             cmd_name = "RM_CRASH";
             warned_flag = &warned_rm_crash;
             break;
+        case NG_CMD_SUP_RM_STALL:
+            cmd_name = "RM_STALL";
+            warned_flag = &warned_rm_stall;
+            break;
         default:
             cmd_name = "UNKNOWN_CMD";
             warned_flag = &warned_unknown_cmd;
@@ -240,13 +245,13 @@ static int check_sup_msg_auth(const struct _msg_info *msg_info,
 static int is_rm_disconnect_err(int err)
 {
     /*
-     * ETIMEDOUT is included deliberately: a devctl whose send or reply timed
-     * out means /dev/navguard/control is not dispatching, so the fd is
-     * abandoned and reopened rather than reused.
+     * ETIMEDOUT is intentionally excluded: a devctl timeout means safety_rm
+     * is stalled/stopped rather than gone, so closing and calling open() on
+     * /dev/navguard/control would block on _IO_CONNECT instead of letting
+     * stall detection SIGKILL the process.
      */
     return (err == EBADF || err == ENOENT || err == ENXIO ||
-            err == ESRCH || err == ECONNRESET || err == EPIPE ||
-            err == ETIMEDOUT);
+            err == ESRCH || err == ECONNRESET || err == EPIPE);
 }
 
 /*
@@ -655,6 +660,7 @@ typedef struct {
     int                 rm_owned;
     pid_t              *rm_pid;
     int                *rm_stall_killed;
+    int                *rm_stopped;
     int                *rm_has_loop_seq;
     uint32_t           *rm_last_loop_seq;
     uint64_t           *rm_seq_stale_since_ns;
@@ -699,6 +705,7 @@ static void handle_child_exit(sup_state_t *s, pid_t exited_pid,
         uint64_t now_ns = monotonic_ns();
         *s->rm_pid = -1;
         *s->rm_stall_killed = 0;
+        *s->rm_stopped = 0;
         *s->rm_has_loop_seq = 0;
         *s->rm_last_loop_seq = 0u;
         *s->rm_seq_stale_since_ns = 0u;
@@ -1150,6 +1157,7 @@ int main(int argc, char **argv)
     rm_restart_state_t rm_restarts;
     memset(&rm_restarts, 0, sizeof rm_restarts);
     int rm_stall_killed = 0;
+    int rm_stopped = 0;
     int rm_pending_respawn = 0;
     int rm_restart_capped = 0;
     uint64_t rm_respawn_at_ns = 0u;
@@ -1195,6 +1203,7 @@ int main(int argc, char **argv)
     state.rm_owned = rm_owned;
     state.rm_pid = &rm_pid;
     state.rm_stall_killed = &rm_stall_killed;
+    state.rm_stopped = &rm_stopped;
     state.rm_has_loop_seq = &rm_has_loop_seq;
     state.rm_last_loop_seq = &rm_last_loop_seq;
     state.rm_seq_stale_since_ns = &rm_seq_stale_since_ns;
@@ -1328,6 +1337,7 @@ int main(int argc, char **argv)
                     int spawn_err = 0;
                     if (spawn_safety_rm(rm_path, &rm_pid, &spawn_err) == 0) {
                         rm_stall_killed = 0;
+                        rm_stopped = 0;
                         rm_has_loop_seq = 0;
                         rm_seq_stale_since_ns = 0u;
                         rm_poll_fail_streak = 0u;
@@ -1348,11 +1358,12 @@ int main(int argc, char **argv)
                 }
 
                 int rm_stalled = 0;
+                int rm_poll_timed_out = 0;
                 const char *rm_stall_why = "loop_seq unchanged";
                 if (last_rm_poll_ns == 0u ||
                     (now_ns - last_rm_poll_ns) >= NG_MS_TO_NS(NG_RM_STALL_POLL_MS)) {
                     last_rm_poll_ns = now_ns;
-                    if (rm_fd < 0)
+                    if (rm_fd < 0 && !rm_stopped && !rm_stall_killed)
                         rm_fd = open(NG_RM_PATH, O_RDWR);
                     if (rm_fd >= 0) {
                         ng_rm_status_t rm_st;
@@ -1363,16 +1374,23 @@ int main(int argc, char **argv)
                                 close(rm_fd);
                                 rm_fd = -1;
                             }
+                            if (st_rc == ETIMEDOUT)
+                                rm_poll_timed_out = 1;
                             rm_poll_fail_streak++;
+                            uint64_t check_ns = monotonic_ns();
                             if (rm_poll_fail_streak >= NG_RM_STALL_MAX_FAILS ||
                                 (rm_has_loop_seq &&
-                                 (now_ns - rm_seq_stale_since_ns) >=
+                                 check_ns >= rm_seq_stale_since_ns &&
+                                 (check_ns - rm_seq_stale_since_ns) >=
                                  NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS))) {
                                 rm_stalled = 1;
-                                rm_stall_why = "GET_STATUS failed";
+                                rm_stall_why = (st_rc == ETIMEDOUT)
+                                    ? "poll timeout"
+                                    : "GET_STATUS failed";
                             }
                         } else {
                             rm_poll_fail_streak = 0u;
+                            rm_stopped = 0;
                             if (!rm_owned && rm_pid <= 0 && rm_st.pid > 0) {
                                 rm_pid = (pid_t)rm_st.pid;
                                 if (g_slog != NULL) {
@@ -1390,6 +1408,17 @@ int main(int argc, char **argv)
                                        NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS)) {
                                 rm_stalled = 1;
                             }
+                        }
+                    } else if (rm_stopped && rm_pid > 0) {
+                        rm_poll_timed_out = 1;
+                        rm_poll_fail_streak++;
+                        if (rm_poll_fail_streak >= NG_RM_STALL_MAX_FAILS ||
+                            (rm_has_loop_seq &&
+                             now_ns >= rm_seq_stale_since_ns &&
+                             (now_ns - rm_seq_stale_since_ns) >=
+                             NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS))) {
+                            rm_stalled = 1;
+                            rm_stall_why = "poll timeout";
                         }
                     }
                 }
@@ -1441,6 +1470,7 @@ int main(int argc, char **argv)
                         state.rm_owned = 1;
                         rm_pid = -1;
                         rm_stall_killed = 0;
+                        rm_stopped = 0;
                         rm_has_loop_seq = 0;
                         rm_seq_stale_since_ns = 0u;
                         rm_poll_fail_streak = 0u;
@@ -1459,12 +1489,15 @@ int main(int argc, char **argv)
                     }
                 }
 
-                if (rm_fd < 0)
+                if (rm_fd < 0 && !rm_stopped && !rm_stall_killed)
                     rm_fd = open(NG_RM_PATH, O_RDWR);
 
-                report_worker_to_rm(&rm_fd, worker_alive,
-                                    ng_restart_count(&policy, now_ns),
-                                    worker_pid);
+                if (rm_fd >= 0 && !rm_stopped && !rm_stall_killed &&
+                    !rm_poll_timed_out) {
+                    report_worker_to_rm(&rm_fd, worker_alive,
+                                        ng_restart_count(&policy, now_ns),
+                                        worker_pid);
+                }
 
                 if (reset_pending) {
                     if (last_hb_ns != 0u) {
@@ -1623,6 +1656,46 @@ int main(int argc, char **argv)
                     MsgReply(rcvid, EOK, NULL, 0);
                 } else {
                     MsgReply(rcvid, EAGAIN, NULL, 0);
+                }
+                break;
+
+            case NG_CMD_SUP_RM_STALL:
+                if (rm_pid > 0) {
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "cmd RM_STALL: sending SIGSTOP to %ssafety_rm pid=%d",
+                               rm_owned ? "" : "adopted ", (int)rm_pid);
+                    }
+                    if (kill(rm_pid, SIGSTOP) != 0) {
+                        int err = errno;
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "kill(%d, SIGSTOP) failed: %s",
+                                   (int)rm_pid, strerror(err));
+                        }
+                        if (MsgReply(rcvid, err, NULL, 0) == -1 && g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "MsgReply(RM_STALL) failed: %s",
+                                   strerror(errno));
+                        }
+                    } else {
+                        rm_stopped = 1;
+                        if (MsgReply(rcvid, EOK, NULL, 0) == -1 && g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "MsgReply(RM_STALL) failed: %s",
+                                   strerror(errno));
+                        }
+                    }
+                } else {
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "cmd RM_STALL: no safety_rm pid -> EAGAIN");
+                    }
+                    if (MsgReply(rcvid, EAGAIN, NULL, 0) == -1 && g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "MsgReply(RM_STALL, EAGAIN) failed: %s",
+                               strerror(errno));
+                    }
                 }
                 break;
 
