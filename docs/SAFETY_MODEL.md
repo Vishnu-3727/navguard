@@ -1,0 +1,82 @@
+# NavGuard Safety Model
+
+The normative implementation of the safety state machine, thresholds, and command gate lives in [qnx/common/ng_config.h](../qnx/common/ng_config.h), [qnx/safety_rm/state_machine.c](../qnx/safety_rm/state_machine.c), [qnx/safety_rm/command_gate.c](../qnx/safety_rm/command_gate.c), and [qnx/safety_rm/safety_tick.c](../qnx/safety_rm/safety_tick.c).
+
+## 1. Safety States
+
+| Enum | Name | Meaning |
+|---|---|---|
+| `NG_ST_INIT` (0) | `INIT` | Startup state; waiting for 1000 ms of continuous healthy telemetry and worker liveness |
+| `NG_ST_NORMAL` (1) | `NORMAL` | Telemetry fresh, worker alive and heartbeating, GPS >= 50, nav confidence >= 60 |
+| `NG_ST_DEGRADED` (2) | `DEGRADED` | Link and worker healthy, but GPS < 50 or nav confidence < 60, or recovering from `FAILSAFE` |
+| `NG_ST_FAILSAFE` (3) | `FAILSAFE` | Telemetry stale, worker heartbeat stale, estimator `FAILED`, or worker dead |
+| `NG_ST_LOCKOUT` (4) | `RECOVERY_LOCKOUT` | `restarts_in_window >= 3`; terminal until explicit operator reset |
+
+## 2. State Transitions and Thresholds
+
+All thresholds from `qnx/common/ng_config.h`:
+
+- `NG_TELEM_STALE_NS`: `500 ms` (strictly greater than 500 ms is stale)
+- `NG_HB_STALE_NS`: `250 ms` (strictly greater than 250 ms is stale)
+- `NG_PROPOSAL_STALE_NS`: `100 ms` (strictly greater than 100 ms -> `HOLD` / `NG_R_STALE_PROPOSAL`)
+- `NG_GPS_DEGRADED_BELOW`: `50` (0..100 scale)
+- `NG_CONF_DEGRADED_BELOW`: `60` (0..100 scale)
+- `NG_MAX_RESTARTS`: `3` within `NG_RESTART_WINDOW_NS` (`60 s`)
+- `NG_WORKER_STARTUP_GRACE_MS`: `1000 ms` (startup grace before a newly spawned worker's first heartbeat must arrive; otherwise `supervisor` kills it with `SIGKILL`)
+- `NG_RECOVERY_HOLD_NS`: `1000 ms` continuous healthy hold
+- `NG_SUPERVISOR_PRIO`: `20` (`SCHED_FIFO`, above `cpu_hog` / `estimator` at `10`, below `telemetry_rx` `30` and `safety_rm` loop `50`)
+
+| From | To | Trigger / Condition | Reason Code |
+|---|---|---|---|
+| Any (except `LOCKOUT`) | `RECOVERY_LOCKOUT` | `restarts_in_window >= 3` | `NG_R_LOCKOUT` |
+| Any (except `LOCKOUT`) | `FAILSAFE` | `telem_age_ns > 500 ms` | `NG_R_TELEM_STALE` |
+| Any (except `LOCKOUT`) | `FAILSAFE` | `hb_age_ns > 250 ms` | `NG_R_HB_STALE` |
+| Any (except `LOCKOUT`) | `FAILSAFE` | `estimator_health == 2` (`FAILED`) | `NG_R_EST_FAILED` |
+| Any (except `LOCKOUT`) | `FAILSAFE` | `worker_alive == 0` | `NG_R_WORKER_CRASH` |
+| `INIT` | `NORMAL` | `gps >= 50` and `conf >= 60` (and fresh/alive) continuously for `>= 1000 ms` | `NG_R_NONE` |
+| `NORMAL` | `DEGRADED` | `gps_quality < 50` | `NG_R_GPS` |
+| `NORMAL` | `DEGRADED` | `nav_confidence < 60` (when `gps_quality >= 50`) | `NG_R_CONF` |
+| `FAILSAFE` | `DEGRADED` | Telemetry fresh, HB fresh, `estimator_health != FAILED`, `worker_alive != 0` continuously for `>= 1000 ms` | `NG_R_NONE` |
+| `DEGRADED` | `NORMAL` | `gps >= 50` and `conf >= 60` (and fresh/alive) continuously for `>= 1000 ms` | `NG_R_NONE` |
+| `RECOVERY_LOCKOUT` | `FAILSAFE` | `ng_sm_operator_reset()` when telemetry fresh, HB fresh, `estimator_health != FAILED`, `worker_alive != 0` | `NG_R_OPERATOR` |
+
+## 3. Command Gate Limits per State
+
+`ng_gate_check()` in `qnx/safety_rm/command_gate.c` enforces:
+
+1. **Non-finite check:** Any `NaN` or `+/-Inf` in `vx`, `vy`, `vz`, `yaw_rate`, `roll`, or `pitch` rejects the entire proposal -> `NG_ACT_HOLD` / `NG_R_NONFINITE`.
+2. **State check:** In `INIT`, `FAILSAFE`, or `RECOVERY_LOCKOUT`, proposals are rejected (`NG_ACT_HOLD` / `NG_R_STATE`; `safety_tick.c` emits `sm->fallback` in `FAILSAFE` and `NG_ACT_HOLD` / `NG_R_LOCKOUT` in `RECOVERY_LOCKOUT`).
+3. **Stale proposal check:** In `NORMAL` or `DEGRADED`, if no proposal has been received or `proposal_age > 100 ms`, `safety_tick.c` outputs `NG_ACT_HOLD` / `NG_R_STALE_PROPOSAL`.
+4. **Excessive attitude rejection:** If `|roll| > 2 * max_att` or `|pitch| > 2 * max_att`, the proposal is rejected (not clamped) -> `NG_ACT_HOLD` / `NG_R_ATTITUDE`.
+5. **Clamping:** Horizontal velocity `(vx, vy)` is scaled preserving direction if `hypot(vx, vy) > max_h`; `vz`, `yaw_rate`, `roll`, and `pitch` are clamped to `[-limit, +limit]`. First clamped axis sets `reason` (`SPEED`, `YAW`, `ATTITUDE`) and returns `NG_ACT_CLAMP`; otherwise `NG_ACT_PASS`.
+
+| Limit | `NORMAL` (`NG_LIMITS_NORMAL`) | `DEGRADED` (`NG_LIMITS_DEGRADED`) |
+|---|---|---|
+| Horizontal speed `max_h` | `10.0 m/s` | `2.0 m/s` |
+| Vertical speed `max_v` | `3.0 m/s` | `1.0 m/s` |
+| Yaw rate `max_yaw` | `1.5708 rad/s` | `0.7854 rad/s` |
+| Roll / Pitch `max_att` | `0.5236 rad` | `0.2618 rad` |
+
+## 4. Fallback Actions
+
+Configured at `safety_rm` startup via `-f hold|land|rtl` (default `hold`) and executed by the host simulator at simulation level:
+
+- `HOLD` (`NG_ACT_HOLD`): zero velocity hover.
+- `LAND` (`NG_ACT_LAND`): descend at 1 m/s to altitude 0, then `GROUND`.
+- `RTL` (`NG_ACT_RTL`): fly to `(0, 0)` at 3 m/s, then `LAND`.
+- `DISARM` (`NG_ACT_DISARM`): only allowed when `alt <= 0.2 m`.
+
+## 5. Recovery Rules, Lockout, and Quarantine Worker
+
+- **1000 ms hold:** `ng_hold_ok()` requires `>= 1000 ms` of continuous acceptable health. Any unhealthy sample resets `sm->healthy = 0` and restarts the timer.
+- **No direct `FAILSAFE -> NORMAL` jump:** `FAILSAFE` can only promote to `DEGRADED` (after 1000 ms), and `DEGRADED` can promote to `NORMAL` only after a further 1000 ms of full health (`gps >= 50`, `conf >= 60`).
+- **Lockout & operator reset:** On the 3rd worker restart within 60 s, `restart_policy.c` sets `locked = 1` and `safety_rm` enters `RECOVERY_LOCKOUT`. To allow health inputs to become fresh before an operator reset, `supervisor` calls `ng_restart_allow_quarantine(&policy)` for a single quarantine respawn of `estimator` while locked; `safety_rm` remains in `RECOVERY_LOCKOUT` and rejects all proposals until `NG_CMD_SUP_OPERATOR_RESET` is sent and `ng_sm_operator_reset()` verifies fresh telemetry, fresh heartbeat, `estimator_health != FAILED`, and `worker_alive == 1`, transitioning to `FAILSAFE` (`NG_R_OPERATOR`).
+
+## 6. New-Session Rule in `telemetry_rx`
+
+In `qnx/telemetry/telemetry_rx.c` (`maybe_reset_session`), if no valid telemetry (or proposal) has arrived for more than `NG_SESSION_GAP_NS` (`1000 ms`), the sequence tracker resets (`have_last = 0`, `last_t_us = 0`) so a restarted host simulator can begin at `seq = 1`. Because `safety_rm` already entered `FAILSAFE` at 500 ms, accepting a new session cannot bypass the `FAILSAFE -> DEGRADED -> NORMAL` recovery hold.
+
+## 7. Trust Boundaries
+
+- **Untrusted:** Host UDP packets (telemetry, proposals, fault commands) and the `estimator` worker process (runs unprivileged as `uid 1000` with `PROCMGR_AID_CONNECTION` kept/locked for cross-uid `MsgSendPulse` to `supervisor`, and cannot bypass `/dev/navguard/control`).
+- **Trusted:** `safety_rm` (owns `/dev/navguard/control`, state machine, command gate, and `SCHED_FIFO` loop), `telemetry_rx` (after frame validation), and `supervisor` (process lifecycle and lockout authority).

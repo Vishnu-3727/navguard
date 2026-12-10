@@ -1,10 +1,111 @@
 # NavGuard
 
-NavGuard is an independent safety island for autonomous UAVs: a QNX 8.0 real-time safety subsystem that sits between an untrusted navigation/AI planner and the vehicle, validating every proposed movement command, checking telemetry freshness and worker health, enforcing state-dependent safety envelopes and falling back to a defined safe behaviour (HOLD, LAND, RTL) when the planner misbehaves — while a host simulator, UDP link, fault-injection suite and ground-control dashboard make the behaviour visible and repeatable.
+NavGuard is an independent QNX 8.0 real-time safety island for autonomous UAVs. It separates untrusted navigation and AI planning software from the authoritative vehicle safety layer, validating every proposed movement command against telemetry freshness, worker health, and state-dependent safety envelopes before any command reaches the vehicle simulator.
 
-**Status:** in development.
+This is a software safety demonstrator. It is not a certified flight controller and has not been flown on a physical aircraft.
 
-## Desktop app
+## Problem
+
+An untrusted navigation or AI planning stack can hang, crash, consume stale sensor data, or output non-finite or extreme movement commands that would drive a UAV into unsafe states. Relying on the planner to police itself—or letting the safety loop block on the planner—couples vehicle safety to untrusted code.
+
+## Solution
+
+NavGuard places an independent safety island on QNX Neutrino 8.0 between the navigation planner and the vehicle:
+
+- **Untrusted input everywhere:** UDP telemetry frames are CRC32-checked, sequence-checked (RFC 1982 serial arithmetic), timestamp-freshness-checked, and range-checked before entering the safety state.
+- **Non-blocking periodic safety loop:** A `SCHED_FIFO` thread runs every 10 ms using absolute monotonic time (`clock_nanosleep(TIMER_ABSTIME)`), reading lock-free seqlock snapshots without ever blocking on the planner, disk logging, or network I/O.
+- **State-dependent command gate:** Proposals are checked for NaN/Inf, stale age (> 100 ms), attitude > 2x limit, and state-specific velocity/yaw/attitude envelopes (`NORMAL` vs `DEGRADED`).
+- **Supervised unprivileged worker:** A dedicated supervisor spawns and monitors the navigation estimator (which drops to UID/GID 1000 with restricted `procmgr_ability`), detects both process crashes and heartbeat hangs, enforces a bounded restart policy (3 restarts in 60 s -> `RECOVERY_LOCKOUT`), and requires explicit operator reset to leave lockout.
+
+## Why QNX 8.0
+
+NavGuard uses native QNX Neutrino 8.0 mechanisms rather than a generic POSIX port:
+
+- **Resource Manager (`/dev/navguard/control`):** `dispatch_create` / `resmgr_attach` / `iofunc_*` expose status (`read`), binary proposals (`write`), and structured queries/updates (`devctl`) through the standard QNX pathname space.
+- **Native Message Passing & Pulses:** `name_attach` / `name_open`, `MsgSend` with `TimerTimeout`, `MsgReceive` / `MsgReply`, and `MsgSendPulse` provide deterministic IPC between `telemetry_rx`, `estimator`, and `supervisor`.
+- **Real-Time Scheduling & Absolute Timers:** `SCHED_FIFO` priority 50 with `mlockall(MCL_CURRENT | MCL_FUTURE)` and `clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME)` for the 10 ms safety loop, plus `timer_create(CLOCK_MONOTONIC)` with `SIGEV_PULSE_INIT` in `estimator` and `supervisor`.
+- **Process Supervision & Least Privilege:** `posix_spawn`, `waitpid`, `kill`, and `procmgr_ability` (locking out `SPAWN`, `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `REBOOT`, `POWER`, etc. for the unprivileged estimator).
+- **Structured Logging:** `slog2_register` and `slog2f` across all four QNX processes.
+
+## Architecture
+
+```
+Host (Windows / WSL)                         QNX 8.0 Target (Raspberry Pi 5)
++-----------------------+                    +----------------------------------+
+| Simulator + Bridge    |--- UDP 47910 ----->| telemetry_rx (SCHED_FIFO 30)     |
+| + Ground Control UI   |                    |   CRC32, seq, freshness, range   |
+|   (HTTP/SSE :8080)    |                    +----------------+-----------------+
++-----------------------+                                     | devctl / write
+          ^                                                   v
+          |                                  +----------------------------------+
+          +------------ UDP 47911 -----------| safety_rm (/dev/navguard/control)|
+                                             |   safety_loop (SCHED_FIFO 50)    |
+                                             |   sender_thread (normal, 20 ms)  |
+                                             +-------^------------------^-------+
+                                                     | write/devctl     | devctl
+                                                     | (proposals/HB)   | (worker state)
+                                             +-------+-------+  +-------+-------+
+                                             | estimator     |<-| supervisor    |
+                                             | (uid 1000)    |  | (posix_spawn, |
+                                             |               |->|  waitpid, HB) |
+                                             +---------------+  +---------------+
+                                               name_attach / MsgSendPulse / MsgSend
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, seqlock slots, SPSC ring, and startup order.
+
+## Features
+
+- Portable C11 safety core (`ng_protocol`, `ng_crc32`, `packet_validation`, `command_gate`, `state_machine`, `safety_tick`, `restart_policy`) compiled identically on host (`gcc`) and target (`qcc`).
+- 5-state safety state machine with 1000 ms continuous healthy recovery hold and `RECOVERY_LOCKOUT`.
+- Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and optional PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`).
+- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 10 fault-injection controls.
+- Automated 18-scenario fault-injection suite (`F01`–`F18`) and target-clock measurement driver (`host/tests/measure.py`).
+
+## Safety State Machine Summary
+
+| State | Meaning | Command Gate Behaviour |
+|---|---|---|
+| `INIT` | Startup; waiting for 1000 ms continuous healthy telemetry + worker | Rejects proposals (`HOLD` / `STATE`) |
+| `NORMAL` | Telemetry fresh (<= 500 ms), worker alive & HB <= 250 ms, GPS >= 50, conf >= 60 | `PASS` or `CLAMP` to `10 m/s` H, `3 m/s` V, `1.5708 rad/s` yaw, `0.5236 rad` att |
+| `DEGRADED` | Healthy link/worker, but GPS < 50 or nav confidence < 60 (or recovering from `FAILSAFE`) | `PASS` or `CLAMP` to `2 m/s` H, `1 m/s` V, `0.7854 rad/s` yaw, `0.2618 rad` att |
+| `FAILSAFE` | Telemetry > 500 ms, HB > 250 ms, estimator `FAILED`, or worker dead | Rejects proposals; emits configured fallback (`HOLD`, `LAND`, `RTL`, `DISARM`) |
+| `RECOVERY_LOCKOUT` | `>= 3` worker restarts within 60 s | Rejects proposals (`HOLD` / `LOCKOUT`); leaves only via operator reset to `FAILSAFE` |
+
+`FAILSAFE` never transitions directly to `NORMAL`; it must hold healthy for 1000 ms to enter `DEGRADED`, and hold fully healthy for another 1000 ms to return to `NORMAL`. See [docs/SAFETY_MODEL.md](docs/SAFETY_MODEL.md).
+
+## QNX-Specific Implementation
+
+| QNX Feature | Component | API Calls |
+|---|---|---|
+| Resource Manager | `qnx/safety_rm/safety_rm.c` | `dispatch_create`, `resmgr_attach`, `iofunc_func_init`, `dispatch_block`, `dispatch_handler` |
+| Native IPC & Pulses | `qnx/estimator/estimator.c`, `qnx/supervisor/supervisor.c`, `qnx/telemetry/telemetry_rx.c` | `name_attach`, `name_open`, `MsgReceive`, `MsgReply`, `MsgSend`, `MsgSendPulse`, `TimerTimeout` |
+| Real-Time Loop & Timers | `qnx/safety_rm/safety_rm.c`, `estimator.c`, `supervisor.c` | `SCHED_FIFO`, `mlockall`, `clock_nanosleep(TIMER_ABSTIME)`, `timer_create(SIGEV_PULSE)` |
+| Process Management | `qnx/supervisor/supervisor.c` | `posix_spawn`, `waitpid`, `kill` |
+| Least Privilege | `qnx/estimator/estimator.c`, `qnx/supervisor/supervisor.c` | `procmgr_ability`, `setgid`, `setuid` |
+| Structured Logging | All 4 QNX processes | `slog2_register`, `slog2f` |
+
+Full source-to-artifact mapping is in [docs/QNX_EVIDENCE_MAP.md](docs/QNX_EVIDENCE_MAP.md).
+
+## Install & Build
+
+### Host setup
+
+```sh
+./scripts/setup_host.sh
+```
+
+### QNX target build
+
+Requires QNX SDP 8.0 (`qnxsdp-env.sh`). Builds all binaries for `aarch64le` and `x86_64` into `build/qnx/`:
+
+```sh
+./qnx/build.sh
+# Or build and deploy aarch64le binaries to /tmp on the Pi 5:
+./qnx/build.sh --deploy <target-host>
+```
+
+### Desktop app
 
 Build the standalone Windows executable using `.venv\Scripts\python.exe`:
 
@@ -22,3 +123,90 @@ On first launch, settings are written to `%APPDATA%\NavGuard\settings.json` with
 - `ui_port` (`8080`): local HTTP port for the dashboard UI.
 
 When running as a frozen executable, recorded runs are saved under `Documents\NavGuard\runs`.
+
+## Run
+
+On the QNX target (as `root`, in `/tmp`):
+
+```sh
+./run_target.sh start
+./run_target.sh status
+```
+
+On the host, start the dashboard pointing at the QNX target:
+
+```sh
+./scripts/run_demo.sh <target-host>
+```
+
+Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN.md](docs/BUILD_AND_RUN.md) and [docs/CODELAB.md](docs/CODELAB.md).
+
+## Testing
+
+- **Host C unit tests (WSL `gcc`):** `make -C qnx/tests -f Makefile.host test`
+- **Host Python tests:** `python -m unittest discover host/tests`
+- **Target C unit tests (executed on QNX 8.0 Raspberry Pi 5):** recorded in [artifacts/target_tests/](artifacts/target_tests/):
+  - [hello.txt](artifacts/target_tests/hello.txt): `EXIT=0`
+  - [test_protocol.txt](artifacts/target_tests/test_protocol.txt): 58 checks, 0 failures
+  - [test_validation.txt](artifacts/target_tests/test_validation.txt): 38 checks, 0 failures
+  - [test_gate.txt](artifacts/target_tests/test_gate.txt): 50 checks, 0 failures
+  - [test_state_machine.txt](artifacts/target_tests/test_state_machine.txt): 1091 checks, 0 failures
+  - [test_safety_tick.txt](artifacts/target_tests/test_safety_tick.txt): 87 checks, 0 failures
+  - [test_estimator.txt](artifacts/target_tests/test_estimator.txt): 46 checks, 0 failures
+  - [test_restart_policy.txt](artifacts/target_tests/test_restart_policy.txt): 38 checks, 0 failures
+- **Fault runner:**
+  - Dev stand-in mode: `python -m host.tests.fault_runner`
+  - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
+
+## Fault Scenarios (F01–F18)
+
+Latest on-target outcomes from [fault_run_qnx_pi5_run3.json](artifacts/target_tests/fault_run_qnx_pi5_run3.json) (18/18 passed after supervisor priority/spawn updates; [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json) and [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json) also 18/18 passed):
+
+| ID | Scenario | Expected State / Action / Reason | On-Target Outcome |
+|---|---|---|---|
+| `F01` | `gps_degradation` | `DEGRADED` / `PASS\|CLAMP` / `GPS` | `pass` (`DEGRADED` / `CLAMP` / `GPS`) |
+| `F02` | `telemetry_timeout` | `FAILSAFE` / `HOLD` / `TELEM_STALE` | `pass` |
+| `F03` | `estimator_heartbeat_timeout` | `FAILSAFE` / `HOLD` / `HB_STALE` | `pass` |
+| `F04` | `estimator_crash` | `FAILSAFE` / `HOLD` / `WORKER_CRASH` | `pass` |
+| `F05` | `nan_command` | `NORMAL` / `HOLD` / `NONFINITE` | `pass` |
+| `F06` | `infinity_command` | `NORMAL` / `HOLD` / `NONFINITE` | `pass` |
+| `F07` | `extreme_velocity` | `NORMAL` / `CLAMP` / `SPEED` | `pass` |
+| `F08` | `duplicate_telemetry` | `NORMAL` / `REJECT` / `DUPLICATE` | `pass` |
+| `F09` | `out_of_order_telemetry` | `NORMAL` / `REJECT` / `OLD` | `pass` |
+| `F10` | `stale_telemetry` | `NORMAL` / `REJECT` / `STALE` | `pass` |
+| `F11` | `udp_link_interruption` | `FAILSAFE` / `HOLD` / `TELEM_STALE` | `pass` |
+| `F12` | `repeated_worker_crashes` | `RECOVERY_LOCKOUT` / `HOLD` / `LOCKOUT` | `pass` |
+| `F13` | `recovery_lockout` | `RECOVERY_LOCKOUT` / `HOLD` / `LOCKOUT` | `pass` |
+| `F14` | `worker_restart` | `FAILSAFE` / `HOLD` / `WORKER_CRASH` | `pass` |
+| `F15` | `invalid_protocol_version` | `ANY` / `REJECT` / `NG_E_VERSION` | `pass` |
+| `F16` | `bad_crc` | `ANY` / `REJECT` / `NG_E_CRC` | `pass` |
+| `F17` | `truncated_datagram` | `ANY` / `REJECT` / `NG_E_SHORT` | `pass` |
+| `F18` | `duplicate_proposal` | `NORMAL` / `REJECT` / `DUPLICATE` | `pass` |
+
+## Results
+
+Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements are recorded in [docs/RESULTS.md](docs/RESULTS.md) (generated by `tools/make_results.py` from `artifacts/measurements/*.json`):
+
+- **Safety loop timing (`10 ms` nominal period):**
+  - `baseline`: `82281` ticks, `0` deadline misses, period `9983`–`10016 us`, max release lateness `352 us`, max execution time `5 us` (`p99` `0 us`).
+  - `cpu_stress` (`cpu_hog` at `SCHED_RR` 10): `104573` ticks, `0` deadline misses, period `9997`–`10002 us`, max release lateness `335 us`, max execution time `0 us` (`p99` `0 us`).
+  - Loop wake lateness is bounded by the `1 ms` system tick (`ClockPeriod` `1000000 ns` in [artifacts/target_tests/pidin_priorities.txt](artifacts/target_tests/pidin_priorities.txt)), with `0` deadline misses.
+- **Detection latencies (`n = 20` per metric):**
+  - `telemetry_loss`: `506.5 ms` p50 (`508.8 ms` max) in `baseline`; `504.8 ms` p50 (`509.9 ms` max) in `cpu_stress`.
+  - `heartbeat_loss`: `256.0 ms` p50 (`256.0 ms` max) in `baseline`; `255.0 ms` p50 (`260.0 ms` max) in `cpu_stress`.
+  - `worker_crash`: in `baseline`, `20/20` were detected via `WORKER_CRASH` (`6.3 ms` p50, `11.7 ms` max). Under equal-priority CPU load (`cpu_stress`), process teardown of the crashed worker runs at the worker's priority (`10`), so detection fell back to the heartbeat deadline (`HB_STALE` `20/20`, `250.8 ms` p50, `257.3 ms` max); the safety island still reached `FAILSAFE` in every repetition.
+
+## Limitations
+
+- Software demonstrator using a deterministic Python UAV simulator; not tested on a physical aircraft and not certified for flight.
+- Tested on a single Raspberry Pi 5 (8 GB, `aarch64le`) QNX 8.0 target; `x86_64` binaries are cross-compiled but not executed (`NOT VERIFIED` without QEMU/x86_64 target).
+- No QNX-vs-Linux performance comparison was conducted.
+- Prebuilt Pi 5 IFS boots with a read-only root filesystem and RAM-backed `/tmp` (`/dev/shmem`).
+
+## Documentation
+
+- [docs/VIDEO_SHOTLIST.md](docs/VIDEO_SHOTLIST.md) — demo video shot list and commands.
+
+## Licence
+
+MIT License — see [LICENSE](LICENSE).
