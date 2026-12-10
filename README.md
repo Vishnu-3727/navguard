@@ -160,6 +160,10 @@ Then open `http://127.0.0.1:8080/`. To run closed-loop with PX4 SITL instead of 
   - [test_estimator.txt](artifacts/target_tests/test_estimator.txt): 46 checks, 0 failures
   - [test_restart_policy.txt](artifacts/target_tests/test_restart_policy.txt): 38 checks, 0 failures
 - **Target access-control & CPU-affinity verification:** `scripts/target_authz_test.sh` recorded in [authz_and_affinity.txt](artifacts/target_tests/authz_and_affinity.txt) (6/6 `PASS`: `uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, `hb`, and `root` reset accepted; `safety_rm` loop `50f` pinned to `cpu=3` of 4 and `sender_thread` `25f`).
+- **Target `x86_64` verification (QEMU 6.2 TCG in WSL2, no KVM, 2 vCPU, 1 GB; `scripts/qemu_x86_64_run.sh` with `mkqnximage --type=qemu --arch=x86_64`):** recorded in [artifacts/target_tests/x86_64_qemu/](artifacts/target_tests/x86_64_qemu/):
+  - All 7 target unit tests pass (1704 checks, 0 failures) in [unit_tests.txt](artifacts/target_tests/x86_64_qemu/unit_tests.txt).
+  - Full 5-process tree runs with the same scheduling priorities as on the Pi 5 (`50f`/`25f` `safety_rm`, `30f` `telemetry_rx`, `22f` `guardian`, `20f` `supervisor`, `10r` `estimator`) in [target_info.txt](artifacts/target_tests/x86_64_qemu/target_info.txt).
+  - Fault suite over QEMU UDP port forward (`127.0.0.1:47910`): `19/21` in [fault_run_qnx_x86_64_qemu.json](artifacts/target_tests/x86_64_qemu/fault_run_qnx_x86_64_qemu.json) and [fault_run.txt](artifacts/target_tests/x86_64_qemu/fault_run.txt). `F04` (`estimator_crash`) and `F14` (`worker_restart`) fail: the injected `estimator` `abort()` is delayed by `dumper` writing a core file under TCG emulation, so the 250 ms heartbeat check fires first and the island goes `FAILSAFE` with `HOLD` via `HB_STALE` instead of `WORKER_CRASH` (which those two scenarios require). Timing numbers under TCG emulation are not representative of real hardware.
 - **Fault runner:**
   - Dev stand-in mode: `python -m host.tests.fault_runner`
   - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
@@ -216,7 +220,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
 
 - Software demonstrator verified against a deterministic Python UAV simulator and PX4 Release 1.16.1 SIH quadx SITL (using SIH physics, with a scripted host planner sequence in `host/sitl/px4_demo.py` rather than an ML model); not tested on a physical aircraft and not certified for flight.
 - In the PX4 SITL closed-loop run, `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks in this run.
-- Tested on a single Raspberry Pi 5 (8 GB, `aarch64le`) QNX 8.0 target; `x86_64` binaries are cross-compiled but not executed (`NOT VERIFIED` without QEMU/x86_64 target).
+- Primary hardware verification is on a single Raspberry Pi 5 (8 GB, `aarch64le`) QNX 8.0 target; `x86_64` binaries were also executed on QNX 8.0 `x86_64` under QEMU 6.2 TCG (WSL2, no KVM, 2 vCPU, 1 GB), where 7/7 unit tests pass (1704 checks) and the full process tree runs with matching priorities, while the fault suite scores `19/21` (`F04` and `F14` fail because `dumper` core-file writing under emulation delays `estimator` `abort()`, so the 250 ms heartbeat check triggers `FAILSAFE` via `HB_STALE` before `WORKER_CRASH`; timing numbers under TCG emulation are not representative of real hardware).
 - No QNX-vs-Linux performance comparison was conducted.
 - Prebuilt Pi 5 IFS boots with a read-only root filesystem and RAM-backed `/tmp` (`/dev/shmem`).
 

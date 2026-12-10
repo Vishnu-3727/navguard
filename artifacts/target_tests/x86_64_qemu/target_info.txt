@@ -1,0 +1,30 @@
+QNX qnxvm 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+CPU:X86_64 Release:8.0.0  FreeMem:853MB/1023MB BootTime:Dec 10 16:51:32 UTC 2026
+Processes: 27, Threads: 125
+Processor1: 394802 AMD ?86 F15M107S1 1995MHz FPU 
+Processor2: 394802 AMD ?86 F15M107S1 1995MHz FPU 
+
+=== guardian ===
+     pid tid name                         prio STATE          Blocked                     
+  929815   1 ./guardian                    10f RECEIVE        1                           
+  929815   2 ./guardian                    22f REPLY          1                           
+=== safety_rm ===
+     pid tid name                         prio STATE          Blocked                     
+ 1249298   1 tmp/safety_rm                 10f RECEIVE        1                           
+ 1249298   2 tmp/safety_rm                 50f NANOSLEEP                                  
+  929814   1 telemetry_rx        10r JOIN          
+  929814   2 telemetry_rx        30f REPLY         
+  929815   1 guardian            10f RECEIVE       
+  929815   2 guardian            22f REPLY         
+  942104   1 supervisor          10f RECEIVE       
+  942104   2 supervisor          20f REPLY         
+ 1245186   1 estimator           10r RUNNING       
+ 1249298   1 safety_rm           10f RECEIVE       
+ 1249298   2 safety_rm           50f NANOSLEEP     
+ 1249298   3 safety_rm           25f NANOSLEEP     
+
+F04 excerpt (slog2info, captured earlier in the same session; the slog buffer had rotated by the time this file was written):
+Dec 10 16:52:49.394      navguard_safety_rm.942106               safety      0  transition NORMAL -> FAILSAFE reason=HB_STALE t_ns=77713364793
+Dec 10 16:52:49.491     navguard_supervisor.942104           supervisor      0  worker pid=1204226 killed by signal 6
+The estimator abort() is held up by dumper writing a core under TCG emulation, so the 250 ms heartbeat check fires first:
+FAILSAFE with HOLD is reached in time, but via HB_STALE, not WORKER_CRASH, so F04 and F14 (which require WORKER_CRASH) fail.

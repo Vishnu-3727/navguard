@@ -2,7 +2,7 @@
 
 ## 1. Host & Target Unit Tests
 
-All portable C11 safety-core modules are compiled with strict warnings (`-std=c11 -Wall -Wextra -Werror`) on both host (`gcc` with `-Wconversion`) and QNX 8.0 (`qcc -Vgcc_ntoaarch64le`).
+All portable C11 safety-core modules are compiled with strict warnings (`-std=c11 -Wall -Wextra -Werror`) on both host (`gcc` with `-Wconversion`) and QNX 8.0 (`qcc -Vgcc_ntoaarch64le` and `qcc -Vgcc_ntox86_64`). All 7 target unit test binaries also passed on QNX 8.0 `x86_64` under QEMU 6.2 TCG (`1704` checks, `0` failures in [x86_64_qemu/unit_tests.txt](../artifacts/target_tests/x86_64_qemu/unit_tests.txt)).
 
 | Binary | Source | What It Covers | Host | QNX Pi 5 Target Evidence |
 |---|---|---|---|---|
@@ -25,6 +25,8 @@ All portable C11 safety-core modules are compiled with strict warnings (`-std=c1
 ## 3. Fault-Injection Suite (`F01`–`F21`)
 
 Defined in [host/tests/fault_runner.py](../host/tests/fault_runner.py). In **dev** mode, faults drive `host/dev/fake_target.py` (`target=dev-stand-in`). In **remote** mode (`--target`), faults are injected either by the bridge (telemetry/frame faults) or via `NG_MSG_FAULT` UDP packets relayed by `telemetry_rx` over `MsgSend` to `estimator` or `supervisor`, and detected from `STATUS`/`DECISION` frames on UDP `47911`.
+
+On the primary Raspberry Pi 5 QNX 8.0 target, `F01`–`F21` pass (`21/21` in [fault_run_qnx_pi5_run8.json](../artifacts/target_tests/fault_run_qnx_pi5_run8.json)). In the secondary QNX 8.0 `x86_64` QEMU 6.2 TCG run (WSL2, no KVM, 2 vCPU, 1 GB, over QEMU UDP port forward; [x86_64_qemu/fault_run_qnx_x86_64_qemu.json](../artifacts/target_tests/x86_64_qemu/fault_run_qnx_x86_64_qemu.json), [x86_64_qemu/fault_run.txt](../artifacts/target_tests/x86_64_qemu/fault_run.txt), [x86_64_qemu/target_info.txt](../artifacts/target_tests/x86_64_qemu/target_info.txt)), the full process tree ran with matching priorities (`50f`/`25f`, `30f`, `22f`, `20f`, `10r`) and `fault_runner.py` scored `19/21`: `F04` (`estimator_crash`) and `F14` (`worker_restart`) failed because the injected `estimator` `abort()` is delayed by `dumper` writing a core file under TCG emulation, so the 250 ms heartbeat check fires first and the island goes `FAILSAFE` with `HOLD` via `HB_STALE`, not `WORKER_CRASH` (which `F04` and `F14` require). Timing numbers under TCG emulation are not representative of real hardware.
 
 | ID | Name | Injection | Expected State / Action / Reason | Detection Source | Recovery Requirement |
 |---|---|---|---|---|---|

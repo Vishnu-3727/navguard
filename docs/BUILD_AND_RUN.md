@@ -188,6 +188,32 @@ Runs PX4 SITL (`sihsim_quadx`, verified with PX4 Release `1.16.1` in WSL Ubuntu 
 
 **Scope & limits:** This is a SITL closed-loop run (not real flight hardware) using PX4 SIH quadx physics, and the host planner in `host/sitl/px4_demo.py` is a deterministic scripted velocity sequence rather than an ML model. In the recorded run ([px4_sitl_run.txt](../artifacts/target_tests/px4_sitl_run.txt), `8/8` phases `PASS`), `HOLD` was executed by the PX4 flight stack in SITL; `LAND` and `RTL` are mapped to `MAV_CMD_NAV_LAND` and `MAV_CMD_NAV_RETURN_TO_LAUNCH` in `host/sitl/px4_adapter.py` but were not exercised as failsafe fallbacks.
 
+## 7. Running `x86_64` under QEMU (WSL / Linux)
+
+`scripts/qemu_x86_64_run.sh` boots a QNX 8.0 `x86_64` QEMU image under QEMU 6.2 TCG (`-accel tcg,thread=multi -smp 2 -m 1G -cpu max`), deploys the `*_x86_64` binaries from `build/qnx/` plus `scripts/run_target.sh` to `/tmp` over `scp -P 2222`, runs the 7 target unit tests, starts NavGuard, runs `python3 host/tests/fault_runner.py --target 127.0.0.1:47910` over the QEMU UDP port forward, and shuts down QEMU.
+
+1. **Build the QNX 8.0 `x86_64` QEMU image on Windows (`cmd.exe`):** `mkqnximage` does not work from Git Bash. From a Windows `cmd.exe` prompt, activate QNX SDP 8.0, change into an empty directory, and redirect stdin from `nul` so `mkqnximage.bat` does not prompt:
+
+   ```bat
+   %USERPROFILE%\qnx800\qnxsdp-env.bat
+   mkdir qnx_qemu_img && cd qnx_qemu_img
+   mkqnximage.bat --type=qemu --arch=x86_64 --ssh-ident=<pubkey path> < nul
+   ```
+
+   This generates `ifs.bin` and `disk-qemu.vmdk` in `qnx_qemu_img`.
+
+2. **Run from WSL / Linux** (requires `qemu-system-x86_64`, `ssh`, `scp`, `python3`, and `./qnx/build.sh` already built):
+
+   ```sh
+   scripts/qemu_x86_64_run.sh <IMAGE_DIR> <KEY> [BUILD_DIR]
+   ```
+
+   - `IMAGE_DIR`: `mkqnximage` output folder holding `ifs.bin` and `disk-qemu.vmdk` (the script works on a temporary copy so the original image directory stays clean).
+   - `KEY`: SSH private key whose public half was passed to `mkqnximage --ssh-ident`.
+   - `BUILD_DIR`: directory containing `*_x86_64` binaries (defaults to `build/qnx`).
+
+**Recorded QEMU 6.2 TCG results ([artifacts/target_tests/x86_64_qemu/](../artifacts/target_tests/x86_64_qemu/)):** Under WSL2 QEMU 6.2 TCG (no KVM; 2 vCPU, 1 GB), all 7 unit tests pass (`1704` checks, `0` failures in [unit_tests.txt](../artifacts/target_tests/x86_64_qemu/unit_tests.txt)), the full 5-process tree runs with matching priorities ([target_info.txt](../artifacts/target_tests/x86_64_qemu/target_info.txt)), and the fault suite scores `19/21` ([fault_run_qnx_x86_64_qemu.json](../artifacts/target_tests/x86_64_qemu/fault_run_qnx_x86_64_qemu.json), [fault_run.txt](../artifacts/target_tests/x86_64_qemu/fault_run.txt)). `F04` (`estimator_crash`) and `F14` (`worker_restart`) fail because the injected `estimator` `abort()` is delayed by `dumper` writing a core file under TCG emulation, so the 250 ms heartbeat check fires first and the island goes `FAILSAFE` with `HOLD` via `HB_STALE` rather than `WORKER_CRASH` (which `F04` and `F14` require). Timing numbers under TCG emulation are not representative of real hardware.
+
 ## Troubleshooting
 
 - **No ping to `<target-host>`:** Confirm the Raspberry Pi 5 and host laptop are on the same LAN/subnet, Ethernet is connected, and the Pi 5 booted `ifs-rpi5.bin`. Check your router DHCP lease table or attach a 3.3 V USB-to-UART adapter (`115200 8N1`) to see the boot console and IP address.

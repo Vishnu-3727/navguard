@@ -23,7 +23,7 @@ Recorded 2026-12-08 on the development laptop; updated 2026-12-09 after QNX SDP 
 | `qcc` | wraps GCC 12.2.0; targets used: `gcc_ntoaarch64le` and `gcc_ntox86_64`; linking needs `-lm` (`sqrt`, `__isfinite`, `__signbitf`) |
 | QNX BSP (Pi 5) | QNX SDP 8.0 BSP for Raspberry Pi 5 (`com.qnx.qnx800.bsp.hw.raspberrypi_bcm2712_rpi5` 0.5.0 build 738), unzipped at `<home>\qnx_bsp\rpi5`; prebuilt image `images/ifs-rpi5.bin` (43,853,252 bytes), build file `images/rpi5.build` |
 | QEMU (Windows) | no `qemu-system-x86_64`, `qemu-system-aarch64` or `qemu-img` on `PATH` |
-| QEMU (WSL) | no `qemu-system-x86_64` found |
+| QEMU (WSL) | *(2026-12-08 audit)* no `qemu-system-x86_64` found; *(update 2026-12-10)* QEMU 6.2 installed in WSL2 (TCG, no KVM) for `x86_64` verification |
 | Raspberry Pi 5 (8 GB) | **booting QNX 8.0** (`aarch64le`) from reused Ubuntu Server microSD card (not reformatted); `uname -a`: `QNX localhost 8.0.0 2026/10/30-09:09:47EDT RaspberryPi5 aarch64le` |
 | Build | `qnx/build.sh` (Task 11) |
 
@@ -80,6 +80,8 @@ QNX_TARGET=
 > wsl bash -lc 'command -v qemu-system-x86_64'
 (no output)
 ```
+
+> **Update (2026-12-10):** QEMU 6.2 was installed in WSL2 (TCG, no KVM) on 2026-12-10 to run QNX 8.0 `x86_64` verification (`artifacts/target_tests/x86_64_qemu/`); the 2026-12-08 audit lines above are retained as history.
 
 ## Target status
 

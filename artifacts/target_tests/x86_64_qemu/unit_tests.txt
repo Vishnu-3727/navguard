@@ -1,0 +1,9 @@
+QNX 8.0 x86_64 under QEMU 6.2 TCG (WSL2 Ubuntu 22.04, no KVM), 2 vCPU, 1 GB, mkqnximage --type=qemu --arch=x86_64 default image, 2026-12-10
+QNX qnxvm 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+test_protocol exit=0 test_protocol: 58 checks, 0 failures
+test_validation exit=0 test_validation: 38 checks, 0 failures
+test_gate exit=0 test_gate: 53 checks, 0 failures
+test_state_machine exit=0 test_state_machine: 1140 checks, 0 failures
+test_safety_tick exit=0 test_safety_tick: 331 checks, 0 failures
+test_estimator exit=0 test_estimator: 46 checks, 0 failures
+test_restart_policy exit=0 test_restart_policy: 38 checks, 0 failures
