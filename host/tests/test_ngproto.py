@@ -189,21 +189,19 @@ class ErrorTest(unittest.TestCase):
             ngproto.decode_telemetry(b"\x00" * 35)
         self.assertEqual(cm.exception.code, E_LEN)
 
-    def test_out_of_range_integer_fields_raise_e_range(self):
-        with self.assertRaises(NgError) as cm:
-            ngproto.encode(MSG_TELEMETRY, 1, 0, Telemetry(gps_quality=256))
-        self.assertEqual(cm.exception.code, E_RANGE)
+    def test_out_of_range_integer_fields_encode_to_empty(self):
+        # ng_encode() returns 0 instead of leaking a range error, so encode()
+        # must keep the documented b"" contract (A3 finding 13).
+        for msg_type, payload in (
+            (MSG_TELEMETRY, Telemetry(gps_quality=256)),
+            (MSG_TELEMETRY, Telemetry(status_flags=-1)),
+            (MSG_DECISION, Decision(state=256)),
+            (MSG_DECISION, Decision(reason=0x10000)),
+        ):
+            self.assertEqual(ngproto.encode(msg_type, 1, 0, payload), b"")
 
         with self.assertRaises(NgError) as cm:
-            ngproto.encode(MSG_TELEMETRY, 1, 0, Telemetry(status_flags=-1))
-        self.assertEqual(cm.exception.code, E_RANGE)
-
-        with self.assertRaises(NgError) as cm:
-            ngproto.encode(MSG_DECISION, 1, 0, Decision(state=256))
-        self.assertEqual(cm.exception.code, E_RANGE)
-
-        with self.assertRaises(NgError) as cm:
-            ngproto.encode(MSG_DECISION, 1, 0, Decision(reason=0x10000))
+            ngproto._check_range(256, 0, 255, "gps_quality")
         self.assertEqual(cm.exception.code, E_RANGE)
 
     def test_decode_frame_of_type(self):

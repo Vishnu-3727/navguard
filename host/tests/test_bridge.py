@@ -41,7 +41,9 @@ class BridgeCase(unittest.TestCase):
         self.assertFalse(self.bridge.is_alive(), "bridge thread still running")
         self.assertFalse(self.target.is_alive(), "fake target thread still running")
 
-    def warm(self, ticks=15, require_normal=True):
+    def warm(self, ticks=30, require_normal=True):
+        # Like safety_rm, the stand-in starts in FAILSAFE (no heartbeat yet)
+        # and needs about 2.1 s (FAILSAFE -> DEGRADED -> NORMAL) to reach NORMAL.
         start = len(self.bridge.decisions)
         for _ in range(ticks):
             self.t_us += 100_000
@@ -64,7 +66,7 @@ class BridgeCase(unittest.TestCase):
             )
 
     def test_normal_flight_gives_normal_decisions(self):
-        self.warm(15)
+        self.warm()
         decision = self.bridge.wait_decision(
             lambda d: d.state == ST_NORMAL, timeout=TIMEOUT
         )
@@ -72,7 +74,7 @@ class BridgeCase(unittest.TestCase):
         self.assertEqual(decision.action, ACT_PASS)
 
     def test_f05_nan_proposal_holds_nonfinite(self):
-        self.warm(15)
+        self.warm()
         start = len(self.bridge.decisions)
         self.bridge.inject_nonfinite(t_us=self.t_us + 100_000)
         decision = self.bridge.wait_decision(
@@ -83,7 +85,7 @@ class BridgeCase(unittest.TestCase):
         self.assertEqual(decision.reason, R_NONFINITE)
 
     def test_f08_duplicate_is_rejected(self):
-        self.warm(15)
+        self.warm()
         before = self.target.stats["duplicate_rejected"]
         base = self.bridge.proposal_seq
         frame = self.bridge.send_proposal(
@@ -107,7 +109,7 @@ class BridgeCase(unittest.TestCase):
         self.assertIn("DEV STAND-IN (not QNX)", status)
 
     def test_f01_stale_sender_timestamp_is_rejected(self):
-        self.warm(15)
+        self.warm()
         newest = self.target.last_telem_us
         self.assertIsNotNone(newest, "no accepted telemetry during warm-up")
         before = self.target.stats["stale_rejected"]
@@ -125,7 +127,7 @@ class BridgeCase(unittest.TestCase):
         )
 
     def test_f09_out_of_order_telemetry_is_rejected(self):
-        self.warm(15)
+        self.warm()
         before = self.target.stats["old_rejected"]
         base = self.bridge.telemetry_seq
         telemetry = Telemetry(alt_m=10.0, gps_quality=95, nav_confidence=95,

@@ -31,6 +31,7 @@ from host.ngproto import (
     R_HB_STALE,
     R_LOCKOUT,
     R_NONE,
+    R_STALE_PROPOSAL,
     R_NONFINITE,
     R_OPERATOR,
     R_STATE,
@@ -49,6 +50,9 @@ from host.ngproto import (
 # Values copied from qnx/common/ng_config.h.
 TELEM_STALE_NS = 500_000_000
 HB_STALE_NS = 250_000_000
+# qnx/common/ng_config.h NG_PROPOSAL_STALE_NS: a proposal older than 100 ms
+# is not usable by the gate (microseconds, matching the wire t_us clock).
+PROPOSAL_STALE_US = 100_000
 GPS_DEGRADED_BELOW = 50
 CONF_DEGRADED_BELOW = 60
 MAX_RESTARTS = 3
@@ -278,9 +282,13 @@ class FakeTarget:
         self._prop_last_seq = None
         self.last_telem_us = None
         self.last_proposal_us = None
+        self._last_proposal = None
+        self._last_telem_rx_mono = None
+        self._last_prop_rx_mono = None
         self.last_now_us = 0
         self.worker_alive = True
         self.restarts_in_window = 0
+        self._pending_restarts = 0
         self._frozen_until_us = None
         self._crash_until_us = None
 
@@ -378,6 +386,7 @@ class FakeTarget:
     def set_restarts(self, count):
         with self._lock:
             self.restarts_in_window = int(count)
+            self._pending_restarts = 0
 
     def operator_reset(self):
         with self._lock:
@@ -441,6 +450,18 @@ class FakeTarget:
         return "old"
 
     def _on_telemetry(self, header, payload, addr):
+        # qnx/telemetry/telemetry_rx.c resets both trackers after a 1 s gap in
+        # received frames of this type, so a restarted sender can begin at
+        # seq=1 again. The gap is wall time, not sender t_us.
+        now_mono = time.monotonic()
+        if (
+            self._last_telem_rx_mono is not None
+            and now_mono - self._last_telem_rx_mono > 1.0
+        ):
+            self._telem_last_seq = None
+            self.last_telem_us = None
+        self._last_telem_rx_mono = now_mono
+
         # Sender-clock freshness first (mirror of ng_freshness_check): a
         # packet stamped more than 500 ms behind the newest accepted telemetry
         # is stale even when its sequence number is newer. Rejected packets
@@ -454,6 +475,16 @@ class FakeTarget:
             self._send_status(self.last_now_us, addr)
             return
 
+        telemetry = ngproto.decode_telemetry(payload)
+        err = _telemetry_ranges_ok(telemetry)
+        if err != ngproto.OK:
+            self._counters["rejected_frames"] += 1
+            self.last_reject = err
+            self._send_status(self.last_now_us, addr)
+            return
+
+        # Commit the sequence tracker only after range validation, as
+        # telemetry_rx.c:495-520 does: a rejected frame must not consume seq.
         status = self._seq_status("telemetry", header.seq)
         if status == "duplicate":
             self._counters["duplicate_rejected"] += 1
@@ -464,13 +495,6 @@ class FakeTarget:
             self._send_status(self.last_now_us, addr)
             return
 
-        telemetry = ngproto.decode_telemetry(payload)
-        err = _telemetry_ranges_ok(telemetry)
-        if err != ngproto.OK:
-            self._counters["rejected_frames"] += 1
-            self.last_reject = err
-            self._send_status(self.last_now_us, addr)
-            return
         self._counters["accepted_frames"] += 1
         self.last_telem_us = header.t_us
         self.last_now_us = header.t_us
@@ -487,17 +511,41 @@ class FakeTarget:
         if self._crash_until_us is not None and header.t_us >= self._crash_until_us:
             self._crash_until_us = None
             self.worker_alive = True
-            self.restarts_in_window += 1
+            # Count each injected restart once, at the worker's comeback.
+            self.restarts_in_window += self._pending_restarts
+            self._pending_restarts = 0
 
         self._advance_state(header.t_us, addr)
 
-        if self.sm.state in (ST_NORMAL, ST_DEGRADED):
-            action, reason = ACT_PASS, R_NONE
+        # A telemetry frame carries no command. Mirror ng_safety_tick: only a
+        # recent proposal may produce a PASS, and it must pass the gate again
+        # against the current state. Otherwise the decision is a hold, never a
+        # PASS merely because telemetry arrived.
+        if self.sm.state not in (ST_NORMAL, ST_DEGRADED):
+            action, reason, clamped = ACT_HOLD, R_STATE, None
+        elif (
+            self._last_proposal is not None
+            and self.last_proposal_us is not None
+            and 0 <= header.t_us - self.last_proposal_us <= PROPOSAL_STALE_US
+        ):
+            action, reason, clamped = gate_check(
+                self._last_proposal, self.sm.state
+            )
         else:
-            action, reason = ACT_HOLD, R_STATE
-        self._emit_decision(header.t_us, action, reason, None, addr)
+            action, reason, clamped = ACT_HOLD, R_STALE_PROPOSAL, None
+        self._emit_decision(header.t_us, action, reason, clamped, addr)
 
     def _on_proposal(self, header, payload, addr):
+        now_mono = time.monotonic()
+        if (
+            self._last_prop_rx_mono is not None
+            and now_mono - self._last_prop_rx_mono > 1.0
+        ):
+            self._prop_last_seq = None
+            self.last_proposal_us = None
+            self._last_proposal = None
+        self._last_prop_rx_mono = now_mono
+
         if (
             self.last_proposal_us is not None
             and header.t_us < self.last_proposal_us
@@ -520,6 +568,7 @@ class FakeTarget:
         proposal = ngproto.decode_proposal(payload)
         self._counters["accepted_frames"] += 1
         self.last_proposal_us = header.t_us
+        self._last_proposal = proposal
         self.last_now_us = header.t_us
 
         self._advance_state(header.t_us, addr)
@@ -541,13 +590,16 @@ class FakeTarget:
         elif cmd == "estimator_crash":
             self.worker_alive = False
             self._crash_until_us = t_us + 1_500_000
+            self._pending_restarts += 1
             self._advance_state(t_us, addr)
             self._send_status(t_us, addr)
             self._emit_decision(t_us, ACT_HOLD, R_WORKER_CRASH, None, addr)
         elif cmd == "worker_restart":
             self.worker_alive = False
             self._crash_until_us = t_us + 250_000
-            self.restarts_in_window += 1
+            # restarts_in_window is advanced once per injection when the
+            # worker actually comes back (in _on_telemetry), not here.
+            self._pending_restarts += 1
             self._advance_state(t_us, addr)
             self._send_status(t_us, addr)
             reason = R_LOCKOUT if self.sm.state == ST_LOCKOUT else R_WORKER_CRASH
@@ -555,12 +607,14 @@ class FakeTarget:
         elif cmd == "operator_reset":
             if self.sm.state != ST_LOCKOUT:
                 self.restarts_in_window = 0
+                self._pending_restarts = 0
                 self._send_status(t_us, addr)
                 return
             health = self._health(t_us)
             transition = self.sm.operator_reset(health, t_us * 1000)
             if transition is not None:
                 self.restarts_in_window = 0
+                self._pending_restarts = 0
                 self._record_transition(transition)
                 self._send_status(t_us, addr)
                 self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
@@ -573,10 +627,14 @@ class FakeTarget:
             self._last_status_us = None
             self.last_telem_us = None
             self.last_proposal_us = None
+            self._last_proposal = None
+            self._last_telem_rx_mono = None
+            self._last_prop_rx_mono = None
             self._telem_last_seq = None
             self._prop_last_seq = None
             self.worker_alive = True
             self.restarts_in_window = 0
+            self._pending_restarts = 0
             self._frozen_until_us = None
             self._crash_until_us = None
         elif cmd in ("cpu_stress_on", "cpu_stress_off"):
@@ -592,9 +650,9 @@ class FakeTarget:
         else:
             telem_age_ns = max(0, now_us - self.last_telem_us) * 1000
         if self.last_proposal_us is None:
-            # Startup grace: before the worker's first heartbeat there is
-            # nothing to be stale; liveness is covered by worker_alive.
-            hb_age_ns = 0
+            # qnx/safety_rm/safety_tick.c:39 maps hb_ns == 0 (no heartbeat
+            # ever) to UINT64_MAX so the state machine stays stale.
+            hb_age_ns = 10 ** 12
         else:
             hb_age_ns = max(0, now_us - self.last_proposal_us) * 1000
         return Health(
@@ -659,7 +717,11 @@ class FakeTarget:
     def _send_status(self, t_us, addr):
         health = self._health(t_us)
         telem_age_ms = health.telem_age_ns // 1_000_000
-        hb_age_ms = health.hb_age_ns // 1_000_000
+        # safety_rm.c:261-263 presents "no heartbeat yet" as 0 ms even though
+        # the state machine sees an infinite age.
+        hb_age_ms = 0 if self.last_proposal_us is None else (
+            health.hb_age_ns // 1_000_000
+        )
         if self.sm.state == ST_NORMAL:
             hold_ms = RECOVERY_HOLD_NS // 1_000_000
         elif self.sm.healthy:

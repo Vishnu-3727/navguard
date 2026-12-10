@@ -246,9 +246,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         else:
             host_name = host_header.rsplit(":", 1)[0]
         configured_host = str(self.server.server_address[0]).lower()
-        if host_name.lower() not in {"localhost", "127.0.0.1", configured_host}:
-            self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
-            return
+        # A wildcard bind has no single Host name to allowlist; a remote
+        # browser sends the machine's real name, not the literal wildcard.
+        if configured_host not in ("0.0.0.0", "::", ""):
+            if host_name.lower() not in {"localhost", "127.0.0.1", configured_host}:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
+                return
         origin = self.headers.get("Origin")
         if origin is not None and origin.strip().lower() != f"http://{host_header}".lower():
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "forbidden"})
@@ -265,7 +268,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid Content-Length"})
             return
         if content_len > 0:
-            self.rfile.read(content_len)
+            # Bound the read so a client that declares a body but never sends
+            # it cannot pin a handler thread forever.
+            self.connection.settimeout(2.0)
+            try:
+                body = self.rfile.read(content_len)
+            except OSError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "incomplete body"})
+                return
+            finally:
+                self.connection.settimeout(None)
+            if len(body) != content_len:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "incomplete body"})
+                return
 
         if path == "/reset":
             self.server.flight_loop.operator_reset()

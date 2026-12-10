@@ -307,6 +307,85 @@ static void test_operator_reset(void)
     NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1300), &tr) == 0);
 }
 
+static void test_operator_reset_refuses_max_restarts(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.restarts_in_window = NG_MAX_RESTARTS;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
+    /* Direct fallback path without cleared restart budget must be refused. */
+    health_healthy(&h);
+    h.restarts_in_window = NG_MAX_RESTARTS;
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1100), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
+    h.restarts_in_window = (uint8_t)(NG_MAX_RESTARTS + 1);
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1110), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
+    /* Once the restart budget is cleared, reset succeeds and stays out of lockout. */
+    h.restarts_in_window = 0u;
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1120), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.from == NG_ST_LOCKOUT);
+    NG_CHECK(tr.to == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_OPERATOR);
+
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1120), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+}
+
+static void test_estimator_health_strict_est_ok(void)
+{
+    static const uint8_t bad_vals[] = { 3u, 7u, 255u };
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    /* DEGRADED (1) is acceptable and does not trigger failsafe. */
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.estimator_health = NG_ESTIMATOR_DEGRADED;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    /* Any value other than OK or DEGRADED is treated as failed. */
+    for (size_t i = 0u; i < sizeof bad_vals / sizeof bad_vals[0]; i++) {
+        drive_to_normal(&sm);
+        health_healthy(&h);
+        h.estimator_health = bad_vals[i];
+        NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+        NG_CHECK(sm.state == NG_ST_FAILSAFE);
+        NG_CHECK(tr.reason == NG_R_EST_FAILED);
+    }
+
+    /* Unknown estimator_health from INIT also failsafe-trips immediately. */
+    ng_sm_init(&sm, NG_ACT_HOLD);
+    health_healthy(&h);
+    h.estimator_health = 7u;
+    NG_CHECK(ng_sm_step(&sm, &h, 0, &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_EST_FAILED);
+
+    /* Operator reset also refuses unknown estimator_health values. */
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.restarts_in_window = NG_MAX_RESTARTS;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
+    health_healthy(&h);
+    h.estimator_health = 7u;
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1100), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+}
+
 int main(void)
 {
     test_init_requires_hold();
@@ -321,5 +400,7 @@ int main(void)
     test_restarts_force_lockout();
     test_lockout_ignores_healthy();
     test_operator_reset();
+    test_operator_reset_refuses_max_restarts();
+    test_estimator_health_strict_est_ok();
     return ng_test_summary("test_state_machine");
 }

@@ -8,7 +8,11 @@
 
 #include "ng_config.h"
 
-#define NG_ESTIMATOR_FAILED 2
+static int ng_est_ok(uint8_t estimator_health)
+{
+    return (estimator_health == NG_ESTIMATOR_OK ||
+            estimator_health == NG_ESTIMATOR_DEGRADED) ? 1 : 0;
+}
 
 void ng_sm_init(ng_sm_t *sm, ng_action_t fallback)
 {
@@ -82,7 +86,7 @@ int ng_sm_step(ng_sm_t *sm, const ng_health_t *h, uint64_t now_ns,
 
     telem_fresh = (h->telem_age_ns <= NG_TELEM_STALE_NS);
     hb_fresh = (h->hb_age_ns <= NG_HB_STALE_NS);
-    est_ok = (h->estimator_health != NG_ESTIMATOR_FAILED);
+    est_ok = ng_est_ok(h->estimator_health);
     alive = (h->worker_alive != 0u);
 
     if (!telem_fresh)
@@ -139,12 +143,14 @@ int ng_sm_operator_reset(ng_sm_t *sm, const ng_health_t *h, uint64_t now_ns,
         return 0;
     if (sm->state != NG_ST_LOCKOUT)
         return 0;
+    if (h->restarts_in_window >= NG_MAX_RESTARTS)
+        return 0;
 
     if (h->telem_age_ns > NG_TELEM_STALE_NS)
         return 0;
     if (h->hb_age_ns > NG_HB_STALE_NS)
         return 0;
-    if (h->estimator_health == NG_ESTIMATOR_FAILED)
+    if (!ng_est_ok(h->estimator_health))
         return 0;
     if (h->worker_alive == 0u)
         return 0;

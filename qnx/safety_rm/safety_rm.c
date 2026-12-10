@@ -38,6 +38,8 @@
 #include "safety_tick.h"
 #include "state_machine.h"
 
+#define NG_FLIGHT_MODE_MAX 5
+
 /* --- Shared seqlock slots --- */
 
 typedef struct {
@@ -57,6 +59,7 @@ typedef struct {
     ng_seqlock_t lock;
     uint8_t      alive;
     uint8_t      restarts_in_window;
+    int32_t      worker_pid;
 } worker_slot_t;
 
 typedef struct {
@@ -483,6 +486,7 @@ static int require_root_devctl(resmgr_context_t *ctp, const char *cmd_name,
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
 {
     static atomic_int warned_set_telem = 0;
+    static atomic_int warned_heartbeat = 0;
     static atomic_int warned_set_worker = 0;
     static atomic_int warned_set_peer = 0;
     static atomic_int warned_set_rxstats = 0;
@@ -588,6 +592,12 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         ng_rm_telem_t t;
         memcpy(&t, data, sizeof t);
+        if (t.telem.gps_quality > 100 ||
+            t.telem.nav_confidence > 100 ||
+            t.telem.estimator_health > NG_ESTIMATOR_FAILED ||
+            t.telem.flight_mode > NG_FLIGHT_MODE_MAX) {
+            return EINVAL;
+        }
         uint64_t rx_ns = monotonic_ns();
         ng_seq_write_begin(&g_telem_slot.lock);
         g_telem_slot.has_telem = 1u;
@@ -599,6 +609,33 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     }
 
     case NG_DCMD_HEARTBEAT: {
+        worker_slot_t w;
+        if (!ng_seq_read(&g_worker_slot.lock, &w, &g_worker_slot, sizeof w))
+            return EAGAIN;
+
+        struct _client_info info;
+        memset(&info, 0, sizeof info);
+        if (ConnectClientInfo(ctp->info.scoid, &info, 0) != 0) {
+            if (g_slog != NULL && atomic_exchange(&warned_heartbeat, 1) == 0) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "devctl(HEARTBEAT) rejected: ConnectClientInfo failed: %s",
+                       strerror(errno));
+            }
+            return EPERM;
+        }
+
+        int authorized = (w.worker_pid == 0)
+            ? (info.cred.euid == 0)
+            : (info.pid > 0 && (int64_t)info.pid == (int64_t)w.worker_pid);
+        if (!authorized) {
+            if (g_slog != NULL && atomic_exchange(&warned_heartbeat, 1) == 0) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "devctl(HEARTBEAT) rejected: EPERM for pid=%d euid=%u (worker_pid=%d)",
+                       (int)info.pid, (unsigned)info.cred.euid, (int)w.worker_pid);
+            }
+            return EPERM;
+        }
+
         uint64_t rx_ns = monotonic_ns();
         ng_seq_write_begin(&g_hb_slot.lock);
         g_hb_slot.hb_ns = rx_ns;
@@ -617,6 +654,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         ng_seq_write_begin(&g_worker_slot.lock);
         g_worker_slot.alive = w.alive;
         g_worker_slot.restarts_in_window = w.restarts_in_window;
+        g_worker_slot.worker_pid = w.worker_pid;
         ng_seq_write_end(&g_worker_slot.lock);
         return EOK;
     }
@@ -1161,6 +1199,8 @@ int main(int argc, char **argv)
     ng_seq_init(&g_peer_slot.lock);
     ng_seq_init(&g_rxstats_slot.lock);
     g_worker_slot.alive = 0u;
+    g_worker_slot.restarts_in_window = 0u;
+    g_worker_slot.worker_pid = 0;
     atomic_init(&g_dec_ring.head, 0u);
     atomic_init(&g_dec_ring.tail, 0u);
     atomic_init(&g_dec_ring.drops, 0u);
@@ -1260,11 +1300,18 @@ int main(int argc, char **argv)
                NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback));
     }
 
+    int exit_code = 0;
     while (!atomic_load(&g_stop)) {
         if (dispatch_block(ctp) == NULL) {
             if (errno == EINTR)
                 continue;
+            int err = errno;
             perror("dispatch_block");
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_ERROR,
+                       "dispatch_block failed: %s", strerror(err));
+            }
+            exit_code = 1;
             break;
         }
         dispatch_handler(ctp);
@@ -1279,5 +1326,5 @@ int main(int argc, char **argv)
     if (g_udp_fd >= 0)
         close(g_udp_fd);
 
-    return 0;
+    return exit_code;
 }

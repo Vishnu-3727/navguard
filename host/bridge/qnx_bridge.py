@@ -165,14 +165,19 @@ class QnxBridge:
     def _run(self):
         while self._running.is_set():
             try:
-                data, _addr = self._sock.recvfrom(65535)
+                data, addr = self._sock.recvfrom(65535)
             except (socket.timeout, ConnectionResetError):
                 continue
             except OSError:
                 break
-            self._dispatch(data)
+            self._dispatch(data, addr)
 
-    def _dispatch(self, data):
+    def _dispatch(self, data, addr=None):
+        # The receive socket is wildcard-bound in remote mode. Only the
+        # configured target may send DECISION/STATUS frames; accepting any
+        # source lets a forged frame drive the dashboard and fault runner.
+        if addr is not None and addr[0] != self.target_addr[0]:
+            return
         try:
             header, payload = ngproto.decode(data)
         except ngproto.NgError:

@@ -43,6 +43,7 @@
 #define NG_EST_DEFAULT_FAULT_MS  1000u
 #define NG_SUP_OPEN_ATTEMPTS     10
 #define NG_SUP_OPEN_RETRY_MS     100u
+#define NG_RM_IO_TIMEOUT_NS      50000000ull /* 50 ms */
 
 typedef union {
     struct _pulse pulse;
@@ -153,7 +154,36 @@ static int check_est_msg_auth(const struct _msg_info *msg_info,
 static int is_rm_disconnect_err(int err)
 {
     return (err == EBADF || err == ENOENT || err == ENXIO ||
-            err == ESRCH || err == ECONNRESET || err == EPIPE);
+            err == ESRCH || err == ECONNRESET || err == EPIPE ||
+            err == ETIMEDOUT);
+}
+
+static int rm_devctl_once(int fd, int dcmd, void *data, size_t nbytes)
+{
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = NG_RM_IO_TIMEOUT_NS;
+    int trc = TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    if (trc == -1)
+        return errno;
+    return devctl(fd, dcmd, data, nbytes, NULL);
+}
+
+static ssize_t rm_write_once(int fd, const void *buf, size_t nbytes)
+{
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = NG_RM_IO_TIMEOUT_NS;
+    int trc = TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    if (trc == -1) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    return write(fd, buf, nbytes);
 }
 
 static int try_open_rm(int *rm_fd, int *warned_disconnected)
@@ -498,8 +528,8 @@ int main(int argc, char **argv)
                 ta.valid = 0u;
 
                 if (rm_fd >= 0) {
-                    int rc = devctl(rm_fd, NG_DCMD_GET_TELEMETRY,
-                                    &ta, sizeof ta, NULL);
+                    int rc = rm_devctl_once(rm_fd, NG_DCMD_GET_TELEMETRY,
+                                            &ta, sizeof ta);
                     if (rc != EOK) {
                         if (is_rm_disconnect_err(rc)) {
                             close(rm_fd);
@@ -517,7 +547,7 @@ int main(int argc, char **argv)
                             now_ns, &prop, &conf);
 
                 if (rm_fd >= 0) {
-                    ssize_t w = write(rm_fd, &prop, sizeof prop);
+                    ssize_t w = rm_write_once(rm_fd, &prop, sizeof prop);
                     if (w != (ssize_t)sizeof prop) {
                         int e = (w < 0) ? errno : EIO;
                         if (is_rm_disconnect_err(e)) {
@@ -529,7 +559,7 @@ int main(int argc, char **argv)
                 }
 
                 if (rm_fd >= 0) {
-                    int rc = devctl(rm_fd, NG_DCMD_HEARTBEAT, NULL, 0, NULL);
+                    int rc = rm_devctl_once(rm_fd, NG_DCMD_HEARTBEAT, NULL, 0);
                     if (rc != EOK && is_rm_disconnect_err(rc)) {
                         close(rm_fd);
                         rm_fd = -1;

@@ -38,13 +38,15 @@
 #define NG_RX_BUF_SIZE (NG_HEADER_SIZE + NG_MAX_PAYLOAD + NG_CRC_SIZE)
 #define NG_STATS_PERIOD_NS 100000000ull  /* 100 ms */
 #define NG_SESSION_GAP_NS  1000000000ull /* 1000 ms */
+#define NG_RM_IO_TIMEOUT_NS 50000000ull  /* 50 ms */
 
 static atomic_int      g_stop = 0;
 static slog2_buffer_t  g_slog = NULL;
 static int             g_sock_fd = -1;
 static uint16_t        g_port = 47910u;
 static int             g_prio = 30;
-static int             g_disable_hb = 0;
+
+static int rm_devctl_once(int fd, int dcmd, void *data, size_t nbytes);
 
 static uint64_t monotonic_ns(void)
 {
@@ -75,7 +77,8 @@ static void init_slog2(void)
 static int is_rm_disconnect_err(int err)
 {
     return (err == EBADF || err == ENOENT || err == ENXIO ||
-            err == ESRCH || err == ECONNRESET || err == EPIPE);
+            err == ESRCH || err == ECONNRESET || err == EPIPE ||
+            err == ETIMEDOUT);
 }
 
 typedef struct {
@@ -102,8 +105,8 @@ static int sync_rm_state(rm_conn_t *conn, const ng_rm_rxstats_t *stats)
         return -1;
 
     if (conn->have_peer && !conn->peer_synced) {
-        int rc = devctl(conn->fd, NG_DCMD_SET_PEER, &conn->last_peer,
-                        sizeof conn->last_peer, NULL);
+        int rc = rm_devctl_once(conn->fd, NG_DCMD_SET_PEER, &conn->last_peer,
+                                sizeof conn->last_peer);
         if (rc == EOK) {
             conn->peer_synced = 1;
         } else if (is_rm_disconnect_err(rc)) {
@@ -118,7 +121,7 @@ static int sync_rm_state(rm_conn_t *conn, const ng_rm_rxstats_t *stats)
                          stats->range_rej + stats->fault_rx;
         if (total > 0u) {
             ng_rm_rxstats_t copy = *stats;
-            int rc = devctl(conn->fd, NG_DCMD_SET_RX_STATS, &copy, sizeof copy, NULL);
+            int rc = rm_devctl_once(conn->fd, NG_DCMD_SET_RX_STATS, &copy, sizeof copy);
             if (rc == EOK) {
                 conn->stats_dirty = 0;
             } else if (is_rm_disconnect_err(rc)) {
@@ -171,13 +174,41 @@ static int ensure_rm_open(rm_conn_t *conn, const ng_rm_rxstats_t *stats)
     return -1;
 }
 
+static int rm_devctl_once(int fd, int dcmd, void *data, size_t nbytes)
+{
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = NG_RM_IO_TIMEOUT_NS;
+    int trc = TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    if (trc == -1)
+        return errno;
+    return devctl(fd, dcmd, data, nbytes, NULL);
+}
+
+static ssize_t rm_write_once(int fd, const void *buf, size_t nbytes)
+{
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = NG_RM_IO_TIMEOUT_NS;
+    int trc = TimerTimeout(CLOCK_MONOTONIC,
+                           _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                           &ev, &timeout_ns, NULL);
+    if (trc == -1) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    return write(fd, buf, nbytes);
+}
+
 static int rm_devctl(rm_conn_t *conn, const ng_rm_rxstats_t *stats,
                      int dcmd, void *data, size_t nbytes)
 {
     for (int attempt = 0; attempt < 2; attempt++) {
         if (ensure_rm_open(conn, stats) != 0)
             return -1;
-        int rc = devctl(conn->fd, dcmd, data, nbytes, NULL);
+        int rc = rm_devctl_once(conn->fd, dcmd, data, nbytes);
         if (rc == EOK)
             return 0;
         if (is_rm_disconnect_err(rc)) {
@@ -195,7 +226,7 @@ static int rm_write_proposal(rm_conn_t *conn, const ng_rm_rxstats_t *stats,
     for (int attempt = 0; attempt < 2; attempt++) {
         if (ensure_rm_open(conn, stats) != 0)
             return -1;
-        ssize_t w = write(conn->fd, prop, sizeof *prop);
+        ssize_t w = rm_write_once(conn->fd, prop, sizeof *prop);
         if (w == (ssize_t)sizeof *prop)
             return 0;
         int e = (w < 0) ? errno : EIO;
@@ -304,6 +335,38 @@ static void send_ipc_cmd(int *coid, const char *name, uint32_t cmd_id,
                          const char *label)
 {
     (void)send_ipc_cmd_timeout(coid, name, cmd_id, label, 100ull);
+}
+
+static void *operator_reset_thread(void *arg)
+{
+    (void)arg;
+
+    int sup_coid = -1;
+    int sup_rc = send_ipc_cmd_timeout(&sup_coid, NG_SUP_NAME,
+                                      NG_CMD_SUP_OPERATOR_RESET,
+                                      "operator_reset", 1500ull);
+    if (sup_coid >= 0)
+        name_close(sup_coid);
+
+    if (sup_rc == -1) {
+        int fd = open(NG_RM_PATH, O_RDWR);
+        int rc = -1;
+        if (fd >= 0) {
+            if (rm_devctl_once(fd, NG_DCMD_OPERATOR_RESET, NULL, 0) == EOK)
+                rc = 0;
+            close(fd);
+        }
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
+                   "fault operator_reset -> safety_rm %s",
+                   (rc == 0) ? "OK" : "refused/failed");
+        }
+        printf("telemetry_rx: fault operator_reset -> safety_rm %s\n",
+               (rc == 0) ? "OK" : "refused/failed");
+        fflush(stdout);
+    }
+
+    return NULL;
 }
 
 static void maybe_push_rx_stats(rm_conn_t *conn,
@@ -524,9 +587,14 @@ static void *rx_thread(void *arg)
             ng_rm_telem_t msg;
             memset(&msg, 0, sizeof msg);
             msg.telem = telem;
-            rm_devctl(&conn, &stats, NG_DCMD_SET_TELEMETRY,
-                      &msg, sizeof msg);
-            stats.rx_ok++;
+            if (rm_devctl(&conn, &stats, NG_DCMD_SET_TELEMETRY,
+                          &msg, sizeof msg) == 0) {
+                stats.rx_ok++;
+            } else {
+                stats.bad_rej++;
+                stats.last_err = -1;
+                rejected = 1;
+            }
             break;
         }
 
@@ -563,16 +631,12 @@ static void *rx_thread(void *arg)
             prop_tracker.last_t_us = hdr.t_us;
             last_prop_rx_ns = now_ns;
 
-            rm_write_proposal(&conn, &stats, &prop);
-            stats.rx_ok++;
-
-            if (!g_disable_hb) {
-                /*
-                 * Interim until the Task 15 estimator sends its own heartbeat:
-                 * a valid proposal from the ground station counts as the
-                 * navigation worker heartbeat, matching host/dev/fake_target.py.
-                 */
-                rm_devctl(&conn, &stats, NG_DCMD_HEARTBEAT, NULL, 0);
+            if (rm_write_proposal(&conn, &stats, &prop) == 0) {
+                stats.rx_ok++;
+            } else {
+                stats.bad_rej++;
+                stats.last_err = -1;
+                rejected = 1;
             }
             break;
         }
@@ -629,19 +693,20 @@ static void *rx_thread(void *arg)
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_OFF, word);
             } else if (strcmp(word, "operator_reset") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_OPERATOR_RESET;
-                int sup_rc = send_ipc_cmd_timeout(&sup_coid, NG_SUP_NAME,
-                                                  NG_CMD_SUP_OPERATOR_RESET,
-                                                  word, 1500ull);
-                if (sup_rc == -1) {
-                    int rc = rm_devctl(&conn, &stats,
-                                       NG_DCMD_OPERATOR_RESET, NULL, 0);
+                pthread_t tid;
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+                int prc = pthread_create(&tid, &attr, operator_reset_thread, NULL);
+                pthread_attr_destroy(&attr);
+                if (prc != 0) {
                     if (g_slog != NULL) {
-                        slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
-                               "fault operator_reset -> safety_rm %s",
-                               (rc == 0) ? "OK" : "refused/failed");
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "operator_reset: pthread_create failed: %s",
+                               strerror(prc));
                     }
-                    printf("telemetry_rx: fault operator_reset -> safety_rm %s\n",
-                           (rc == 0) ? "OK" : "refused/failed");
+                    printf("telemetry_rx: operator_reset: pthread_create failed: %s\n",
+                           strerror(prc));
                     fflush(stdout);
                 }
             } else if (strcmp(word, "timing_reset") == 0) {
@@ -699,7 +764,9 @@ static void *rx_thread(void *arg)
 
 static void usage(const char *prog)
 {
-    fprintf(stderr, "usage: %s [-p port] [-r prio] [-K]\n", prog);
+    fprintf(stderr, "usage: %s [-p port] [-r prio] [-K]\n"
+                    "  -K  accepted for compatibility (no-op; estimator owns heartbeat)\n",
+            prog);
 }
 
 int main(int argc, char **argv)
@@ -724,7 +791,7 @@ int main(int argc, char **argv)
             }
             break;
         case 'K':
-            g_disable_hb = 1;
+            /* Accepted for compatibility; estimator is the only heartbeat writer. */
             break;
         default:
             usage(argv[0]);
@@ -803,12 +870,13 @@ int main(int argc, char **argv)
         }
     }
 
-    printf("telemetry_rx: port=%u prio=%d heartbeat=%s\n",
-           (unsigned)g_port, g_prio, g_disable_hb ? "off" : "interim");
+    printf("telemetry_rx: port=%u prio=%d heartbeat=estimator-only\n",
+           (unsigned)g_port, g_prio);
     fflush(stdout);
     if (g_slog != NULL) {
-        slog2f(g_slog, 0, SLOG2_INFO, "started port=%u prio=%d heartbeat=%s",
-               (unsigned)g_port, g_prio, g_disable_hb ? "off" : "interim");
+        slog2f(g_slog, 0, SLOG2_INFO,
+               "started port=%u prio=%d heartbeat=estimator-only",
+               (unsigned)g_port, g_prio);
     }
 
     pthread_join(rx_tid, NULL);

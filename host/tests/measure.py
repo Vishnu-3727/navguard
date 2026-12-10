@@ -155,10 +155,18 @@ class MeasurementSession:
             flight_mode=MODE_MISSION,
         )
 
-    def send_keepalive(self):
-        """Send one healthy telemetry frame to keep the target link fresh."""
+    def send_keepalive(self, with_proposal=False):
+        """Send one healthy telemetry frame, optionally with a proposal.
+
+        A valid proposal doubles as the worker heartbeat on QNX, so the
+        loop-timing window needs one to exercise the command gate. The default
+        stays telemetry-only for fault-detection waits, where losing the
+        heartbeat must remain observable.
+        """
         t = self._next_t_us()
         self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+        if with_proposal:
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
         self.target.refresh()
 
     def healthy_step(self):
@@ -169,8 +177,11 @@ class MeasurementSession:
         self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
         self.target.refresh()
 
-    def sleep_keepalive(self, duration_s):
-        """Sleep for ``duration_s`` while sending healthy telemetry every 20 ms."""
+    def sleep_keepalive(self, duration_s, with_proposal=False):
+        """Sleep for ``duration_s`` sending healthy telemetry every 20 ms.
+
+        ``with_proposal`` is set only for the loop-timing window.
+        """
         deadline = time.monotonic() + float(duration_s)
         last_send = 0.0
         while True:
@@ -178,7 +189,7 @@ class MeasurementSession:
             if now >= deadline:
                 break
             if (now - last_send) >= KEEPALIVE_PERIOD_S:
-                self.send_keepalive()
+                self.send_keepalive(with_proposal=with_proposal)
                 last_send = time.monotonic()
             else:
                 time.sleep(min(POLL_STEP_S, max(0.0, deadline - now)))
@@ -320,9 +331,9 @@ class MeasurementSession:
 
     def measure_loop_timing(self, window_s):
         """Reset loop timing counters, run for ``window_s``, and read STATUS."""
-        self.send_keepalive()
+        self.send_keepalive(with_proposal=True)
         self.bridge.send_fault("timing_reset")
-        self.sleep_keepalive(window_s)
+        self.sleep_keepalive(window_s, with_proposal=True)
         start_idx = len(self.bridge.statuses)
         _, pairs = self.wait_next_periodic_status(
             start_idx, timeout_s=STATUS_WAIT_S, keep_telem=True

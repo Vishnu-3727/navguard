@@ -338,7 +338,9 @@ def encode(msg_type, seq, t_us, payload, cap=None):
         return b""
     try:
         body = _payload_bytes(msg_type, payload)
-    except TypeError:
+    except (TypeError, NgError):
+        # Range checks raise NgError; ng_encode() returns 0 instead of
+        # propagating an error, so keep the same b"" contract here.
         return b""
 
     frame = _HEADER.pack(

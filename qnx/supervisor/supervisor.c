@@ -50,8 +50,12 @@ extern char **environ;
 #define NG_RM_RESPAWN_DELAY_MS    100u
 #define NG_RM_STALL_POLL_MS       100u
 #define NG_RM_STALL_TIMEOUT_MS    200u
+#define NG_RM_STALL_MAX_FAILS     3u
+#define NG_RM_DEVCTL_TIMEOUT_MS   50u
+#define NG_RM_SPAWN_BACKOFF_MAX_MS 5000u
+#define NG_RM_SPAWN_LOG_INTERVAL_MS 1000u
 #define NG_RM_MAX_RESTARTS        5u
-#define NG_RM_RESTART_WINDOW_NS   NG_MS_TO_NS(60000u)
+#define NG_EST_NAME_WAIT_MS       50u
 #define NG_SUP_EXIT_RING_CAP      16
 
 typedef union {
@@ -190,19 +194,61 @@ static int check_sup_msg_auth(const struct _msg_info *msg_info,
 
 static int is_rm_disconnect_err(int err)
 {
+    /*
+     * ETIMEDOUT is included deliberately: a devctl whose send or reply timed
+     * out means /dev/navguard/control is not dispatching, so the fd is
+     * abandoned and reopened rather than reused.
+     */
     return (err == EBADF || err == ENOENT || err == ENXIO ||
-            err == ESRCH || err == ECONNRESET || err == EPIPE);
+            err == ESRCH || err == ECONNRESET || err == EPIPE ||
+            err == ETIMEDOUT);
 }
 
-static void report_worker_to_rm(int *rm_fd, uint8_t alive, uint8_t restarts)
+/*
+ * Bound one /dev/navguard/control devctl with a send+reply timeout so the
+ * supervisor's only dispatch thread can never block forever on safety_rm.
+ * Return EOK on success or an errno value on failure.
+ */
+static int rm_devctl(int fd, int dcmd, void *data, size_t nbytes, int *dev_info)
+{
+    struct sigevent ev;
+    SIGEV_UNBLOCK_INIT(&ev);
+    uint64_t timeout_ns = NG_MS_TO_NS(NG_RM_DEVCTL_TIMEOUT_MS);
+    (void)TimerTimeout(CLOCK_MONOTONIC,
+                       _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY,
+                       &ev, &timeout_ns, NULL);
+    int rc = devctl(fd, dcmd, data, nbytes, dev_info);
+    if (rc == -1)
+        rc = errno;
+    return rc;
+}
+
+static pid_t msg_sender_pid(const struct _msg_info *msg_info)
+{
+    if (msg_info->pid > 0)
+        return (pid_t)msg_info->pid;
+
+    struct _client_info info;
+    memset(&info, 0, sizeof info);
+    if (msg_info->scoid > 0 &&
+        ConnectClientInfo(msg_info->scoid, &info, 0) == 0) {
+        return (pid_t)info.pid;
+    }
+    return -1;
+}
+
+static void report_worker_to_rm(int *rm_fd, uint8_t alive, uint8_t restarts,
+                                pid_t worker_pid)
 {
     if (*rm_fd < 0)
         return;
 
     ng_rm_worker_t w;
+    memset(&w, 0, sizeof w);
     w.alive = alive;
     w.restarts_in_window = restarts;
-    int rc = devctl(*rm_fd, NG_DCMD_SET_WORKER, &w, sizeof w, NULL);
+    w.worker_pid = (worker_pid > 0) ? (int32_t)worker_pid : 0;
+    int rc = rm_devctl(*rm_fd, NG_DCMD_SET_WORKER, &w, sizeof w, NULL);
     if (rc != EOK && is_rm_disconnect_err(rc)) {
         close(*rm_fd);
         *rm_fd = -1;
@@ -317,9 +363,50 @@ static void *reaper_thread(void *arg)
     return NULL;
 }
 
+/*
+ * A restarted supervisor inherits any estimator orphaned by the previous
+ * instance. It still holds NG_EST_NAME and keeps heartbeating, so a second
+ * estimator can only fail name_attach and get charged as a crash. Find the
+ * holder through the name service and kill it before spawning our own.
+ */
+static void kill_existing_estimator(void)
+{
+    int coid = name_open(NG_EST_NAME, 0);
+    if (coid < 0)
+        return;
+
+    struct _client_info info;
+    memset(&info, 0, sizeof info);
+    if (ConnectClientInfo(coid, &info, 0) == 0) {
+        pid_t pid = (pid_t)info.pid;
+        if (pid > 0 && pid != getpid()) {
+            if (g_slog != NULL) {
+                slog2f(g_slog, 0, SLOG2_WARNING,
+                       "killing existing %s holder pid=%d before spawn",
+                       NG_EST_NAME, (int)pid);
+            }
+            kill(pid, SIGKILL);
+        }
+    }
+    name_close(coid);
+
+    /* Give the name service a moment to release NG_EST_NAME. */
+    for (uint32_t waited_ms = 0u; waited_ms < NG_EST_NAME_WAIT_MS;
+         waited_ms += 10u) {
+        int probe = name_open(NG_EST_NAME, 0);
+        if (probe < 0)
+            break;
+        name_close(probe);
+        sleep_ms_interruptible(10u);
+        if (atomic_load(&g_stop))
+            break;
+    }
+}
+
 static int spawn_estimator(const char *est_path, pid_t *out_pid)
 {
     char *argv_est[] = { (char *)est_path, NULL };
+    kill_existing_estimator();
     pid_t pid = -1;
     posix_spawnattr_t attr;
     int attr_init = (posix_spawnattr_init(&attr) == 0);
@@ -360,16 +447,38 @@ static int spawn_estimator(const char *est_path, pid_t *out_pid)
     return 0;
 }
 
-static int spawn_safety_rm(const char *rm_path, pid_t *out_pid)
+static uint32_t rm_spawn_next_backoff_ms(uint32_t backoff_ms)
+{
+    uint32_t next = backoff_ms * 2u;
+    if (next < backoff_ms || next > NG_RM_SPAWN_BACKOFF_MAX_MS)
+        next = NG_RM_SPAWN_BACKOFF_MAX_MS;
+    return next;
+}
+
+static void log_rm_spawn_failure(uint64_t now_ns, uint64_t *last_log_ns,
+                                 const char *rm_path, int err,
+                                 uint32_t backoff_ms)
+{
+    if (g_slog == NULL)
+        return;
+    if (*last_log_ns != 0u &&
+        (now_ns - *last_log_ns) < NG_MS_TO_NS(NG_RM_SPAWN_LOG_INTERVAL_MS)) {
+        return;
+    }
+    slog2f(g_slog, 0, SLOG2_ERROR,
+           "posix_spawn(%s) failed: %s; retrying in %u ms",
+           rm_path, strerror(err), (unsigned)backoff_ms);
+    *last_log_ns = now_ns;
+}
+
+static int spawn_safety_rm(const char *rm_path, pid_t *out_pid, int *out_err)
 {
     char *argv_rm[] = { (char *)rm_path, NULL };
     pid_t pid = -1;
     int rc = posix_spawn(&pid, rm_path, NULL, NULL, argv_rm, environ);
     if (rc != 0) {
-        if (g_slog != NULL) {
-            slog2f(g_slog, 0, SLOG2_ERROR,
-                   "posix_spawn(%s) failed: %s", rm_path, strerror(rc));
-        }
+        if (out_err != NULL)
+            *out_err = rc;
         return -1;
     }
     *out_pid = pid;
@@ -394,7 +503,7 @@ static uint32_t rm_restart_prune_and_count(rm_restart_state_t *r, uint64_t now_n
         uint64_t ts = r->timestamps[i];
         if (ts == 0u)
             continue;
-        if (now_ns >= ts && (now_ns - ts) < NG_RM_RESTART_WINDOW_NS) {
+        if (now_ns < ts || (now_ns - ts) <= NG_RESTART_WINDOW_NS) {
             count++;
         } else {
             r->timestamps[i] = 0u;
@@ -442,15 +551,166 @@ static void log_child_exit(const char *role, pid_t pid, int has_status, int stat
     }
 }
 
+typedef struct {
+    int                *rm_fd;
+    int                 rm_owned;
+    pid_t              *rm_pid;
+    int                *rm_stall_killed;
+    int                *rm_has_loop_seq;
+    uint32_t           *rm_last_loop_seq;
+    uint64_t           *rm_seq_stale_since_ns;
+    uint32_t           *rm_poll_fail_streak;
+    rm_restart_state_t *rm_restarts;
+    int                *rm_pending_respawn;
+    int                *rm_restart_capped;
+    uint64_t           *rm_respawn_at_ns;
+    uint32_t           *rm_spawn_backoff_ms;
+    uint64_t           *rm_spawn_log_ns;
+    pid_t              *worker_pid;
+    uint8_t            *worker_alive;
+    uint64_t           *last_hb_ns;
+    uint64_t           *worker_spawn_ns;
+    int                *stall_killed;
+    int                *pending_respawn;
+    uint64_t           *respawn_at_ns;
+    uint32_t            restart_delay_ms;
+    ng_restart_t       *policy;
+    int                *reset_pending;
+    int                *reset_rcvid;
+    pid_t              *hog_pid;
+} sup_state_t;
+
+/*
+ * One exit path for every reaped child: the CHILD_EXIT pulse and the tick's
+ * ring drain both call this, so a lost pulse cannot strand a child.
+ */
+static void handle_child_exit(sup_state_t *s, pid_t exited_pid,
+                              int has_status, int exit_status)
+{
+    if (*s->hog_pid > 0 && exited_pid == *s->hog_pid) {
+        *s->hog_pid = -1;
+        if (g_slog != NULL) {
+            slog2f(g_slog, 0, SLOG2_INFO,
+                   "cpu_hog pid=%d exited", (int)exited_pid);
+        }
+        return;
+    }
+
+    if (s->rm_owned && *s->rm_pid > 0 && exited_pid == *s->rm_pid) {
+        uint64_t now_ns = monotonic_ns();
+        *s->rm_pid = -1;
+        *s->rm_stall_killed = 0;
+        *s->rm_has_loop_seq = 0;
+        *s->rm_last_loop_seq = 0u;
+        *s->rm_seq_stale_since_ns = 0u;
+        *s->rm_poll_fail_streak = 0u;
+        *s->rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+        *s->rm_spawn_log_ns = 0u;
+        if (*s->rm_fd >= 0) {
+            close(*s->rm_fd);
+            *s->rm_fd = -1;
+        }
+        log_child_exit("safety_rm", exited_pid, has_status, exit_status);
+
+        if (!atomic_load(&g_stop)) {
+            uint32_t rm_in_win = 0u;
+            if (rm_restart_record(s->rm_restarts, now_ns, &rm_in_win)) {
+                *s->rm_pending_respawn = 1;
+                *s->rm_respawn_at_ns =
+                    now_ns + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_INFO,
+                           "scheduling safety_rm respawn in %u ms "
+                           "(rm_restarts_60s=%u total=%u)",
+                           (unsigned)NG_RM_RESPAWN_DELAY_MS,
+                           (unsigned)rm_in_win,
+                           (unsigned)s->rm_restarts->total_restarts);
+                }
+            } else {
+                *s->rm_pending_respawn = 0;
+                *s->rm_restart_capped = 1;
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_ERROR,
+                           "safety_rm restart cap (%u per 60 s) reached "
+                           "(total=%u); stopping respawn (outputs are absent, "
+                           "flight controller must treat silence as failsafe)",
+                           (unsigned)NG_RM_MAX_RESTARTS,
+                           (unsigned)s->rm_restarts->total_restarts);
+                }
+            }
+        }
+        return;
+    }
+
+    if (*s->worker_pid > 0 && exited_pid == *s->worker_pid) {
+        uint64_t now_ns = monotonic_ns();
+        *s->worker_pid = -1;
+        *s->worker_alive = 0u;
+        *s->last_hb_ns = 0u;
+        *s->worker_spawn_ns = 0u;
+        *s->stall_killed = 0;
+
+        report_worker_to_rm(s->rm_fd, 0u,
+                            ng_restart_count(s->policy, now_ns), -1);
+        log_child_exit("worker", exited_pid, has_status, exit_status);
+
+        if (!atomic_load(&g_stop)) {
+            if (*s->reset_pending) {
+                MsgReply(*s->reset_rcvid, EAGAIN, NULL, 0);
+                *s->reset_pending = 0;
+                *s->reset_rcvid = -1;
+            }
+            if (ng_restart_request(s->policy, now_ns)) {
+                *s->pending_respawn = 1;
+                *s->respawn_at_ns = now_ns + NG_MS_TO_NS(s->restart_delay_ms);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_INFO,
+                           "scheduling worker respawn in %u ms (restarts=%u)",
+                           (unsigned)s->restart_delay_ms,
+                           (unsigned)ng_restart_count(s->policy, now_ns));
+                }
+            } else if (ng_restart_allow_quarantine(s->policy)) {
+                *s->pending_respawn = 1;
+                *s->respawn_at_ns = now_ns + NG_MS_TO_NS(s->restart_delay_ms);
+                report_worker_to_rm(s->rm_fd, 0u,
+                                    ng_restart_count(s->policy, now_ns), -1);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_ERROR,
+                           "RECOVERY LOCKOUT after %d restarts in window; "
+                           "scheduling single quarantine respawn in %u ms",
+                           NG_MAX_RESTARTS, (unsigned)s->restart_delay_ms);
+                }
+            } else {
+                *s->pending_respawn = 0;
+                report_worker_to_rm(s->rm_fd, 0u,
+                                    ng_restart_count(s->policy, now_ns), -1);
+                if (g_slog != NULL) {
+                    slog2f(g_slog, 0, SLOG2_ERROR,
+                           "RECOVERY LOCKOUT: quarantine worker exited, "
+                           "waiting for operator reset");
+                }
+            }
+        }
+    }
+}
+
+static void drain_exit_status(reaper_ctx_t *ctx, sup_state_t *s, pid_t pid)
+{
+    int status = 0;
+    if (pid > 0 && take_exit_status(ctx, pid, &status))
+        handle_child_exit(s, pid, 1, status);
+}
+
 static int try_operator_reset(int *rm_fd, ng_restart_t *policy,
-                              uint8_t worker_alive, uint64_t now_ns)
+                              uint8_t worker_alive, pid_t worker_pid,
+                              uint64_t now_ns)
 {
     uint8_t prev_restarts = ng_restart_count(policy, now_ns);
-    report_worker_to_rm(rm_fd, worker_alive, 0u);
+    report_worker_to_rm(rm_fd, worker_alive, 0u, worker_pid);
     if (*rm_fd < 0)
         *rm_fd = open(NG_RM_PATH, O_RDWR);
     int rc = (*rm_fd >= 0)
-        ? devctl(*rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
+        ? rm_devctl(*rm_fd, NG_DCMD_OPERATOR_RESET, NULL, 0, NULL)
         : EAGAIN;
     if (rc != EOK && is_rm_disconnect_err(rc)) {
         close(*rm_fd);
@@ -458,7 +718,7 @@ static int try_operator_reset(int *rm_fd, ng_restart_t *policy,
     }
     if (rc == EOK || rc == EALREADY) {
         ng_restart_operator_reset(policy);
-        report_worker_to_rm(rm_fd, worker_alive, 0u);
+        report_worker_to_rm(rm_fd, worker_alive, 0u, worker_pid);
         if (g_slog != NULL) {
             slog2f(g_slog, 0, SLOG2_INFO,
                    "operator reset -> safety_rm %s (%s)",
@@ -467,7 +727,7 @@ static int try_operator_reset(int *rm_fd, ng_restart_t *policy,
         }
         return EOK;
     }
-    report_worker_to_rm(rm_fd, worker_alive, prev_restarts);
+    report_worker_to_rm(rm_fd, worker_alive, prev_restarts, worker_pid);
     if (g_slog != NULL) {
         slog2f(g_slog, 0, SLOG2_WARNING,
                "operator reset -> safety_rm refused (%s)",
@@ -560,6 +820,7 @@ int main(int argc, char **argv)
     int rm_fd = open(NG_RM_PATH, O_RDWR);
     pid_t rm_pid = -1;
     int rm_owned = 0;
+    int rm_spawn_errno = 0;
     if (rm_fd >= 0) {
         rm_owned = 0;
         if (g_slog != NULL) {
@@ -569,7 +830,8 @@ int main(int argc, char **argv)
         }
     } else {
         rm_owned = 1;
-        if (spawn_safety_rm(rm_path, &rm_pid) == 0) {
+        int spawn_err = 0;
+        if (spawn_safety_rm(rm_path, &rm_pid, &spawn_err) == 0) {
             uint64_t wait_deadline_ns = monotonic_ns() + NG_MS_TO_NS(NG_SUP_RM_WAIT_MS);
             while (!atomic_load(&g_stop) && rm_fd < 0) {
                 rm_fd = open(NG_RM_PATH, O_RDWR);
@@ -585,6 +847,8 @@ int main(int argc, char **argv)
                        NG_RM_PATH, (unsigned)NG_SUP_RM_WAIT_MS, (int)rm_pid);
             }
         }
+        if (rm_pid <= 0 && spawn_err != 0)
+            rm_spawn_errno = spawn_err;
     }
 
     if (atomic_load(&g_stop)) {
@@ -754,10 +1018,20 @@ int main(int argc, char **argv)
     uint32_t rm_last_loop_seq = 0u;
     int rm_has_loop_seq = 0;
     uint64_t rm_seq_stale_since_ns = 0u;
+    uint32_t rm_poll_fail_streak = 0u;
+    uint32_t rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+    uint64_t rm_spawn_log_ns = 0u;
 
     if (rm_owned && rm_pid <= 0) {
+        uint64_t now_ns = monotonic_ns();
         rm_pending_respawn = 1;
-        rm_respawn_at_ns = monotonic_ns() + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+        rm_respawn_at_ns = now_ns + NG_MS_TO_NS(rm_spawn_backoff_ms);
+        if (rm_spawn_errno != 0) {
+            log_rm_spawn_failure(now_ns, &rm_spawn_log_ns, rm_path,
+                                 rm_spawn_errno, rm_spawn_backoff_ms);
+            rm_spawn_backoff_ms =
+                rm_spawn_next_backoff_ms(rm_spawn_backoff_ms);
+        }
     }
 
     if (spawn_estimator(est_path, &worker_pid) == 0) {
@@ -765,11 +1039,40 @@ int main(int argc, char **argv)
         last_hb_ns = 0u;
         worker_spawn_ns = monotonic_ns();
         report_worker_to_rm(&rm_fd, worker_alive,
-                            ng_restart_count(&policy, worker_spawn_ns));
+                            ng_restart_count(&policy, worker_spawn_ns),
+                            worker_pid);
     } else {
         pending_respawn = 1;
         respawn_at_ns = monotonic_ns() + NG_MS_TO_NS(restart_delay_ms);
     }
+
+    sup_state_t state;
+    state.rm_fd = &rm_fd;
+    state.rm_owned = rm_owned;
+    state.rm_pid = &rm_pid;
+    state.rm_stall_killed = &rm_stall_killed;
+    state.rm_has_loop_seq = &rm_has_loop_seq;
+    state.rm_last_loop_seq = &rm_last_loop_seq;
+    state.rm_seq_stale_since_ns = &rm_seq_stale_since_ns;
+    state.rm_poll_fail_streak = &rm_poll_fail_streak;
+    state.rm_restarts = &rm_restarts;
+    state.rm_pending_respawn = &rm_pending_respawn;
+    state.rm_restart_capped = &rm_restart_capped;
+    state.rm_respawn_at_ns = &rm_respawn_at_ns;
+    state.rm_spawn_backoff_ms = &rm_spawn_backoff_ms;
+    state.rm_spawn_log_ns = &rm_spawn_log_ns;
+    state.worker_pid = &worker_pid;
+    state.worker_alive = &worker_alive;
+    state.last_hb_ns = &last_hb_ns;
+    state.worker_spawn_ns = &worker_spawn_ns;
+    state.stall_killed = &stall_killed;
+    state.pending_respawn = &pending_respawn;
+    state.respawn_at_ns = &respawn_at_ns;
+    state.restart_delay_ms = restart_delay_ms;
+    state.policy = &policy;
+    state.reset_pending = &reset_pending;
+    state.reset_rcvid = &reset_rcvid;
+    state.hog_pid = &hog_pid;
 
     printf("supervisor: name=%s est=%s hb_deadline_ms=%u restart_delay_ms=%u\n",
            NG_SUP_NAME, est_path, (unsigned)hb_deadline_ms,
@@ -793,12 +1096,19 @@ int main(int argc, char **argv)
 
         if (rcvid == 0) {
             if (msg.pulse.code == NG_PULSE_HEARTBEAT) {
-                if (worker_alive) {
+                /* MsgReceive does not fill _msg_info for pulses; the
+                 * sender is identified by the pulse's scoid. */
+                struct _msg_info pulse_info;
+                memset(&pulse_info, 0, sizeof pulse_info);
+                pulse_info.scoid = msg.pulse.scoid;
+                pid_t hb_pid = msg_sender_pid(&pulse_info);
+                if (worker_alive && worker_pid > 0 && hb_pid == worker_pid) {
                     last_hb_ns = monotonic_ns();
                     if (reset_pending) {
                         uint64_t now_ns = monotonic_ns();
                         int rc = try_operator_reset(&rm_fd, &policy,
-                                                    worker_alive, now_ns);
+                                                    worker_alive, worker_pid,
+                                                    now_ns);
                         MsgReply(reset_rcvid, rc, NULL, 0);
                         reset_pending = 0;
                         reset_rcvid = -1;
@@ -806,6 +1116,15 @@ int main(int argc, char **argv)
                 }
             } else if (msg.pulse.code == NG_PULSE_TICK) {
                 uint64_t now_ns = monotonic_ns();
+
+                /*
+                 * The reaper may have failed to deliver CHILD_EXIT (for
+                 * example EAGAIN with a full channel queue). Drain its ring
+                 * so an exit pulse is only a wake-up, never the sole path.
+                 */
+                drain_exit_status(&reaper, &state, worker_pid);
+                drain_exit_status(&reaper, &state, rm_pid);
+                drain_exit_status(&reaper, &state, hog_pid);
 
                 if (worker_alive && !stall_killed) {
                     int expired = (last_hb_ns != 0u)
@@ -836,21 +1155,53 @@ int main(int argc, char **argv)
                     }
                 }
 
-                if (rm_owned && rm_pending_respawn && rm_pid <= 0 &&
-                    !rm_restart_capped && now_ns >= rm_respawn_at_ns) {
-                    rm_pending_respawn = 0;
-                    if (spawn_safety_rm(rm_path, &rm_pid) == 0) {
-                        rm_stall_killed = 0;
-                        rm_has_loop_seq = 0;
-                        rm_seq_stale_since_ns = 0u;
-                        if (rm_fd < 0)
-                            rm_fd = open(NG_RM_PATH, O_RDWR);
-                    } else {
-                        rm_pending_respawn = 1;
-                        rm_respawn_at_ns = now_ns + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+                /*
+                 * The restart cap is not a one-way latch: once every exit has
+                 * aged out of the window, re-arm and try again so a fixed
+                 * safety_rm can come back without restarting the supervisor.
+                 */
+                if (rm_owned && rm_restart_capped && rm_pid <= 0 &&
+                    rm_restart_prune_and_count(&rm_restarts, now_ns) == 0u) {
+                    rm_restart_capped = 0;
+                    rm_pending_respawn = 1;
+                    rm_respawn_at_ns =
+                        now_ns + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+                    rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+                    rm_spawn_log_ns = 0u;
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_INFO,
+                               "safety_rm restart window drained; "
+                               "re-arming respawn");
                     }
                 }
 
+                if (rm_owned && rm_pending_respawn && rm_pid <= 0 &&
+                    !rm_restart_capped && now_ns >= rm_respawn_at_ns) {
+                    rm_pending_respawn = 0;
+                    int spawn_err = 0;
+                    if (spawn_safety_rm(rm_path, &rm_pid, &spawn_err) == 0) {
+                        rm_stall_killed = 0;
+                        rm_has_loop_seq = 0;
+                        rm_seq_stale_since_ns = 0u;
+                        rm_poll_fail_streak = 0u;
+                        rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+                        rm_spawn_log_ns = 0u;
+                        if (rm_fd < 0)
+                            rm_fd = open(NG_RM_PATH, O_RDWR);
+                    } else {
+                        log_rm_spawn_failure(now_ns, &rm_spawn_log_ns,
+                                             rm_path, spawn_err,
+                                             rm_spawn_backoff_ms);
+                        rm_pending_respawn = 1;
+                        rm_respawn_at_ns =
+                            now_ns + NG_MS_TO_NS(rm_spawn_backoff_ms);
+                        rm_spawn_backoff_ms =
+                            rm_spawn_next_backoff_ms(rm_spawn_backoff_ms);
+                    }
+                }
+
+                int rm_stalled = 0;
+                const char *rm_stall_why = "loop_seq unchanged";
                 if (last_rm_poll_ns == 0u ||
                     (now_ns - last_rm_poll_ns) >= NG_MS_TO_NS(NG_RM_STALL_POLL_MS)) {
                     last_rm_poll_ns = now_ns;
@@ -858,42 +1209,59 @@ int main(int argc, char **argv)
                         rm_fd = open(NG_RM_PATH, O_RDWR);
                     if (rm_fd >= 0) {
                         ng_rm_status_t rm_st;
-                        int st_rc = devctl(rm_fd, NG_DCMD_GET_STATUS,
-                                           &rm_st, sizeof rm_st, NULL);
+                        int st_rc = rm_devctl(rm_fd, NG_DCMD_GET_STATUS,
+                                              &rm_st, sizeof rm_st, NULL);
                         if (st_rc != EOK) {
                             if (is_rm_disconnect_err(st_rc)) {
                                 close(rm_fd);
                                 rm_fd = -1;
                             }
-                        } else if (!rm_has_loop_seq || rm_st.loop_seq != rm_last_loop_seq) {
-                            rm_last_loop_seq = rm_st.loop_seq;
-                            rm_has_loop_seq = 1;
-                            rm_seq_stale_since_ns = now_ns;
-                        } else if (rm_owned && rm_pid > 0 && !rm_stall_killed &&
-                                   (now_ns - rm_seq_stale_since_ns) >=
-                                   NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS)) {
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_WARNING,
-                                       "stalled safety_rm pid=%d (loop_seq=%u unchanged for %u ms), sending SIGKILL",
-                                       (int)rm_pid, (unsigned)rm_last_loop_seq,
-                                       (unsigned)NG_RM_STALL_TIMEOUT_MS);
+                            rm_poll_fail_streak++;
+                            if (rm_poll_fail_streak >= NG_RM_STALL_MAX_FAILS ||
+                                (rm_has_loop_seq &&
+                                 (now_ns - rm_seq_stale_since_ns) >=
+                                 NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS))) {
+                                rm_stalled = 1;
+                                rm_stall_why = "GET_STATUS failed";
                             }
-                            kill(rm_pid, SIGKILL);
-                            rm_stall_killed = 1;
+                        } else {
+                            rm_poll_fail_streak = 0u;
+                            if (!rm_has_loop_seq ||
+                                rm_st.loop_seq != rm_last_loop_seq) {
+                                rm_last_loop_seq = rm_st.loop_seq;
+                                rm_has_loop_seq = 1;
+                                rm_seq_stale_since_ns = now_ns;
+                            } else if ((now_ns - rm_seq_stale_since_ns) >=
+                                       NG_MS_TO_NS(NG_RM_STALL_TIMEOUT_MS)) {
+                                rm_stalled = 1;
+                            }
                         }
                     }
+                }
+                if (rm_stalled && rm_owned && rm_pid > 0 && !rm_stall_killed) {
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "stalled safety_rm pid=%d (%s, loop_seq=%u), "
+                               "sending SIGKILL",
+                               (int)rm_pid, rm_stall_why,
+                               (unsigned)rm_last_loop_seq);
+                    }
+                    kill(rm_pid, SIGKILL);
+                    rm_stall_killed = 1;
                 }
 
                 if (rm_fd < 0)
                     rm_fd = open(NG_RM_PATH, O_RDWR);
 
                 report_worker_to_rm(&rm_fd, worker_alive,
-                                    ng_restart_count(&policy, now_ns));
+                                    ng_restart_count(&policy, now_ns),
+                                    worker_pid);
 
                 if (reset_pending) {
                     if (last_hb_ns != 0u) {
                         int rc = try_operator_reset(&rm_fd, &policy,
-                                                    worker_alive, now_ns);
+                                                    worker_alive, worker_pid,
+                                                    now_ns);
                         MsgReply(reset_rcvid, rc, NULL, 0);
                         reset_pending = 0;
                         reset_rcvid = -1;
@@ -912,98 +1280,7 @@ int main(int argc, char **argv)
                 int exit_status = 0;
                 int has_status = take_exit_status(&reaper, exited_pid, &exit_status);
 
-                if (exited_pid == hog_pid) {
-                    hog_pid = -1;
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, SLOG2_INFO,
-                               "cpu_hog pid=%d exited", (int)exited_pid);
-                    }
-                } else if (rm_owned && exited_pid == rm_pid) {
-                    uint64_t now_ns = monotonic_ns();
-                    rm_pid = -1;
-                    rm_stall_killed = 0;
-                    rm_has_loop_seq = 0;
-                    rm_last_loop_seq = 0u;
-                    rm_seq_stale_since_ns = 0u;
-                    if (rm_fd >= 0) {
-                        close(rm_fd);
-                        rm_fd = -1;
-                    }
-                    log_child_exit("safety_rm", exited_pid, has_status, exit_status);
-
-                    if (!atomic_load(&g_stop)) {
-                        uint32_t rm_in_win = 0u;
-                        if (rm_restart_record(&rm_restarts, now_ns, &rm_in_win)) {
-                            rm_pending_respawn = 1;
-                            rm_respawn_at_ns = now_ns + NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_INFO,
-                                       "scheduling safety_rm respawn in %u ms (rm_restarts_60s=%u total=%u)",
-                                       (unsigned)NG_RM_RESPAWN_DELAY_MS,
-                                       (unsigned)rm_in_win,
-                                       (unsigned)rm_restarts.total_restarts);
-                            }
-                        } else {
-                            rm_pending_respawn = 0;
-                            rm_restart_capped = 1;
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_ERROR,
-                                       "safety_rm restart cap (%u per 60 s) reached (total=%u); "
-                                       "stopping respawn (outputs are absent, flight controller must treat silence as failsafe)",
-                                       (unsigned)NG_RM_MAX_RESTARTS,
-                                       (unsigned)rm_restarts.total_restarts);
-                            }
-                        }
-                    }
-                } else if (exited_pid == worker_pid) {
-                    uint64_t now_ns = monotonic_ns();
-                    worker_pid = -1;
-                    worker_alive = 0u;
-                    last_hb_ns = 0u;
-                    worker_spawn_ns = 0u;
-                    stall_killed = 0;
-
-                    report_worker_to_rm(&rm_fd, 0u,
-                                        ng_restart_count(&policy, now_ns));
-                    log_child_exit("worker", exited_pid, has_status, exit_status);
-
-                    if (!atomic_load(&g_stop)) {
-                        if (reset_pending) {
-                            MsgReply(reset_rcvid, EAGAIN, NULL, 0);
-                            reset_pending = 0;
-                            reset_rcvid = -1;
-                        }
-                        if (ng_restart_request(&policy, now_ns)) {
-                            pending_respawn = 1;
-                            respawn_at_ns = now_ns + NG_MS_TO_NS(restart_delay_ms);
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_INFO,
-                                       "scheduling worker respawn in %u ms (restarts=%u)",
-                                       (unsigned)restart_delay_ms,
-                                       (unsigned)ng_restart_count(&policy, now_ns));
-                            }
-                        } else if (ng_restart_allow_quarantine(&policy)) {
-                            pending_respawn = 1;
-                            respawn_at_ns = now_ns + NG_MS_TO_NS(restart_delay_ms);
-                            report_worker_to_rm(&rm_fd, 0u,
-                                                ng_restart_count(&policy, now_ns));
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_ERROR,
-                                       "RECOVERY LOCKOUT after %d restarts in window; "
-                                       "scheduling single quarantine respawn in %u ms",
-                                       NG_MAX_RESTARTS, (unsigned)restart_delay_ms);
-                            }
-                        } else {
-                            pending_respawn = 0;
-                            report_worker_to_rm(&rm_fd, 0u,
-                                                ng_restart_count(&policy, now_ns));
-                            if (g_slog != NULL) {
-                                slog2f(g_slog, 0, SLOG2_ERROR,
-                                       "RECOVERY LOCKOUT: quarantine worker exited, waiting for operator reset");
-                            }
-                        }
-                    }
-                }
+                handle_child_exit(&state, exited_pid, has_status, exit_status);
             } else if (msg.pulse.code == _PULSE_CODE_DISCONNECT) {
                 ConnectDetach(msg.pulse.scoid);
             } else if (msg.pulse.code == _PULSE_CODE_UNBLOCK) {
@@ -1083,7 +1360,8 @@ int main(int argc, char **argv)
                 } else if (worker_alive) {
                     uint64_t now_ns = monotonic_ns();
                     int rc = try_operator_reset(&rm_fd, &policy,
-                                                worker_alive, now_ns);
+                                                worker_alive, worker_pid,
+                                                now_ns);
                     if (rc == EOK)
                         pending_respawn = 0;
                     MsgReply(rcvid, rc, NULL, 0);
@@ -1095,7 +1373,8 @@ int main(int argc, char **argv)
                         worker_spawn_ns = monotonic_ns();
                         stall_killed = 0;
                         report_worker_to_rm(&rm_fd, worker_alive,
-                                            ng_restart_count(&policy, worker_spawn_ns));
+                                            ng_restart_count(&policy, worker_spawn_ns),
+                                            worker_pid);
                         reset_pending = 1;
                         reset_rcvid = rcvid;
                         reset_deadline_ns = worker_spawn_ns + NG_MS_TO_NS(1000u);
@@ -1106,9 +1385,9 @@ int main(int argc, char **argv)
                 break;
 
             case NG_CMD_SUP_RM_CRASH:
-                if (!rm_owned || rm_pid <= 0) {
+                if (!rm_owned) {
                     MsgReply(rcvid, EAGAIN, NULL, 0);
-                } else {
+                } else if (rm_pid > 0) {
                     if (g_slog != NULL) {
                         slog2f(g_slog, 0, SLOG2_WARNING,
                                "cmd RM_CRASH: sending SIGKILL to safety_rm pid=%d",
@@ -1116,6 +1395,27 @@ int main(int argc, char **argv)
                     }
                     kill(rm_pid, SIGKILL);
                     MsgReply(rcvid, EOK, NULL, 0);
+                } else if (rm_restart_capped) {
+                    /*
+                     * Explicit re-arm: clear the window so the operator can
+                     * bring safety_rm back after fixing the cause.
+                     */
+                    memset(&rm_restarts, 0, sizeof rm_restarts);
+                    rm_restart_capped = 0;
+                    rm_pending_respawn = 1;
+                    rm_respawn_at_ns = monotonic_ns() +
+                                       NG_MS_TO_NS(NG_RM_RESPAWN_DELAY_MS);
+                    rm_poll_fail_streak = 0u;
+                    rm_spawn_backoff_ms = NG_RM_RESPAWN_DELAY_MS;
+                    rm_spawn_log_ns = 0u;
+                    if (g_slog != NULL) {
+                        slog2f(g_slog, 0, SLOG2_WARNING,
+                               "cmd RM_CRASH while capped: re-arming safety_rm "
+                               "restart budget");
+                    }
+                    MsgReply(rcvid, EOK, NULL, 0);
+                } else {
+                    MsgReply(rcvid, EAGAIN, NULL, 0);
                 }
                 break;
 

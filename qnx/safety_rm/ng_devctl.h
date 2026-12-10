@@ -52,6 +52,8 @@ typedef struct {
 typedef struct {
     uint8_t alive;
     uint8_t restarts_in_window;
+    uint8_t pad[2];
+    int32_t worker_pid;
 } ng_rm_worker_t;
 
 typedef struct {

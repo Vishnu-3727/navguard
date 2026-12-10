@@ -24,6 +24,10 @@
 
 #include "ng_safety_types.h"
 
+#define NG_ESTIMATOR_OK       0
+#define NG_ESTIMATOR_DEGRADED 1
+#define NG_ESTIMATOR_FAILED   2
+
 typedef struct {
     uint64_t telem_age_ns;      /* age of the newest telemetry sample */
     uint64_t hb_age_ns;         /* age of the newest worker heartbeat */
@@ -61,9 +65,10 @@ int ng_sm_step(ng_sm_t *sm, const ng_health_t *h, uint64_t now_ns,
 
 /*
  * Operator-requested reset out of LOCKOUT.
- * Returns 1 (and fills *tr) only when the machine is in LOCKOUT and the health
- * inputs are fresh; the machine then goes to FAILSAFE, never straight to
- * NORMAL. Returns 0 and changes nothing otherwise.
+ * Returns 1 (and fills *tr) only when the machine is in LOCKOUT, the restart
+ * count is below NG_MAX_RESTARTS, and the health inputs are fresh; the machine
+ * then goes to FAILSAFE, never straight to NORMAL. Returns 0 and changes
+ * nothing otherwise.
  */
 int ng_sm_operator_reset(ng_sm_t *sm, const ng_health_t *h, uint64_t now_ns,
                          ng_transition_t *tr);

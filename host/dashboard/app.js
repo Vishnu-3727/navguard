@@ -368,7 +368,8 @@
         code: FAULT_CODES[name] || `F${String(idx + 1).padStart(2, "0")}`,
         label: name,
       };
-      const shortcut = idx === 9 ? "0" : String(idx + 1);
+      // Only indices 0..9 have shortcuts (keys 1..9 and 0); F19 has none.
+      const shortcut = idx === 10 ? "" : idx === 9 ? "0" : String(idx + 1);
 
       const row = document.createElement("div");
       row.className = "fault-row";
@@ -379,11 +380,13 @@
       btn.dataset.fault = name;
       const nameSpan = document.createElement("span");
       nameSpan.textContent = `${spec.code} ${spec.label}`;
-      const keySup = document.createElement("span");
-      keySup.className = "fault-key muted";
-      keySup.textContent = `[${shortcut}]`;
       btn.appendChild(nameSpan);
-      btn.appendChild(keySup);
+      if (shortcut) {
+        const keySup = document.createElement("span");
+        keySup.className = "fault-key muted";
+        keySup.textContent = `[${shortcut}]`;
+        btn.appendChild(keySup);
+      }
       btn.addEventListener("click", () => triggerFault(name));
       row.appendChild(btn);
 

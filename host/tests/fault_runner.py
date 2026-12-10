@@ -408,7 +408,8 @@ class FaultRunner:
                     return {"transition": None, "decision": decision}
             return None
 
-        return self._wait(predicate, fault.timeout_s)
+        timeout_s = max(fault.timeout_s, 4.0) if self.is_remote else fault.timeout_s
+        return self._wait(predicate, timeout_s)
 
     def _observe_transition(self, fault, hit, inject_us):
         self._fault_entry_us = None

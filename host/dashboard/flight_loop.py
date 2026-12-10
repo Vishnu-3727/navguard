@@ -245,8 +245,8 @@ class FlightLoop:
     def _install_bridge_hook(self):
         orig_dispatch = self.bridge._dispatch
 
-        def _wrapped_dispatch(data):
-            orig_dispatch(data)
+        def _wrapped_dispatch(data, addr=None):
+            orig_dispatch(data, addr)
             try:
                 header, _ = ngproto.decode(data)
             except ngproto.NgError:
@@ -696,17 +696,25 @@ class FlightLoop:
             if self._rec_file is not None and (
                 self._rec_last_write == 0.0 or (now - self._rec_last_write) >= 0.1
             ):
-                if (
-                    self._rec_path is not None
-                    and self._rec_path.stat().st_size >= MAX_RECORDING_BYTES
-                ):
-                    self.stop_recording()
-                    self._add_event(
-                        "operator",
-                        "recording stopped at 50 MB cap",
-                        severity="WARN",
-                    )
-                else:
+                if self._rec_path is not None:
+                    try:
+                        size = self._rec_path.stat().st_size
+                    except OSError:
+                        self.stop_recording()
+                        self._add_event(
+                            "operator",
+                            "recording stopped: file unavailable",
+                            severity="WARN",
+                        )
+                        size = None
+                    if size is not None and size >= MAX_RECORDING_BYTES:
+                        self.stop_recording()
+                        self._add_event(
+                            "operator",
+                            "recording stopped at 50 MB cap",
+                            severity="WARN",
+                        )
+                if self._rec_file is not None:
                     snap = self.snapshot()
                     self._rec_file.write(json.dumps(snap) + "\n")
                     self._rec_last_write = now
