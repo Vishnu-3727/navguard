@@ -299,6 +299,7 @@ class FakeTarget:
         self._status_seq = 0
         self._sent_first_status = False
         self._last_status_us = None
+        self._rm_down_until_mono = None
 
         self._counters = {
             "frames_received": 0,
@@ -402,6 +403,10 @@ class FakeTarget:
 
     def _handle(self, data, addr):
         with self._lock:
+            if self._rm_down_until_mono is not None:
+                if time.monotonic() < self._rm_down_until_mono:
+                    return
+                self._rm_down_until_mono = None
             self._counters["frames_received"] += 1
             self.peer = addr
             try:
@@ -559,6 +564,21 @@ class FakeTarget:
                 self._record_transition(transition)
                 self._send_status(t_us, addr)
                 self._emit_decision(t_us, ACT_HOLD, R_OPERATOR, None, addr)
+        elif cmd == "safety_rm_crash":
+            self._rm_down_until_mono = time.monotonic() + 0.150
+            self.sm = SafetyStateMachine()
+            self._decision_seq = 0
+            self._status_seq = 0
+            self._sent_first_status = False
+            self._last_status_us = None
+            self.last_telem_us = None
+            self.last_proposal_us = None
+            self._telem_last_seq = None
+            self._prop_last_seq = None
+            self.worker_alive = True
+            self.restarts_in_window = 0
+            self._frozen_until_us = None
+            self._crash_until_us = None
         elif cmd in ("cpu_stress_on", "cpu_stress_off"):
             pass
 
@@ -661,6 +681,7 @@ class FakeTarget:
             f"dup_rej={self._counters['duplicate_rejected']} "
             f"old_rej={self._counters['old_rejected']} "
             f"crc_rej={self._counters['crc_rejected']} "
+            f"loop_seq={self._decision_seq} "
             f"t_us={t_us}"
         )
         self._status_seq += 1

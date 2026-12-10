@@ -24,13 +24,13 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
 
    Open `http://127.0.0.1:8080/` in your browser. The top bar displays `DEV STAND-IN · not QNX` and the 2D canvas animates the square mission in `NORMAL` state.
 
-2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 18-scenario fault suite against the stand-in:
+2. Stop the dashboard (`Ctrl+C`)—both the dashboard and `fault_runner.py` bind local UDP port `47911`, so they cannot run at the same time—and run the 19-scenario fault suite against the stand-in:
 
    ```sh
    python -m host.tests.fault_runner
    ```
 
-   **What you should see:** All 18 scenarios (`F01`–`F18`) report `pass`, and a JSON report is written to `artifacts/results/`.
+   **What you should see:** All 19 scenarios (`F01`–`F19`) report `pass`, and a JSON report is written to `artifacts/results/`.
 
 > **Concept — Decoupled Safety Architecture:**
 > Even in stand-in mode, the host simulator and dashboard never clamp or gate commands themselves. All validation happens inside the safety state machine ([qnx/safety_rm/state_machine.c](../qnx/safety_rm/state_machine.c)) and command gate ([qnx/safety_rm/command_gate.c](../qnx/safety_rm/command_gate.c)), which compile identically on host (`gcc`) and target (`qcc`).
@@ -189,10 +189,10 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    **What you should see from `./run_target.sh start`:**
 
    ```
-   started: safety_rm=<pid> telemetry_rx=<pid> supervisor=<pid>
+   started: supervisor=<pid> telemetry_rx=<pid>
    ```
 
-   `run_target.sh start` launches `safety_rm`, waits up to 3 s for `/dev/navguard/control`, launches `telemetry_rx -K`, and launches `supervisor` (which in turn spawns `estimator`). Passing `-K` to `telemetry_rx` disables its interim synthetic heartbeat (`g_disable_hb = 1` in [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L664-L666)) so `estimator` and `supervisor` remain the sole heartbeat authority.
+   `run_target.sh start` launches `telemetry_rx -K` and `supervisor` (which in turn spawns `safety_rm` and `estimator`), then waits up to 4 s for `/dev/navguard/control`. Passing `-K` to `telemetry_rx` disables its interim synthetic heartbeat (`g_disable_hb = 1` in [qnx/telemetry/telemetry_rx.c](../qnx/telemetry/telemetry_rx.c#L664-L666)) so `estimator` and `supervisor` remain the sole heartbeat authority.
 
 2. Verify QNX resource manager, scheduling priorities, privilege drop, and structured logging on the target (as `root`):
 

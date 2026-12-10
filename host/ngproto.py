@@ -165,6 +165,21 @@ EST_OK = 0
 EST_DEGRADED = 1
 EST_FAILED = 2
 
+# Recognized NG_MSG_FAULT command words
+FAULT_WORDS = (
+    "estimator_freeze",
+    "estimator_crash",
+    "estimator_nan",
+    "estimator_inf",
+    "estimator_extreme",
+    "worker_restart",
+    "cpu_stress_on",
+    "cpu_stress_off",
+    "operator_reset",
+    "timing_reset",
+    "safety_rm_crash",
+)
+
 
 class NgError(Exception):
     """Decode/validation failure carrying the C ``ng_err`` code."""

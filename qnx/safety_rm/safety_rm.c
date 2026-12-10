@@ -128,6 +128,7 @@ static atomic_uint     g_udp_errors = 0;
 static slog2_buffer_t  g_slog = NULL;
 static ng_action_t     g_fallback = NG_ACT_HOLD;
 static int             g_prio = 50;
+static gid_t           g_gid = (gid_t)NG_EST_DEFAULT_GID;
 static int             g_udp_fd = -1;
 static struct sockaddr_in g_udp_dst;
 static int             g_udp_enabled = 0;
@@ -1070,7 +1071,7 @@ static void init_slog2(void)
 
 static void usage(const char *prog)
 {
-    fprintf(stderr, "usage: %s [-p prio] [-H host] [-P port] [-f hold|land|rtl]\n",
+    fprintf(stderr, "usage: %s [-p prio] [-H host] [-P port] [-f hold|land|rtl] [-g gid]\n",
             prog);
 }
 
@@ -1080,7 +1081,7 @@ int main(int argc, char **argv)
     uint16_t port = 47911u;
     int opt;
 
-    while ((opt = getopt(argc, argv, "p:H:P:f:")) != -1) {
+    while ((opt = getopt(argc, argv, "p:H:P:f:g:")) != -1) {
         switch (opt) {
         case 'p':
             g_prio = atoi(optarg);
@@ -1107,6 +1108,17 @@ int main(int argc, char **argv)
                 return 1;
             }
             break;
+        case 'g': {
+            char *end = NULL;
+            errno = 0;
+            long v = strtol(optarg, &end, 10);
+            if (errno != 0 || end == optarg || *end != '\0' || v < 0) {
+                fprintf(stderr, "invalid gid: %s\n", optarg);
+                return 1;
+            }
+            g_gid = (gid_t)v;
+            break;
+        }
     default:
             usage(argv[0]);
             return 1;
@@ -1179,6 +1191,13 @@ int main(int argc, char **argv)
     ifuncs.write = io_write;
     ifuncs.devctl = io_devctl;
     iofunc_attr_init(&attr, S_IFNAM | 0660, NULL, NULL);
+    /*
+     * Set group to the worker gid (default NG_EST_DEFAULT_GID) while keeping
+     * mode 0660 so the unprivileged worker group can open/reopen the node.
+     * Writes remain restricted: SET_*, OPERATOR_RESET, and RESET_TIMING
+     * already require euid 0 (require_root_devctl).
+     */
+    attr.gid = g_gid;
 
     int rm_id = resmgr_attach(dpp, &rattr, NG_RM_PATH, _FTYPE_ANY, 0,
                               &cfuncs, &ifuncs, &attr);

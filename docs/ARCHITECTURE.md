@@ -11,7 +11,7 @@ NavGuard separates untrusted navigation planning from the authoritative safety-c
 | `safety_rm` | main (`dispatch_block`) | Normal (default) | `root` | Serves `/dev/navguard/control` `read`, `write`, `devctl` |
 | `telemetry_rx` | `rx_thread` | `SCHED_FIFO`, priority `30` (default `-p 30`) | `root` | Owns UDP `47910`, validates frames, pushes telemetry/proposals/stats to `safety_rm`, relays fault IPC |
 | `telemetry_rx` | main | Normal (default) | `root` | Signal handling and thread join |
-| `supervisor` | main (`MsgReceive`) | `SCHED_FIFO`, starts at `20` (`NG_SUPERVISOR_PRIO`), floats via QNX priority inheritance (observed at `10f` in `RECEIVE`) | `root` (`procmgr_ability` keeps `SPAWN`, `PUBLIC_CHANNEL`, `SETUID`, `SETGID`; denies & locks `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `CHROOT`, `REBOOT`, `POWER`) | Spawns `estimator` (at `SCHED_RR` 10) & `cpu_hog`, 50 ms `NG_PULSE_TICK`, heartbeat deadline (default 400 ms) / startup grace (`NG_WORKER_STARTUP_GRACE_MS` 1000 ms), bounded restart & lockout |
+| `supervisor` | main (`MsgReceive`) | `SCHED_FIFO`, starts at `20` (`NG_SUPERVISOR_PRIO`), floats via QNX priority inheritance (observed at `10f` in `RECEIVE`) | `root` (`procmgr_ability` keeps `SPAWN`, `PUBLIC_CHANNEL`, `SETUID`, `SETGID`, and root `MEM_LOCK`/`PRIORITY` for spawned `safety_rm`; denies & locks `FORK`, `IO`, `CHROOT`, `REBOOT`, `POWER`, plus non-root `MEM_LOCK`/`PRIORITY`) | Spawns `safety_rm` (if `/dev/navguard/control` does not already exist), `estimator` (at `SCHED_RR` 10), & `cpu_hog`; 50 ms `NG_PULSE_TICK`, 100 ms `NG_DCMD_GET_STATUS` poll (200 ms `loop_seq` stall -> `SIGKILL`), 100 ms `safety_rm` respawn (capped at 5 per 60 s), heartbeat deadline (default 400 ms) / startup grace (`NG_WORKER_STARTUP_GRACE_MS` 1000 ms), bounded estimator restart & lockout |
 | `supervisor` | `reaper_thread` | `SCHED_FIFO`, priority `20` (`NG_SUPERVISOR_PRIO`) | `root` | Calls `waitpid(-1, &status, 0)`, records exit status, sends `NG_PULSE_CHILD_EXIT` pulse |
 | `estimator` | main (`MsgReceive`) | `SCHED_RR`, priority `10` (explicit via `posix_spawnattr`) | Drops to `uid 1000` / `gid 1000` via `procmgr_ability` (keeps `PUBLIC_CHANNEL` and locked `CONNECTION`) + `setgid`/`setuid` | 20 ms `NG_PULSE_TICK` computes `ng_nav_step`, writes proposal & `NG_DCMD_HEARTBEAT` to `safety_rm`, sends `NG_PULSE_HEARTBEAT` to `supervisor` |
 
@@ -61,14 +61,13 @@ To keep `safety_loop_thread` free of mutexes and unbounded blocking, `safety_rm`
 
 All UDP wire framing, byte order, CRC32, message types, field offsets, and valid ranges are specified in [protocol/protocol.md](../protocol/protocol.md) and [protocol/message_schema.md](../protocol/message_schema.md).
 
-## 4. Startup Order
+## 4. Startup Order and Process Tree
 
 `scripts/run_target.sh start` brings up the target processes in order:
 
-1. Start `safety_rm` in the background.
-2. Poll up to 3 seconds for `/dev/navguard/control` to appear.
-3. Start `telemetry_rx -K` in the background (`-K` allows `supervisor` to remain the sole heartbeat authority or disables `telemetry_rx` synthetic heartbeat if configured).
-4. Start `supervisor` in the background, which opens `/dev/navguard/control` and `posix_spawn()`s `/tmp/estimator`.
+1. Start `telemetry_rx -K` in the background (`-K` allows `supervisor` to remain the sole heartbeat authority or disables `telemetry_rx` synthetic heartbeat if configured).
+2. Start `supervisor` in the background; `supervisor` becomes the parent of both `safety_rm` (via `posix_spawn()` when `/dev/navguard/control` does not already exist) and `estimator` (via `posix_spawn()`).
+3. Poll up to 4 seconds for `/dev/navguard/control` to appear.
 
 ## 5. Failure Handling
 

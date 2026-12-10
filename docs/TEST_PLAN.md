@@ -22,7 +22,7 @@ All portable C11 safety-core modules are compiled with strict warnings (`-std=c1
 2. `estimator` reads telemetry (`NG_DCMD_GET_TELEMETRY`), computes a proposal, writes it to `/dev/navguard/control`, and pulses `supervisor` (`NG_PULSE_HEARTBEAT`).
 3. `safety_rm` runs `ng_safety_tick()` every 10 ms and emits `NG_MSG_DECISION` and `NG_MSG_STATUS` (UDP `47911`).
 
-## 3. Fault-Injection Suite (`F01`–`F18`)
+## 3. Fault-Injection Suite (`F01`–`F19`)
 
 Defined in [host/tests/fault_runner.py](../host/tests/fault_runner.py). In **dev** mode, faults drive `host/dev/fake_target.py` (`target=dev-stand-in`). In **remote** mode (`--target`), faults are injected either by the bridge (telemetry/frame faults) or via `NG_MSG_FAULT` UDP packets relayed by `telemetry_rx` over `MsgSend` to `estimator` or `supervisor`, and detected from `STATUS`/`DECISION` frames on UDP `47911`.
 
@@ -46,6 +46,7 @@ Defined in [host/tests/fault_runner.py](../host/tests/fault_runner.py). In **dev
 | `F16` | `bad_crc` | One CRC byte flipped | `ANY` / `REJECT` / `NG_E_CRC` | `counter` | Unchanged (no state change) |
 | `F17` | `truncated_datagram` | 10-byte datagram | `ANY` / `REJECT` / `NG_E_SHORT` | `counter` | Unchanged (no state change) |
 | `F18` | `duplicate_proposal` | Same proposal `seq` twice | `NORMAL` / `REJECT` / `DUPLICATE` | `counter` | Unchanged (no state change) |
+| `F19` | `safety_rm_restart` | `supervisor` `SIGKILL`s `safety_rm` (`safety_rm_crash`) | `NORMAL` / `PASS\|CLAMP` / `NONE` (after `loop_seq` drop) | `restart` (`STATUS` `loop_seq` drop) | New `safety_rm` instance seen and `NORMAL` reached within 6 s |
 
 ## 4. Measurement Plan
 

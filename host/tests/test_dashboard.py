@@ -22,6 +22,7 @@ EXPECTED_FAULT_CODES = [
     ("packet_delay", "F10"),
     ("comm_interrupt", "F11"),
     ("worker_restart", "F14"),
+    ("safety_rm_crash", "F19"),
 ]
 
 REQUIRED_KEYS = (

@@ -47,6 +47,7 @@ FAULT_SPECS = (
     ("packet_delay", "F10", "pkt delay"),
     ("comm_interrupt", "F11", "comm drop"),
     ("worker_restart", "F14", "wkr restart"),
+    ("safety_rm_crash", "F19", "safety_rm crash"),
 )
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
@@ -64,6 +65,7 @@ FAULT_TIMEOUTS = {
     "packet_delay": (2.5, 5.0),
     "comm_interrupt": (3.0, 7.0),
     "worker_restart": (2.5, 6.5),
+    "safety_rm_crash": (3.0, 6.5),
 }
 
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
@@ -363,6 +365,7 @@ class FlightLoop:
                 "dup_rej_start": latest_fields.get("dup_rej", 0),
                 "old_rej_start": latest_fields.get("old_rej", 0),
                 "rx_ok_start": latest_fields.get("rx_ok", 0),
+                "loop_seq_start": latest_fields.get("loop_seq"),
                 "state_start": self._last_state,
             }
             self._fault_ticks.append(
@@ -422,7 +425,7 @@ class FlightLoop:
             if not frame:
                 raise RuntimeError("failed to send extreme proposal")
             entry["stages"]["injected"] = "reached"
-        elif name in ("estimator_freeze", "estimator_crash", "worker_restart"):
+        elif name in ("estimator_freeze", "estimator_crash", "worker_restart", "safety_rm_crash"):
             frame = self.bridge.send_fault(name)
             if not frame:
                 raise RuntimeError(f"failed to send {name} frame")
@@ -1106,6 +1109,16 @@ class FlightLoop:
                 "state=FAILSAFE" in s or "state=RECOVERY_LOCKOUT" in s
                 for s in new_stats
             )
+        if name == "safety_rm_crash":
+            seq_start = (ctx or {}).get("loop_seq_start")
+            for s in new_stats:
+                fields = _parse_status_fields(s)
+                if "state=INIT" in s:
+                    return True
+                if seq_start is not None and fields.get("loop_seq") is not None:
+                    if fields["loop_seq"] < seq_start:
+                        return True
+            return any(d.state == ST_INIT for d in new_decs)
         return False
 
     def _find_response(self, name, new_decs, new_stats=None, ctx=None):
@@ -1115,6 +1128,20 @@ class FlightLoop:
                 d.state == state_start for d in new_decs
             ):
                 return len(new_decs)
+            return None
+        if name == "safety_rm_crash":
+            seq_start = (ctx or {}).get("loop_seq_start")
+            for i, d in enumerate(new_decs):
+                if d.state == ST_INIT:
+                    return i
+            for s in (new_stats or []):
+                fields = _parse_status_fields(s)
+                if "state=INIT" in s or (
+                    seq_start is not None
+                    and fields.get("loop_seq") is not None
+                    and fields["loop_seq"] < seq_start
+                ):
+                    return len(new_decs)
             return None
         for i, d in enumerate(new_decs):
             if name == "invalid_command" and d.action == ACT_HOLD:

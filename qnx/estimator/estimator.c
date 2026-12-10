@@ -32,13 +32,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "ng_config.h"
 #include "nav_estimator.h"
 #include "ng_devctl.h"
 #include "ng_ipc.h"
 #include "ng_protocol.h"
 
-#define NG_EST_DEFAULT_UID       1000u
-#define NG_EST_DEFAULT_GID       1000u
 #define NG_EST_DEFAULT_PERIOD_MS 20u
 #define NG_EST_DEFAULT_FREEZE_MS 1500u
 #define NG_EST_DEFAULT_FAULT_MS  1000u

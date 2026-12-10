@@ -61,4 +61,11 @@
  * telemetry_rx 30 and the safety loop 50. */
 #define NG_SUPERVISOR_PRIO 20
 
+/* Default executable path for safety_rm spawned by supervisor. */
+#define NG_RM_EXE_PATH "/tmp/safety_rm"
+
+
+/* Unprivileged worker (estimator) identity; also the group of /dev/navguard/control. */
+#define NG_EST_DEFAULT_UID 1000u
+#define NG_EST_DEFAULT_GID 1000u
 #endif /* NG_CONFIG_H */

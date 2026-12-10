@@ -1,4 +1,4 @@
-"""F01-F18 fault definitions, execution, recovery checks and the JSON report.
+"""F01-F19 fault definitions, execution, recovery checks and the JSON report.
 
 The definitions are data: id, injection, expected state/action/reason, the
 recovery path the design requires and a per-fault detection timeout.
@@ -140,6 +140,9 @@ FAULTS = (
           "ANY", "REJECT", "NG_E_SHORT", reason_source="counter"),
     Fault("F18", "duplicate_proposal", "same proposal seq twice",
           "NORMAL", "REJECT", "DUPLICATE", reason_source="counter"),
+    Fault("F19", "safety_rm_restart", "supervisor SIGKILLs safety_rm",
+          "NORMAL", "PASS|CLAMP", "NONE",
+          timeout_s=6.0, reason_source="restart", recovery="restart"),
 )
 
 
@@ -793,6 +796,141 @@ class FaultRunner:
             fault, "duplicate_rejected", before, inject_us=t
         )
 
+    def _run_f19(self, fault):
+        def _read_loop_seq(status_text):
+            if not status_text:
+                return None
+            raw = ngproto.parse_kv(status_text).get("loop_seq")
+            if raw is None:
+                return None
+            try:
+                return int(raw)
+            except ValueError:
+                return None
+
+        before_loop_seq = _read_loop_seq(self.bridge.latest_status)
+        if before_loop_seq is None:
+            for _ in range(10):
+                self.healthy_step()
+                before_loop_seq = _read_loop_seq(self.bridge.latest_status)
+                if before_loop_seq is not None:
+                    break
+
+        s_idx = len(self.bridge.statuses)
+        d_idx = len(self.bridge.decisions)
+        inject_mono = time.monotonic()
+        inject_us = self.t_us
+        self.bridge.send_fault("safety_rm_crash", t_us=inject_us)
+
+        new_instance_seen = False
+        after_loop_seq = None
+        restart_latency_ms = None
+        clock_source = "host-clock"
+        normal_reached = False
+        normal_mono = None
+        last_normal_decision = None
+
+        deadline = inject_mono + float(fault.timeout_s)
+        while time.monotonic() < deadline:
+            time.sleep(0.02)
+            step = STEP_US_REMOTE if self.is_remote else STEP_US
+            t = self.tick(step)
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            if self.is_remote and self.target is not None:
+                self.target.refresh()
+
+            new_statuses = self.bridge.statuses[s_idx:]
+            s_idx = len(self.bridge.statuses)
+            for status_text in new_statuses:
+                pairs = ngproto.parse_kv(status_text)
+                seq_val = _read_loop_seq(status_text)
+                if (
+                    not new_instance_seen
+                    and seq_val is not None
+                    and before_loop_seq is not None
+                    and seq_val < before_loop_seq
+                ):
+                    new_instance_seen = True
+                    after_loop_seq = seq_val
+                    restart_mono = time.monotonic()
+                    try:
+                        t_us_val = int(pairs["t_us"]) if "t_us" in pairs else None
+                    except ValueError:
+                        t_us_val = None
+                    try:
+                        fault_t_us = int(pairs["fault_t_us"]) if "fault_t_us" in pairs else 0
+                    except ValueError:
+                        fault_t_us = 0
+                    if (
+                        self.is_remote
+                        and fault_t_us > 0
+                        and t_us_val is not None
+                        and t_us_val >= fault_t_us
+                    ):
+                        restart_latency_ms = (t_us_val - fault_t_us) / 1000.0
+                        clock_source = "target-clock"
+                    else:
+                        restart_latency_ms = (restart_mono - inject_mono) * 1000.0
+                        clock_source = "host-clock"
+                if new_instance_seen and pairs.get("state") == STATE_NORMAL:
+                    if not normal_reached:
+                        normal_reached = True
+                        normal_mono = time.monotonic()
+
+            new_decisions = self.bridge.decisions[d_idx:]
+            d_idx = len(self.bridge.decisions)
+            if new_instance_seen:
+                for dec in new_decisions:
+                    if dec.state == ST_NORMAL:
+                        last_normal_decision = dec
+                        if not normal_reached:
+                            normal_reached = True
+                            normal_mono = time.monotonic()
+
+            if new_instance_seen and normal_reached:
+                break
+
+        end_mono = normal_mono if normal_mono is not None else time.monotonic()
+        time_to_normal_ms = (end_mono - inject_mono) * 1000.0
+        detect_ms_val = restart_latency_ms if restart_latency_ms is not None else (
+            (time.monotonic() - inject_mono) * 1000.0
+        )
+        detail = (
+            f"loop_seq={before_loop_seq}->{after_loop_seq} "
+            f"restart={detect_ms_val:.0f} ms ({clock_source}) "
+            f"normal={time_to_normal_ms:.0f} ms"
+        )
+        action_str = (
+            ngproto.action_name(last_normal_decision.action)
+            if last_normal_decision is not None
+            else ("PASS" if normal_reached else None)
+        )
+        return {
+            "detected": new_instance_seen,
+            "inject_us": inject_us,
+            "detect_us": inject_us + int(round(detect_ms_val * 1000.0)),
+            "restart_latency_ms": restart_latency_ms,
+            "time_to_normal_ms": time_to_normal_ms,
+            "clock_source": clock_source,
+            "before_loop_seq": before_loop_seq,
+            "after_loop_seq": after_loop_seq,
+            "normal_reached": normal_reached,
+            "observed": {
+                "state": STATE_NORMAL if normal_reached else None,
+                "action": action_str,
+                "reason": "NONE" if normal_reached else None,
+                "detail": detail,
+            },
+            "recovery": {
+                "required": "new instance -> INIT -> NORMAL within 6 s",
+                "ok": bool(new_instance_seen and normal_reached),
+                "recovery_ms": time_to_normal_ms,
+                "path": ["INIT", "NORMAL"] if normal_reached else [],
+                "detail": detail,
+            },
+        }
+
     # ------------------------------------------------------------------
     # Recovery verification
     # ------------------------------------------------------------------
@@ -1192,7 +1330,8 @@ class FaultRunner:
             return observed
 
         try:
-            observed["recovery"] = self._recover(fault)
+            if "recovery" not in observed:
+                observed["recovery"] = self._recover(fault)
         finally:
             if self.target is not None:
                 self.target.set_worker_alive(True)
@@ -1227,6 +1366,11 @@ class FaultRunner:
             detection_ok = bool(observed.get("detected"))
             outcome_detail = info.get("detail", "")
             assertions_ok = detection_ok
+        elif fault.reason_source == "restart":
+            detection_ok = bool(observed.get("detected"))
+            normal_ok = bool(observed.get("normal_reached"))
+            outcome_detail = info.get("detail", "")
+            assertions_ok = detection_ok and normal_ok
         else:
             state_ok = (fault.expected_state == "ANY"
                         or info["state"] == fault.expected_state)
@@ -1341,7 +1485,7 @@ def write_results(results, label, directory=None, mode="dev"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="NavGuard F01-F18 fault runner with recovery checks"
+        description="NavGuard F01-F19 fault runner with recovery checks"
     )
     parser.add_argument(
         "--target",
@@ -1353,7 +1497,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--dry-list", action="store_true",
-        help="print F01-F18 with expected outcomes and exit",
+        help="print F01-F19 with expected outcomes and exit",
     )
     args = parser.parse_args(argv)
 

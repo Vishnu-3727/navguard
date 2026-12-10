@@ -29,6 +29,7 @@
     "packet_delay",
     "comm_interrupt",
     "worker_restart",
+    "safety_rm_crash",
   ];
 
   const FAULT_CODES = {
@@ -42,6 +43,7 @@
     packet_delay: "F10",
     comm_interrupt: "F11",
     worker_restart: "F14",
+    safety_rm_crash: "F19",
   };
 
   const FAULT_LABELS = {
@@ -55,6 +57,7 @@
     packet_delay: "pkt delay",
     comm_interrupt: "comm drop",
     worker_restart: "wkr restart",
+    safety_rm_crash: "safety_rm crash",
   };
 
   const STATE_CLASS = {

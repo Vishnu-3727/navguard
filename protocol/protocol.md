@@ -156,6 +156,7 @@ A FAULT payload is a UTF-8 command word (leading/trailing whitespace trimmed and
 | `estimator_inf` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_INF` |
 | `estimator_extreme` | `navguard_estimator` (`estimator`) | `ng_ipc_cmd_t` `NG_CMD_EST_EXTREME` |
 | `worker_restart` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RESTART_WORKER` |
+| `safety_rm_crash` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_RM_CRASH` |
 | `cpu_stress_on` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_ON` |
 | `cpu_stress_off` | `navguard_supervisor` (`supervisor`) | `ng_ipc_cmd_t` `NG_CMD_SUP_STRESS_OFF` |
 | `operator_reset` | `navguard_supervisor` (`supervisor`), fallback `safety_rm` | `ng_ipc_cmd_t` `NG_CMD_SUP_OPERATOR_RESET` (1500 ms), fallback `devctl(NG_DCMD_OPERATOR_RESET)` |

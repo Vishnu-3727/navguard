@@ -78,18 +78,75 @@ static int is_rm_disconnect_err(int err)
             err == ESRCH || err == ECONNRESET || err == EPIPE);
 }
 
-static int ensure_rm_open(int *rm_fd)
+typedef struct {
+    int          fd;
+    int          have_peer;
+    int          peer_synced;
+    ng_rm_peer_t last_peer;
+    int          stats_dirty;
+} rm_conn_t;
+
+static void handle_rm_disconnect(rm_conn_t *conn)
+{
+    if (conn->fd >= 0) {
+        close(conn->fd);
+        conn->fd = -1;
+    }
+    conn->peer_synced = 0;
+    conn->stats_dirty = 1;
+}
+
+static int sync_rm_state(rm_conn_t *conn, const ng_rm_rxstats_t *stats)
+{
+    if (conn->fd < 0)
+        return -1;
+
+    if (conn->have_peer && !conn->peer_synced) {
+        int rc = devctl(conn->fd, NG_DCMD_SET_PEER, &conn->last_peer,
+                        sizeof conn->last_peer, NULL);
+        if (rc == EOK) {
+            conn->peer_synced = 1;
+        } else if (is_rm_disconnect_err(rc)) {
+            handle_rm_disconnect(conn);
+            return -1;
+        }
+    }
+
+    if (conn->stats_dirty && stats != NULL) {
+        uint64_t total = (uint64_t)stats->rx_ok + stats->dup_rej + stats->old_rej +
+                         stats->stale_rej + stats->crc_rej + stats->bad_rej +
+                         stats->range_rej + stats->fault_rx;
+        if (total > 0u) {
+            ng_rm_rxstats_t copy = *stats;
+            int rc = devctl(conn->fd, NG_DCMD_SET_RX_STATS, &copy, sizeof copy, NULL);
+            if (rc == EOK) {
+                conn->stats_dirty = 0;
+            } else if (is_rm_disconnect_err(rc)) {
+                handle_rm_disconnect(conn);
+                return -1;
+            }
+        } else {
+            conn->stats_dirty = 0;
+        }
+    }
+
+    return 0;
+}
+
+static int ensure_rm_open(rm_conn_t *conn, const ng_rm_rxstats_t *stats)
 {
     int logged_once = 0;
-    struct timespec retry_delay = { 0, 500000000L }; /* 500 ms */
+    struct timespec retry_delay = { 0, 50000000L }; /* 50 ms */
 
-    if (*rm_fd >= 0)
-        return 0;
+    if (conn->fd >= 0)
+        return sync_rm_state(conn, stats);
 
     while (!atomic_load(&g_stop)) {
         int fd = open(NG_RM_PATH, O_RDWR);
         if (fd >= 0) {
-            *rm_fd = fd;
+            conn->fd = fd;
+            if (sync_rm_state(conn, stats) != 0)
+                continue;
             if (logged_once) {
                 if (g_slog != NULL)
                     slog2f(g_slog, 0, SLOG2_INFO, "connected to %s", NG_RM_PATH);
@@ -104,7 +161,7 @@ static int ensure_rm_open(int *rm_fd)
                 slog2f(g_slog, 0, SLOG2_WARNING, "open(%s) failed: %s (retrying)",
                        NG_RM_PATH, strerror(e));
             }
-            fprintf(stderr, "telemetry_rx: open(%s) failed: %s (retrying every 500 ms)\n",
+            fprintf(stderr, "telemetry_rx: open(%s) failed: %s (retrying every 50 ms)\n",
                     NG_RM_PATH, strerror(e));
             logged_once = 1;
         }
@@ -114,26 +171,17 @@ static int ensure_rm_open(int *rm_fd)
     return -1;
 }
 
-static void handle_rm_disconnect(int *rm_fd, int *has_last_peer)
-{
-    if (*rm_fd >= 0) {
-        close(*rm_fd);
-        *rm_fd = -1;
-    }
-    *has_last_peer = 0;
-}
-
-static int rm_devctl(int *rm_fd, int *has_last_peer, int dcmd,
-                     void *data, size_t nbytes)
+static int rm_devctl(rm_conn_t *conn, const ng_rm_rxstats_t *stats,
+                     int dcmd, void *data, size_t nbytes)
 {
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (ensure_rm_open(rm_fd) != 0)
+        if (ensure_rm_open(conn, stats) != 0)
             return -1;
-        int rc = devctl(*rm_fd, dcmd, data, nbytes, NULL);
+        int rc = devctl(conn->fd, dcmd, data, nbytes, NULL);
         if (rc == EOK)
             return 0;
         if (is_rm_disconnect_err(rc)) {
-            handle_rm_disconnect(rm_fd, has_last_peer);
+            handle_rm_disconnect(conn);
             continue;
         }
         return -1;
@@ -141,18 +189,18 @@ static int rm_devctl(int *rm_fd, int *has_last_peer, int dcmd,
     return -1;
 }
 
-static int rm_write_proposal(int *rm_fd, int *has_last_peer,
+static int rm_write_proposal(rm_conn_t *conn, const ng_rm_rxstats_t *stats,
                              const ng_proposal_t *prop)
 {
     for (int attempt = 0; attempt < 2; attempt++) {
-        if (ensure_rm_open(rm_fd) != 0)
+        if (ensure_rm_open(conn, stats) != 0)
             return -1;
-        ssize_t w = write(*rm_fd, prop, sizeof *prop);
+        ssize_t w = write(conn->fd, prop, sizeof *prop);
         if (w == (ssize_t)sizeof *prop)
             return 0;
         int e = (w < 0) ? errno : EIO;
         if (is_rm_disconnect_err(e)) {
-            handle_rm_disconnect(rm_fd, has_last_peer);
+            handle_rm_disconnect(conn);
             continue;
         }
         return -1;
@@ -258,7 +306,7 @@ static void send_ipc_cmd(int *coid, const char *name, uint32_t cmd_id,
     (void)send_ipc_cmd_timeout(coid, name, cmd_id, label, 100ull);
 }
 
-static void maybe_push_rx_stats(int *rm_fd, int *has_last_peer,
+static void maybe_push_rx_stats(rm_conn_t *conn,
                                 ng_rm_rxstats_t *stats,
                                 ng_rm_rxstats_t *last_sent_stats,
                                 uint64_t *last_stats_ns, int force)
@@ -272,10 +320,11 @@ static void maybe_push_rx_stats(int *rm_fd, int *has_last_peer,
     uint64_t now_ns = monotonic_ns();
     if (force || *last_stats_ns == 0u ||
         (now_ns - *last_stats_ns) >= NG_STATS_PERIOD_NS) {
-        if (rm_devctl(rm_fd, has_last_peer, NG_DCMD_SET_RX_STATS,
+        if (rm_devctl(conn, stats, NG_DCMD_SET_RX_STATS,
                       stats, sizeof *stats) == 0) {
             *last_sent_stats = *stats;
             *last_stats_ns = now_ns;
+            conn->stats_dirty = 0;
         }
     }
 }
@@ -322,14 +371,13 @@ static void *rx_thread(void *arg)
     sigaddset(&unblk, SIGTERM);
     pthread_sigmask(SIG_UNBLOCK, &unblk, NULL);
 
-    int rm_fd = -1;
+    rm_conn_t conn;
+    memset(&conn, 0, sizeof conn);
+    conn.fd = -1;
     int est_coid = -1;
     int sup_coid = -1;
-    int has_last_peer = 0;
-    ng_rm_peer_t last_peer;
-    memset(&last_peer, 0, sizeof last_peer);
 
-    if (ensure_rm_open(&rm_fd) != 0)
+    if (ensure_rm_open(&conn, NULL) != 0)
         return NULL;
 
     ng_seq_tracker_t telem_tracker;
@@ -360,10 +408,11 @@ static void *rx_thread(void *arg)
             if (e == EINTR)
                 continue;
             if (e == EAGAIN || e == EWOULDBLOCK) {
-                if (memcmp(&stats, &last_sent_stats, sizeof stats) != 0) {
-                    maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
-                                        &last_sent_stats, &last_stats_ns, 1);
-                }
+                int force = (memcmp(&stats, &last_sent_stats, sizeof stats) != 0) ||
+                            conn.stats_dirty ||
+                            (conn.have_peer && !conn.peer_synced);
+                maybe_push_rx_stats(&conn, &stats,
+                                    &last_sent_stats, &last_stats_ns, force);
                 continue;
             }
             if (g_slog != NULL)
@@ -374,7 +423,7 @@ static void *rx_thread(void *arg)
         if ((size_t)n > sizeof buf) {
             stats.bad_rej++;
             stats.last_err = (int32_t)NG_E_LEN;
-            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+            maybe_push_rx_stats(&conn, &stats,
                                 &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
@@ -385,14 +434,14 @@ static void *rx_thread(void *arg)
         if (dec_rc == NG_E_CRC) {
             stats.crc_rej++;
             stats.last_err = (int32_t)dec_rc;
-            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+            maybe_push_rx_stats(&conn, &stats,
                                 &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
         if (dec_rc != NG_OK) {
             stats.bad_rej++;
             stats.last_err = (int32_t)dec_rc;
-            maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+            maybe_push_rx_stats(&conn, &stats,
                                 &last_sent_stats, &last_stats_ns, 1);
             continue;
         }
@@ -403,23 +452,30 @@ static void *rx_thread(void *arg)
             memset(&peer, 0, sizeof peer);
             peer.ipv4_be = src_addr.sin_addr.s_addr;
             peer.port_be = src_addr.sin_port;
-            if (!has_last_peer ||
-                peer.ipv4_be != last_peer.ipv4_be ||
-                peer.port_be != last_peer.port_be) {
-                if (rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_SET_PEER,
+            if (!conn.have_peer || !conn.peer_synced ||
+                peer.ipv4_be != conn.last_peer.ipv4_be ||
+                peer.port_be != conn.last_peer.port_be) {
+                int peer_changed = (!conn.have_peer ||
+                                    peer.ipv4_be != conn.last_peer.ipv4_be ||
+                                    peer.port_be != conn.last_peer.port_be);
+                conn.last_peer = peer;
+                conn.have_peer = 1;
+                conn.peer_synced = 0;
+                if (rm_devctl(&conn, &stats, NG_DCMD_SET_PEER,
                               &peer, sizeof peer) == 0) {
-                    last_peer = peer;
-                    has_last_peer = 1;
-                    char ipstr[INET_ADDRSTRLEN];
-                    if (inet_ntop(AF_INET, &src_addr.sin_addr,
-                                  ipstr, sizeof ipstr) == NULL) {
-                        snprintf(ipstr, sizeof ipstr, "?");
+                    conn.peer_synced = 1;
+                    if (peer_changed) {
+                        char ipstr[INET_ADDRSTRLEN];
+                        if (inet_ntop(AF_INET, &src_addr.sin_addr,
+                                      ipstr, sizeof ipstr) == NULL) {
+                            snprintf(ipstr, sizeof ipstr, "?");
+                        }
+                        unsigned pport = (unsigned)ntohs(peer.port_be);
+                        if (g_slog != NULL)
+                            slog2f(g_slog, 0, SLOG2_INFO, "peer %s:%u", ipstr, pport);
+                        printf("telemetry_rx: peer %s:%u\n", ipstr, pport);
+                        fflush(stdout);
                     }
-                    unsigned pport = (unsigned)ntohs(peer.port_be);
-                    if (g_slog != NULL)
-                        slog2f(g_slog, 0, SLOG2_INFO, "peer %s:%u", ipstr, pport);
-                    printf("telemetry_rx: peer %s:%u\n", ipstr, pport);
-                    fflush(stdout);
                 }
             }
         }
@@ -468,7 +524,7 @@ static void *rx_thread(void *arg)
             ng_rm_telem_t msg;
             memset(&msg, 0, sizeof msg);
             msg.telem = telem;
-            rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_SET_TELEMETRY,
+            rm_devctl(&conn, &stats, NG_DCMD_SET_TELEMETRY,
                       &msg, sizeof msg);
             stats.rx_ok++;
             break;
@@ -507,7 +563,7 @@ static void *rx_thread(void *arg)
             prop_tracker.last_t_us = hdr.t_us;
             last_prop_rx_ns = now_ns;
 
-            rm_write_proposal(&rm_fd, &has_last_peer, &prop);
+            rm_write_proposal(&conn, &stats, &prop);
             stats.rx_ok++;
 
             if (!g_disable_hb) {
@@ -516,7 +572,7 @@ static void *rx_thread(void *arg)
                  * a valid proposal from the ground station counts as the
                  * navigation worker heartbeat, matching host/dev/fake_target.py.
                  */
-                rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_HEARTBEAT, NULL, 0);
+                rm_devctl(&conn, &stats, NG_DCMD_HEARTBEAT, NULL, 0);
             }
             break;
         }
@@ -562,6 +618,9 @@ static void *rx_thread(void *arg)
             } else if (strcmp(word, "worker_restart") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_WORKER_RESTART;
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_RESTART_WORKER, word);
+            } else if (strcmp(word, "safety_rm_crash") == 0) {
+                stats.last_fault_id = NG_FAULT_ID_RM_CRASH;
+                send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_RM_CRASH, word);
             } else if (strcmp(word, "cpu_stress_on") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_CPU_STRESS_ON;
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_ON, word);
@@ -574,7 +633,7 @@ static void *rx_thread(void *arg)
                                                   NG_CMD_SUP_OPERATOR_RESET,
                                                   word, 1500ull);
                 if (sup_rc == -1) {
-                    int rc = rm_devctl(&rm_fd, &has_last_peer,
+                    int rc = rm_devctl(&conn, &stats,
                                        NG_DCMD_OPERATOR_RESET, NULL, 0);
                     if (g_slog != NULL) {
                         slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
@@ -587,7 +646,7 @@ static void *rx_thread(void *arg)
                 }
             } else if (strcmp(word, "timing_reset") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_TIMING_RESET;
-                int rc = rm_devctl(&rm_fd, &has_last_peer,
+                int rc = rm_devctl(&conn, &stats,
                                    NG_DCMD_RESET_TIMING, NULL, 0);
                 if (g_slog != NULL) {
                     slog2f(g_slog, 0, (rc == 0) ? SLOG2_INFO : SLOG2_WARNING,
@@ -606,10 +665,13 @@ static void *rx_thread(void *arg)
                 fflush(stdout);
             }
 
-            if (rm_devctl(&rm_fd, &has_last_peer, NG_DCMD_SET_RX_STATS,
+            if (rm_devctl(&conn, &stats, NG_DCMD_SET_RX_STATS,
                           &stats, sizeof stats) == 0) {
                 last_sent_stats = stats;
                 last_stats_ns = fault_now_ns;
+                conn.stats_dirty = 0;
+            } else {
+                conn.stats_dirty = 1;
             }
             break;
         }
@@ -621,7 +683,7 @@ static void *rx_thread(void *arg)
             break;
         }
 
-        maybe_push_rx_stats(&rm_fd, &has_last_peer, &stats,
+        maybe_push_rx_stats(&conn, &stats,
                             &last_sent_stats, &last_stats_ns, rejected);
     }
 
@@ -629,8 +691,8 @@ static void *rx_thread(void *arg)
         name_close(est_coid);
     if (sup_coid >= 0)
         name_close(sup_coid);
-    if (rm_fd >= 0)
-        close(rm_fd);
+    if (conn.fd >= 0)
+        close(conn.fd);
 
     return NULL;
 }

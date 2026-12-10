@@ -21,11 +21,14 @@ cmd_start() {
         fi
     done
 
-    ./safety_rm > /tmp/safety_rm.log 2>&1 &
-    rm_pid=$!
+    ./telemetry_rx -K > /tmp/telemetry_rx.log 2>&1 &
+    rx_pid=$!
+
+    ./supervisor > /tmp/supervisor.log 2>&1 &
+    sup_pid=$!
 
     i=0
-    while [ "$i" -lt 3 ]; do
+    while [ "$i" -lt 4 ]; do
         if [ -e /dev/navguard/control ]; then
             break
         fi
@@ -34,17 +37,11 @@ cmd_start() {
     done
 
     if [ ! -e /dev/navguard/control ]; then
-        echo "error: /dev/navguard/control did not appear within 3 s" >&2
+        echo "error: /dev/navguard/control did not appear within 4 s" >&2
         exit 1
     fi
 
-    ./telemetry_rx -K > /tmp/telemetry_rx.log 2>&1 &
-    rx_pid=$!
-
-    ./supervisor > /tmp/supervisor.log 2>&1 &
-    sup_pid=$!
-
-    echo "started: safety_rm=$rm_pid telemetry_rx=$rx_pid supervisor=$sup_pid"
+    echo "started: supervisor=$sup_pid telemetry_rx=$rx_pid"
 }
 
 cmd_stop() {

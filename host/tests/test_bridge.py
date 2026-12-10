@@ -144,30 +144,43 @@ class BridgeCase(unittest.TestCase):
 
     def test_fault_runner_labels_from_status(self):
         results = fault_runner.run_faults(self.bridge, self.target)
-        self.assertEqual(len(results), 18)
+        self.assertEqual(len(results), 19)
         ids = [r["id"] for r in results]
-        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 19)])
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 20)])
         for result in results:
             self.assertEqual(result["target"], "dev-stand-in")
             self.assertIn(result["outcome"], ("pass", "fail", "inconclusive"))
             self.assertIn("detect_ms", result)
             self.assertIn("recovery_ms", result)
         by_id = {r["id"]: r for r in results}
-        for fault_id in ("F05", "F08", "F09", "F10", "F18"):
+        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19"):
             self.assertEqual(by_id[fault_id]["outcome"], "pass", fault_id)
         self.assertEqual(
             [r["id"] for r in results if r["outcome"] == "pass"], ids
         )
 
+    def test_f19_safety_rm_restart_passes_on_stand_in(self):
+        self.assertIn("safety_rm_crash", ngproto.FAULT_WORDS)
+        f19 = [f for f in fault_runner.FAULTS if f.id == "F19"]
+        self.assertEqual(len(f19), 1)
+        results = fault_runner.run_faults(self.bridge, self.target, faults=f19)
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res["id"], "F19")
+        self.assertEqual(res["outcome"], "pass", res)
+        self.assertTrue(res["recovery"]["ok"])
+        self.assertLessEqual(res["recovery_ms"], 6000.0)
+
     def test_label_option_is_not_accepted(self):
         with self.assertRaises(SystemExit):
             fault_runner.main(["--dry-list", "--label", "lies"])
 
-    def test_dry_list_prints_f01_to_f18(self):
+    def test_dry_list_prints_f01_to_f19(self):
         text = fault_runner.format_dry_list()
-        for i in range(1, 19):
+        for i in range(1, 20):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
+        self.assertIn("SIGKILLs safety_rm", text)
 
     def test_concurrent_send_proposal_unique_seqs(self):
         barrier = threading.Barrier(2)

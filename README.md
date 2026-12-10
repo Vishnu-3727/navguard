@@ -59,8 +59,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, 
 - Portable C11 safety core (`ng_protocol`, `ng_crc32`, `packet_validation`, `command_gate`, `state_machine`, `safety_tick`, `restart_policy`) compiled identically on host (`gcc`) and target (`qcc`).
 - 5-state safety state machine with 1000 ms continuous healthy recovery hold and `RECOVERY_LOCKOUT`.
 - Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and optional PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`).
-- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 10 fault-injection controls.
-- Automated 18-scenario fault-injection suite (`F01`–`F18`) and target-clock measurement driver (`host/tests/measure.py`).
+- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 11 fault-injection controls.
+- Automated 19-scenario fault-injection suite (`F01`–`F19`) and target-clock measurement driver (`host/tests/measure.py`).
 
 ## Safety State Machine Summary
 
@@ -158,7 +158,7 @@ Then open `http://127.0.0.1:8080/`. Full instructions are in [docs/BUILD_AND_RUN
   - Dev stand-in mode: `python -m host.tests.fault_runner`
   - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
 
-## Fault Scenarios (F01–F18)
+## Fault Scenarios (F01–F19)
 
 Latest on-target outcomes from [fault_run_qnx_pi5_run4.json](artifacts/target_tests/fault_run_qnx_pi5_run4.json) (18/18 passed after supervisor priority/spawn updates; [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json) and [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json) also 18/18 passed):
 
@@ -182,6 +182,7 @@ Latest on-target outcomes from [fault_run_qnx_pi5_run4.json](artifacts/target_te
 | `F16` | `bad_crc` | `ANY` / `REJECT` / `NG_E_CRC` | `pass` |
 | `F17` | `truncated_datagram` | `ANY` / `REJECT` / `NG_E_SHORT` | `pass` |
 | `F18` | `duplicate_proposal` | `NORMAL` / `REJECT` / `DUPLICATE` | `pass` |
+| `F19` | `safety_rm_restart` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pending` (new) |
 
 ## Results
 
