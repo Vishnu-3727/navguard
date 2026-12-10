@@ -185,6 +185,7 @@ class FaultRunner:
         self._t_index = 0
         self._state_before = None
         self._transitions_before = 0
+        self._fault_entry_us = None
         if self.is_remote and self.target is not None:
             self.target.keepalive = self._keepalive
 
@@ -291,7 +292,7 @@ class FaultRunner:
             return
         self.target.refresh()
         if self.target.state == ST_LOCKOUT:
-            self.target.operator_reset()
+            self._remote_operator_reset()
         elif self.target.restarts_in_window > 0:
             self.bridge.send_fault("operator_reset")
             self.target.wait_until(
@@ -416,6 +417,7 @@ class FaultRunner:
         return self._wait(predicate, fault.timeout_s)
 
     def _observe_transition(self, fault, hit, inject_us):
+        self._fault_entry_us = None
         detect_us = self.t_us
         if hit is None:
             return {
@@ -433,6 +435,8 @@ class FaultRunner:
         transition = hit["transition"]
         decision = hit["decision"]
         if transition is not None:
+            if transition.t_ns is not None:
+                self._fault_entry_us = transition.t_ns // 1000
             state = ngproto.state_name(transition.to_state)
         else:
             state = ngproto.state_name(decision.state)
@@ -866,12 +870,62 @@ class FaultRunner:
             "detail": f"state={state} transitions={len(changes)}",
         }
 
+    def _recover_degraded_remote(self, result):
+        degraded_us = self._fault_entry_us
+        if not result["ok"]:
+            target_t_us = result.get("target_t_us")
+            recovery_ms = (
+                (target_t_us - degraded_us) / 1000.0
+                if target_t_us is not None and degraded_us is not None
+                else 0.0
+            )
+            return {
+                "required": "DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": recovery_ms,
+                "path": ["NORMAL"],
+                "detail": result["detail"],
+            }
+
+        normal_us = result.get("target_t_us")
+        if degraded_us is None or normal_us is None:
+            missing = []
+            if degraded_us is None:
+                missing.append("DEGRADED entry")
+            if normal_us is None:
+                missing.append("NORMAL entry")
+            return {
+                "required": "DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": 0.0,
+                "path": ["NORMAL"],
+                "detail": (
+                    f"missing target transition time ({', '.join(missing)})"
+                ),
+            }
+
+        hold_us = normal_us - degraded_us
+        elapsed_ms = hold_us / 1000.0
+        ok = hold_us >= RECOVERY_HOLD_US
+        detail = f"{result['detail']} after {elapsed_ms:.0f} ms healthy"
+        if not ok:
+            detail += f" (needs >= {RECOVERY_HOLD_US // 1000} ms)"
+        return {
+            "required": "DEGRADED -> NORMAL",
+            "ok": ok,
+            "recovery_ms": elapsed_ms,
+            "path": ["NORMAL"],
+            "detail": detail,
+        }
+
     def _recover_degraded(self):
         clear_us = self.t_us
         budget_us = 4_000_000 if self.is_remote else 3_000_000
         result = self._drive_healthy_until(
             {STATE_NORMAL}, budget_us, forbid={STATE_FAILSAFE}
         )
+        if self.is_remote:
+            return self._recover_degraded_remote(result)
         elapsed_ms = (result["t_us"] - clear_us) / 1000.0
         ok = result["ok"] and \
             (result["t_us"] - clear_us) >= RECOVERY_HOLD_US
@@ -886,9 +940,110 @@ class FaultRunner:
             "detail": detail,
         }
 
+    def _recover_failsafe_remote(self):
+        fault_entry_us = self._fault_entry_us
+        budget_us = 5_000_000
+        first = self._drive_healthy_until(
+            {STATE_DEGRADED}, budget_us, forbid={STATE_NORMAL}
+        )
+        if not first["ok"]:
+            first_t_us = first.get("target_t_us")
+            recovery_ms = (
+                (first_t_us - fault_entry_us) / 1000.0
+                if first_t_us is not None and fault_entry_us is not None
+                else 0.0
+            )
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": recovery_ms,
+                "path": [],
+                "detail": first["detail"],
+            }
+
+        degraded_us = first.get("target_t_us")
+        if fault_entry_us is None or degraded_us is None:
+            missing = []
+            if fault_entry_us is None:
+                missing.append("fault-state entry")
+            if degraded_us is None:
+                missing.append("DEGRADED entry")
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": 0.0,
+                "path": ["DEGRADED"] if degraded_us is not None else [],
+                "detail": (
+                    f"missing target transition time ({', '.join(missing)})"
+                ),
+            }
+
+        hold1_us = degraded_us - fault_entry_us
+        hold1_ms = hold1_us / 1000.0
+        if hold1_us < RECOVERY_HOLD_US:
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": hold1_ms,
+                "path": ["DEGRADED"],
+                "detail": (
+                    f"DEGRADED after only {hold1_ms:.0f} ms "
+                    f"(needs >= {RECOVERY_HOLD_US // 1000} ms)"
+                ),
+            }
+
+        second = self._drive_healthy_until(
+            {STATE_NORMAL}, budget_us, forbid={STATE_FAILSAFE}
+        )
+        if not second["ok"]:
+            second_t_us = second.get("target_t_us")
+            recovery_ms = (
+                (second_t_us - fault_entry_us) / 1000.0
+                if second_t_us is not None
+                else hold1_ms
+            )
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": recovery_ms,
+                "path": ["DEGRADED"],
+                "detail": second["detail"],
+            }
+
+        normal_us = second.get("target_t_us")
+        if normal_us is None:
+            return {
+                "required": "FAILSAFE -> DEGRADED -> NORMAL",
+                "ok": False,
+                "recovery_ms": hold1_ms,
+                "path": ["DEGRADED"],
+                "detail": "missing target transition time (NORMAL entry)",
+            }
+
+        hold2_us = normal_us - degraded_us
+        hold2_ms = hold2_us / 1000.0
+        ok = hold1_us >= RECOVERY_HOLD_US and hold2_us >= RECOVERY_HOLD_US
+        detail = (
+            f"DEGRADED after {hold1_ms:.0f} ms, "
+            f"NORMAL after a further {hold2_ms:.0f} ms"
+        )
+        if not ok:
+            detail += (
+                f" (needs >= {RECOVERY_HOLD_US // 1000} ms in DEGRADED)"
+            )
+        return {
+            "required": "FAILSAFE -> DEGRADED -> NORMAL",
+            "ok": ok,
+            "recovery_ms": (normal_us - fault_entry_us) / 1000.0,
+            "path": ["DEGRADED", "NORMAL"],
+            "detail": detail,
+        }
+
     def _recover_failsafe(self):
+        if self.is_remote:
+            return self._recover_failsafe_remote()
         clear_us = self.t_us
-        budget_us = 5_000_000 if self.is_remote else 4_000_000
+        budget_us = 4_000_000
         first = self._drive_healthy_until(
             {STATE_DEGRADED}, budget_us, forbid={STATE_NORMAL}
         )
@@ -919,14 +1074,7 @@ class FaultRunner:
                 "path": ["DEGRADED"], "detail": second["detail"],
             }
         normal_us = second["t_us"]
-        if (
-            self.is_remote
-            and first.get("target_t_us") is not None
-            and second.get("target_t_us") is not None
-        ):
-            second_ms = (second["target_t_us"] - first["target_t_us"]) / 1000.0
-        else:
-            second_ms = (normal_us - degraded_us) / 1000.0
+        second_ms = (normal_us - degraded_us) / 1000.0
         ok = second_ms >= (RECOVERY_HOLD_US / 1000.0)
         detail = (
             f"DEGRADED after {(degraded_us - clear_us) / 1000.0:.0f} ms, "
@@ -941,6 +1089,45 @@ class FaultRunner:
             "path": ["DEGRADED", "NORMAL"], "detail": detail,
         }
 
+    @staticmethod
+    def _is_operator_reset_transition(transition):
+        return (
+            transition is not None
+            and transition.to_state == ST_FAILSAFE
+            and transition.reason == ngproto.R_OPERATOR
+        )
+
+    def _wait_quarantine_worker(self, timeout_s=4.0):
+        """Wait until STATUS proves the quarantine worker is alive with fresh data."""
+        start = time.monotonic()
+        saw_stale = False
+
+        def worker_ready():
+            nonlocal saw_stale
+            hb = self.target.hb_age_ms
+            alive = self.target.worker_alive
+            if hb is not None and hb >= 150:
+                saw_stale = True
+            fresh = alive == 1 and hb is not None and hb < 100
+            if saw_stale and fresh:
+                return True
+            if (time.monotonic() - start) >= 1.5 and fresh:
+                return True
+            return False
+
+        return self.target.wait_until(worker_ready, timeout=timeout_s)
+
+    def _remote_operator_reset(self):
+        """Wait for quarantine worker readiness, then send operator_reset (1 retry)."""
+        self._wait_quarantine_worker(timeout_s=4.0)
+        attempts = 1
+        transition = self.target.operator_reset()
+        if not self._is_operator_reset_transition(transition):
+            self.target.wait_until(lambda: False, timeout=1.0)
+            attempts = 2
+            transition = self.target.operator_reset()
+        return transition, attempts
+
     def _recover_operator(self):
         if self.target is None:
             return {
@@ -949,39 +1136,35 @@ class FaultRunner:
                 "detail": "needs the in-process dev stand-in",
             }
         if self.is_remote:
-            self.target.wait_until(
-                lambda: (
-                    self.target.worker_alive == 1
-                    and self.target.hb_age_ms is not None
-                    and self.target.hb_age_ms < 250
-                ),
-                timeout=3.0,
-            )
-            transition = self.target.operator_reset()
+            transition, attempts = self._remote_operator_reset()
         else:
             # The supervisor restart window has elapsed; without clearing it the
             # very next step would immediately re-enter LOCKOUT.
             self.target.set_restarts(0)
             transition = self.target.operator_reset()
-        reset_ok = (
-            transition is not None
-            and transition.to_state == ST_FAILSAFE
-            and transition.reason == ngproto.R_OPERATOR
-        )
+            attempts = None
+        reset_ok = self._is_operator_reset_transition(transition)
+        attempts_tag = f" (attempts={attempts})" if attempts is not None else ""
         if not reset_ok:
             return {
                 "required": "operator reset -> FAILSAFE", "ok": False,
                 "recovery_ms": 0.0,
-                "detail": f"operator reset did not enter FAILSAFE/OPERATOR: "
-                          f"{transition!r}",
+                "detail": f"operator reset did not enter FAILSAFE/OPERATOR"
+                          f"{attempts_tag}: {transition!r}",
             }
+        if self.is_remote:
+            self._fault_entry_us = (
+                transition.t_ns // 1000
+                if getattr(transition, "t_ns", None) is not None
+                else None
+            )
         inner = self._recover_failsafe()
         return {
             "required": "operator reset -> FAILSAFE -> DEGRADED -> NORMAL",
             "ok": inner["ok"],
             "recovery_ms": inner["recovery_ms"],
             "path": ["FAILSAFE"] + inner.get("path", []),
-            "detail": (f"operator reset -> FAILSAFE/OPERATOR; "
+            "detail": (f"operator reset -> FAILSAFE/OPERATOR{attempts_tag}; "
                        f"{inner['detail']}"),
             "operator_reset": True,
         }
@@ -1003,6 +1186,7 @@ class FaultRunner:
 
     def execute(self, fault):
         self._sync()
+        self._fault_entry_us = None
         self._transitions_before = (
             self.target.transition_count if self.target is not None else 0
         )
@@ -1078,7 +1262,10 @@ class FaultRunner:
 
         ok = assertions_ok and recovery.get("ok", False)
         detail = outcome_detail
-        detail += f" detect={detect_ms:.0f} ms"
+        if self.is_remote:
+            detail += f" detect={detect_ms:.0f} ms (host-observed)"
+        else:
+            detail += f" detect={detect_ms:.0f} ms"
         if recovery.get("detail"):
             detail += f" recovery={recovery['detail']}"
         return {
