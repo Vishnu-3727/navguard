@@ -262,5 +262,12 @@ class BridgeCase(unittest.TestCase):
         self.assertEqual(len(hist), 5000)
 
 
+class FaultRunnerMainCase(unittest.TestCase):
+    def test_main_runs_on_dev_stand_in(self):
+        # Covers the CLI path (banner, target setup, report) that
+        # run_faults() tests skip; a lost import once broke it.
+        self.assertEqual(fault_runner.main(["--only", "F16"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

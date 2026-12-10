@@ -48,6 +48,7 @@ from host.bridge.qnx_bridge import QnxBridge
 from host.dev.fake_target import FakeTarget
 from host.tests.remote_target import RemoteTarget
 from host.ngproto import (
+    DEV_BANNER,
     E_CRC,
     E_SHORT,
     E_VERSION,
