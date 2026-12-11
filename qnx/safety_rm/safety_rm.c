@@ -1273,8 +1273,22 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT, &sa, NULL);
+    if (sigaction(SIGTERM, &sa, NULL) != 0) {
+        int err = errno;
+        perror("sigaction");
+        if (g_slog != NULL)
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "sigaction(SIGTERM) failed: %s", strerror(err));
+        return 1;
+    }
+    if (sigaction(SIGINT, &sa, NULL) != 0) {
+        int err = errno;
+        perror("sigaction");
+        if (g_slog != NULL)
+            slog2f(g_slog, 0, SLOG2_ERROR,
+                   "sigaction(SIGINT) failed: %s", strerror(err));
+        return 1;
+    }
 
     g_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (g_udp_fd < 0) {
@@ -1368,7 +1382,11 @@ int main(int argc, char **argv)
     sigemptyset(&blk);
     sigaddset(&blk, SIGINT);
     sigaddset(&blk, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &blk, NULL);
+    int smrc = pthread_sigmask(SIG_BLOCK, &blk, NULL);
+    if (smrc != 0) {
+        fprintf(stderr, "pthread_sigmask(SIG_BLOCK): %s\n", strerror(smrc));
+        return 1;
+    }
 
     pthread_attr_t lattr;
     struct sched_param sp;
@@ -1432,7 +1450,14 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
+    int exit_code = 0;
+    smrc = pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
+    if (smrc != 0) {
+        fprintf(stderr, "pthread_sigmask(SIG_UNBLOCK): %s\n", strerror(smrc));
+        /* Skip the dispatch loop; the shutdown path below still joins both threads. */
+        atomic_store(&g_stop, 1);
+        exit_code = 1;
+    }
 
     if (g_udp_fixed) {
         printf("safety_rm: path=%s prio=%d fallback=%s udp=%s:%u\n",
@@ -1447,10 +1472,13 @@ int main(int argc, char **argv)
                NG_RM_PATH, g_prio, action_name((uint8_t)g_fallback));
     }
 
-    int exit_code = 0;
     while (!atomic_load(&g_stop)) {
+        /* 100 ms receive timeout so an idle loop still re-checks g_stop. */
+        uint64_t rx_to_ns = 100000000ull;
+        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, NULL, &rx_to_ns, NULL);
         if (dispatch_block(ctp) == NULL) {
-            if (errno == EINTR)
+            /* Signal or idle timeout: no message, so just re-check g_stop. */
+            if (errno == EINTR || errno == ETIMEDOUT)
                 continue;
             int err = errno;
             perror("dispatch_block");
