@@ -97,7 +97,7 @@ class QnxBridge:
     def __init__(self, target_host="127.0.0.1", target_port=47910,
                  bind_host="0.0.0.0", listen_port=47911, timeout=0.2,
                  history_limit=2000):
-        self.target_addr = (target_host, int(target_port))
+        self.target_addr = (socket.gethostbyname(target_host), int(target_port))
         self.bind_addr = (bind_host, int(listen_port))
         self.timeout = float(timeout)
 

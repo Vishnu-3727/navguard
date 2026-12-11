@@ -350,6 +350,18 @@ static void test_operator_reset(void)
     NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1100), &tr) == 0);
     NG_CHECK(sm.state == NG_ST_LOCKOUT);
 
+    /* Refused while the worker heartbeat is stale. */
+    health_healthy(&h);
+    h.hb_age_ns = NG_HB_STALE_NS + 1u;
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1120), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
+    /* Refused while the worker is not alive. */
+    health_healthy(&h);
+    h.worker_alive = 0;
+    NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1150), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_LOCKOUT);
+
     health_healthy(&h);
     NG_CHECK(ng_sm_operator_reset(&sm, &h, NG_MS_TO_NS(1200), &tr) == 1);
     NG_CHECK(sm.state == NG_ST_FAILSAFE);

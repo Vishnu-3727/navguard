@@ -35,6 +35,11 @@
 #define NG_GPS_DEGRADED_BELOW  50
 #define NG_CONF_DEGRADED_BELOW 60
 
+/* Telemetry field limits shared by telemetry_rx validation and safety_rm
+ * devctl range checks: quality/confidence are 0..100, flight mode 0..5. */
+#define NG_QUALITY_MAX     100
+#define NG_FLIGHT_MODE_MAX 5
+
 /* Worker restarts inside the supervisor window that force LOCKOUT. */
 #define NG_MAX_RESTARTS 3
 

@@ -41,6 +41,7 @@
 #define NG_RM_IO_TIMEOUT_NS 50000000ull  /* 50 ms */
 
 static atomic_int      g_stop = 0;
+static atomic_int      reset_busy = 0;
 static slog2_buffer_t  g_slog = NULL;
 static int             g_sock_fd = -1;
 static uint16_t        g_port = 47910u;
@@ -366,6 +367,7 @@ static void *operator_reset_thread(void *arg)
         fflush(stdout);
     }
 
+    atomic_store(&reset_busy, 0);
     return NULL;
 }
 
@@ -507,40 +509,6 @@ static void *rx_thread(void *arg)
             maybe_push_rx_stats(&conn, &stats,
                                 &last_sent_stats, &last_stats_ns, 1);
             continue;
-        }
-
-        if (src_addr.sin_family == AF_INET &&
-            (size_t)src_len >= sizeof(struct sockaddr_in)) {
-            ng_rm_peer_t peer;
-            memset(&peer, 0, sizeof peer);
-            peer.ipv4_be = src_addr.sin_addr.s_addr;
-            peer.port_be = src_addr.sin_port;
-            if (!conn.have_peer || !conn.peer_synced ||
-                peer.ipv4_be != conn.last_peer.ipv4_be ||
-                peer.port_be != conn.last_peer.port_be) {
-                int peer_changed = (!conn.have_peer ||
-                                    peer.ipv4_be != conn.last_peer.ipv4_be ||
-                                    peer.port_be != conn.last_peer.port_be);
-                conn.last_peer = peer;
-                conn.have_peer = 1;
-                conn.peer_synced = 0;
-                if (rm_devctl(&conn, &stats, NG_DCMD_SET_PEER,
-                              &peer, sizeof peer) == 0) {
-                    conn.peer_synced = 1;
-                    if (peer_changed) {
-                        char ipstr[INET_ADDRSTRLEN];
-                        if (inet_ntop(AF_INET, &src_addr.sin_addr,
-                                      ipstr, sizeof ipstr) == NULL) {
-                            snprintf(ipstr, sizeof ipstr, "?");
-                        }
-                        unsigned pport = (unsigned)ntohs(peer.port_be);
-                        if (g_slog != NULL)
-                            slog2f(g_slog, 0, SLOG2_INFO, "peer %s:%u", ipstr, pport);
-                        printf("telemetry_rx: peer %s:%u\n", ipstr, pport);
-                        fflush(stdout);
-                    }
-                }
-            }
         }
 
         int rejected = 0;
@@ -699,21 +667,24 @@ static void *rx_thread(void *arg)
                 send_ipc_cmd(&sup_coid, NG_SUP_NAME, NG_CMD_SUP_STRESS_OFF, word);
             } else if (strcmp(word, "operator_reset") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_OPERATOR_RESET;
-                pthread_t tid;
-                pthread_attr_t attr;
-                pthread_attr_init(&attr);
-                pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-                int prc = pthread_create(&tid, &attr, operator_reset_thread, NULL);
-                pthread_attr_destroy(&attr);
-                if (prc != 0) {
-                    if (g_slog != NULL) {
-                        slog2f(g_slog, 0, SLOG2_WARNING,
-                               "operator_reset: pthread_create failed: %s",
+                if (atomic_exchange(&reset_busy, 1) == 0) {
+                    pthread_t tid;
+                    pthread_attr_t attr;
+                    pthread_attr_init(&attr);
+                    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+                    int prc = pthread_create(&tid, &attr, operator_reset_thread, NULL);
+                    pthread_attr_destroy(&attr);
+                    if (prc != 0) {
+                        atomic_store(&reset_busy, 0);
+                        if (g_slog != NULL) {
+                            slog2f(g_slog, 0, SLOG2_WARNING,
+                                   "operator_reset: pthread_create failed: %s",
+                                   strerror(prc));
+                        }
+                        printf("telemetry_rx: operator_reset: pthread_create failed: %s\n",
                                strerror(prc));
+                        fflush(stdout);
                     }
-                    printf("telemetry_rx: operator_reset: pthread_create failed: %s\n",
-                           strerror(prc));
-                    fflush(stdout);
                 }
             } else if (strcmp(word, "timing_reset") == 0) {
                 stats.last_fault_id = NG_FAULT_ID_TIMING_RESET;
@@ -752,6 +723,50 @@ static void *rx_thread(void *arg)
             stats.last_err = (int32_t)NG_E_TYPE;
             rejected = 1;
             break;
+        }
+
+        /*
+         * Learn the peer only after an accepted telemetry, proposal or known
+         * fault frame, so rejected or unknown traffic cannot move it.
+         */
+        int accepted = !rejected &&
+                       (hdr.msg_type == NG_MSG_TELEMETRY ||
+                        hdr.msg_type == NG_MSG_PROPOSAL ||
+                        (hdr.msg_type == NG_MSG_FAULT &&
+                         stats.last_fault_id != NG_FAULT_ID_NONE));
+        if (accepted &&
+            src_addr.sin_family == AF_INET &&
+            (size_t)src_len >= sizeof(struct sockaddr_in)) {
+            ng_rm_peer_t peer;
+            memset(&peer, 0, sizeof peer);
+            peer.ipv4_be = src_addr.sin_addr.s_addr;
+            peer.port_be = src_addr.sin_port;
+            if (!conn.have_peer || !conn.peer_synced ||
+                peer.ipv4_be != conn.last_peer.ipv4_be ||
+                peer.port_be != conn.last_peer.port_be) {
+                int peer_changed = (!conn.have_peer ||
+                                    peer.ipv4_be != conn.last_peer.ipv4_be ||
+                                    peer.port_be != conn.last_peer.port_be);
+                conn.last_peer = peer;
+                conn.have_peer = 1;
+                conn.peer_synced = 0;
+                if (rm_devctl(&conn, &stats, NG_DCMD_SET_PEER,
+                              &peer, sizeof peer) == 0) {
+                    conn.peer_synced = 1;
+                    if (peer_changed) {
+                        char ipstr[INET_ADDRSTRLEN];
+                        if (inet_ntop(AF_INET, &src_addr.sin_addr,
+                                      ipstr, sizeof ipstr) == NULL) {
+                            snprintf(ipstr, sizeof ipstr, "?");
+                        }
+                        unsigned pport = (unsigned)ntohs(peer.port_be);
+                        if (g_slog != NULL)
+                            slog2f(g_slog, 0, SLOG2_INFO, "peer %s:%u", ipstr, pport);
+                        printf("telemetry_rx: peer %s:%u\n", ipstr, pport);
+                        fflush(stdout);
+                    }
+                }
+            }
         }
 
         maybe_push_rx_stats(&conn, &stats,

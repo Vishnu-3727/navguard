@@ -17,9 +17,7 @@
 #define NG_VEL_LIMIT_MPS 100.0f
 #define NG_ALT_MIN_M     (-100.0f)
 #define NG_ALT_MAX_M     5000.0f
-#define NG_QUALITY_MAX   100
 #define NG_HEALTH_MAX    2
-#define NG_FLIGHT_MODE_MAX 5
 
 static int ng_finite(float v)
 {

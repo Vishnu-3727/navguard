@@ -39,7 +39,6 @@
 #include "safety_tick.h"
 #include "state_machine.h"
 
-#define NG_FLIGHT_MODE_MAX 5
 #define NG_SENDER_PRIO 25
 
 /* --- Shared seqlock slots --- */
@@ -419,8 +418,37 @@ static void record_fault_transition(ng_rm_faults_t *f, const ng_transition_t *tr
 
 /* --- Resource Manager I/O Handlers --- */
 
+/* Extended OCB: keeps the formatted status line with the open, so a read
+ * that is split across chunks returns the rest of the same snapshot. */
+typedef struct {
+    iofunc_ocb_t hdr;                     /* must stay first */
+    int          status_len;
+    char         status_buf[NG_MAX_PAYLOAD];
+} rm_ocb_t;
+
+static IOFUNC_OCB_T *rm_ocb_calloc(resmgr_context_t *ctp, IOFUNC_ATTR_T *attr)
+{
+    (void)ctp;
+    (void)attr;
+    return (IOFUNC_OCB_T *)calloc(1, sizeof(rm_ocb_t));
+}
+
+static void rm_ocb_free(IOFUNC_OCB_T *ocb)
+{
+    free(ocb);
+}
+
+static iofunc_funcs_t g_ocb_funcs = {
+    .nfuncs = _IOFUNC_NFUNCS,
+    .ocb_calloc = rm_ocb_calloc,
+    .ocb_free = rm_ocb_free
+};
+
+static iofunc_mount_t g_mountpoint;
+
 static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
 {
+    rm_ocb_t *ro = (rm_ocb_t *)ocb;
     iofunc_ocb_t *o = (iofunc_ocb_t *)ocb;
     int nonblock = 0;
     int status = iofunc_read_verify(ctp, msg, o, &nonblock);
@@ -429,13 +457,17 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
     if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
         return ENOSYS;
 
-    output_slot_t snap;
-    memset(&snap, 0, sizeof snap);
-    if (!read_output_snapshot(&snap))
-        return EAGAIN;
+    if (o->offset == 0) {
+        output_slot_t snap;
+        memset(&snap, 0, sizeof snap);
+        if (!read_output_snapshot(&snap))
+            return EAGAIN;
+        ro->status_len = format_status_line(ro->status_buf,
+                                            sizeof ro->status_buf,
+                                            &snap, monotonic_ns());
+    }
 
-    char buf[NG_MAX_PAYLOAD];
-    int nbytes = format_status_line(buf, sizeof buf, &snap, monotonic_ns());
+    int nbytes = ro->status_len;
     if (o->offset >= (off_t)nbytes) {
         MsgReply(ctp->rcvid, 0, NULL, 0);
         return _RESMGR_NOREPLY;
@@ -443,7 +475,7 @@ static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
 
     size_t avail = (size_t)nbytes - (size_t)o->offset;
     size_t n = (msg->i.nbytes < avail) ? msg->i.nbytes : avail;
-    MsgReply(ctp->rcvid, (long)n, buf + o->offset, n);
+    MsgReply(ctp->rcvid, (long)n, ro->status_buf + o->offset, n);
     o->offset += (off_t)n;
     return _RESMGR_NOREPLY;
 }
@@ -462,8 +494,10 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
 
     ng_proposal_t prop;
     ssize_t nread = resmgr_msgread(ctp, &prop, sizeof prop, sizeof msg->i);
+    if (nread < 0)
+        return errno;
     if (nread != (ssize_t)sizeof prop)
-        return (errno != 0) ? errno : EINVAL;
+        return EINVAL;
 
     uint64_t rx_ns = monotonic_ns();
     ng_seq_write_begin(&g_prop_slot.lock);
@@ -610,8 +644,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         ng_rm_telem_t t;
         memcpy(&t, data, sizeof t);
-        if (t.telem.gps_quality > 100 ||
-            t.telem.nav_confidence > 100 ||
+        if (t.telem.gps_quality > NG_QUALITY_MAX ||
+            t.telem.nav_confidence > NG_QUALITY_MAX ||
             t.telem.estimator_health > NG_ESTIMATOR_FAILED ||
             t.telem.flight_mode > NG_FLIGHT_MODE_MAX) {
             return EINVAL;
@@ -1301,6 +1335,9 @@ int main(int argc, char **argv)
     ifuncs.write = io_write;
     ifuncs.devctl = io_devctl;
     iofunc_attr_init(&attr, S_IFNAM | 0660, NULL, NULL);
+    iofunc_mount_init(&g_mountpoint, sizeof g_mountpoint);
+    g_mountpoint.funcs = &g_ocb_funcs;
+    attr.mount = &g_mountpoint;
     /*
      * Set group to the worker gid (default NG_EST_DEFAULT_GID) while keeping
      * mode 0660 so the unprivileged worker group can open/reopen the node.
@@ -1324,6 +1361,14 @@ int main(int argc, char **argv)
         dispatch_destroy(dpp);
         return 1;
     }
+
+    /* Block SIGINT/SIGTERM before the loop and sender threads exist so the
+     * signals are delivered to this dispatch thread and interrupt it. */
+    sigset_t blk;
+    sigemptyset(&blk);
+    sigaddset(&blk, SIGINT);
+    sigaddset(&blk, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &blk, NULL);
 
     pthread_attr_t lattr;
     struct sched_param sp;
@@ -1386,6 +1431,8 @@ int main(int argc, char **argv)
         dispatch_destroy(dpp);
         return 1;
     }
+
+    pthread_sigmask(SIG_UNBLOCK, &blk, NULL);
 
     if (g_udp_fixed) {
         printf("safety_rm: path=%s prio=%d fallback=%s udp=%s:%u\n",

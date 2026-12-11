@@ -70,6 +70,10 @@ class BridgeCase(unittest.TestCase):
                 "warm-up did not reach NORMAL",
             )
 
+    def test_target_hostname_resolves_to_ipv4_address(self):
+        bridge = QnxBridge(target_host="localhost", target_port=TARGET_PORT)
+        self.assertEqual(bridge.target_addr[0], "127.0.0.1")
+
     def test_normal_flight_gives_normal_decisions(self):
         self.warm()
         decision = self.bridge.wait_decision(

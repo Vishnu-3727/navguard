@@ -18,7 +18,7 @@ cmd_start() {
     for p in guardian safety_rm telemetry_rx supervisor estimator; do
         if is_running "$p"; then
             echo "NavGuard already running ($p is active)."
-            exit 0
+            exit 1
         fi
     done
 
