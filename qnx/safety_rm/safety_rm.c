@@ -270,7 +270,7 @@ static int format_status_line(char *buf, size_t cap, const output_slot_t *out,
         ? 1000000ull
         : (unsigned long long)(st.telem_age_ns / 1000000ull);
     hb_age_ms = (st.hb_age_ns == UINT64_MAX)
-        ? 0ull
+        ? 1000000ull
         : (unsigned long long)(st.hb_age_ns / 1000000ull);
     prop_age_ms = (st.proposal_age_ns == UINT64_MAX)
         ? 1000000ull

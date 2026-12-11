@@ -762,9 +762,7 @@ class FakeTarget:
     def _send_status(self, t_us, addr):
         health = self._health(t_us)
         telem_age_ms = health.telem_age_ns // 1_000_000
-        # safety_rm.c:261-263 presents "no heartbeat yet" as 0 ms even though
-        # the state machine sees an infinite age.
-        hb_age_ms = 0 if self.last_proposal_us is None else (
+        hb_age_ms = 1000000 if self.last_proposal_us is None else (
             health.hb_age_ns // 1_000_000
         )
         if self.sm.state == ST_NORMAL:

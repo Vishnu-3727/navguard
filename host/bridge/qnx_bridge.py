@@ -218,9 +218,13 @@ class QnxBridge:
         return int(t_us)
 
     def send_frame(self, frame):
-        if self._sock is None:
+        sock = self._sock
+        if sock is None:
             return 0
-        return self._sock.sendto(frame, self.target_addr)
+        try:
+            return sock.sendto(frame, self.target_addr)
+        except OSError:
+            return 0
 
     def send_telemetry(self, telemetry, t_us=None, seq=None, send=True):
         with self._seq_lock:

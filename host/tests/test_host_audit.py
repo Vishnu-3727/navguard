@@ -48,9 +48,9 @@ class StandInQnxParityTest(unittest.TestCase):
         self.assertEqual(target.state, ST_FAILSAFE)
         self.assertNotEqual(target.last_decision.action, ACT_PASS)
 
-        # safety_rm.c:261-263 still presents "no heartbeat" as 0 ms.
+        # No heartbeat ever received is reported as the 1000000 ms sentinel.
         target._send_status(2_000_000, None)
-        self.assertIn("hb_age_ms=0", target.last_status)
+        self.assertIn("hb_age_ms=1000000", target.last_status)
 
     def test_telemetry_does_not_fake_recovery_from_nan_command(self):
         """A3 finding 2: a telemetry frame alone must never emit PASS."""
