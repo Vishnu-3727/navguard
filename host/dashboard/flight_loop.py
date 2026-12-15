@@ -20,6 +20,7 @@ from host.ngproto import (
     EST_FAILED,
     Proposal,
     R_EST_FAILED,
+    R_GEOFENCE,
     R_GPS,
     R_HB_STALE,
     R_LOCKOUT,
@@ -42,14 +43,21 @@ FAULT_SPECS = (
     ("estimator_freeze", "F03", "est freeze"),
     ("estimator_crash", "F04", "est crash"),
     ("invalid_command", "F05", "invalid cmd"),
+    ("inf_command", "F06", "inf cmd"),
     ("extreme_command", "F07", "extreme cmd"),
     ("packet_duplicate", "F08", "pkt dup"),
+    ("packet_out_of_order", "F09", "pkt reorder"),
     ("packet_delay", "F10", "pkt delay"),
     ("comm_interrupt", "F11", "comm drop"),
     ("worker_restart", "F14", "wkr restart"),
+    ("bad_version", "F15", "bad version"),
+    ("bad_crc", "F16", "bad crc"),
+    ("truncated_frame", "F17", "truncated"),
+    ("duplicate_proposal", "F18", "dup proposal"),
     ("safety_rm_crash", "F19", "safety_rm crash"),
     ("estimator_startup_hang", "F20", "wkr hang"),
     ("safety_rm_stall", "F21", "safety_rm stall"),
+    ("geofence_breach", "F22", "geofence breach"),
 )
 
 FAULT_NAMES = tuple(spec[0] for spec in FAULT_SPECS)
@@ -62,14 +70,21 @@ FAULT_TIMEOUTS = {
     "estimator_freeze": (2.5, 7.0),
     "estimator_crash": (2.5, 7.0),
     "invalid_command": (2.5, 5.0),
+    "inf_command": (2.5, 5.0),
     "extreme_command": (2.5, 5.0),
     "packet_duplicate": (2.5, 5.0),
+    "packet_out_of_order": (2.5, 5.0),
     "packet_delay": (2.5, 5.0),
     "comm_interrupt": (3.0, 7.0),
     "worker_restart": (2.5, 6.5),
+    "bad_version": (2.5, 5.0),
+    "bad_crc": (2.5, 5.0),
+    "truncated_frame": (2.5, 5.0),
+    "duplicate_proposal": (2.5, 5.0),
     "safety_rm_crash": (3.0, 6.5),
     "estimator_startup_hang": (2.5, 7.0),
     "safety_rm_stall": (3.0, 6.5),
+    "geofence_breach": (2.5, 7.0),
 }
 
 DEFAULT_RUNS_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "runs"
@@ -88,6 +103,7 @@ _KV_INT_RE = {
     "dup_rej": re.compile(r"(?:^|\s)dup_rej=(\d+)"),
     "old_rej": re.compile(r"(?:^|\s)old_rej=(\d+)"),
     "crc_rej": re.compile(r"(?:^|\s)crc_rej=(\d+)"),
+    "bad_rej": re.compile(r"(?:^|\s)bad_rej=(\d+)"),
     "loop_p50_us": re.compile(r"(?:^|\s)loop_p50_us=(\d+)"),
     "loop_p95_us": re.compile(r"(?:^|\s)loop_p95_us=(\d+)"),
     "loop_p99_us": re.compile(r"(?:^|\s)loop_p99_us=(\d+)"),
@@ -125,6 +141,7 @@ HUMAN_REASONS = {
     "WORKER_CRASH": "estimator process crashed",
     "LOCKOUT": "restart limit reached",
     "OPERATOR": "operator reset",
+    "GEOFENCE": "geofence breach",
 }
 
 
@@ -181,9 +198,10 @@ def _blank_fault_entry(name, code, label):
 class FlightLoop:
     """50 Hz flight loop feeding telemetry/proposals and tracking fault stages."""
 
-    def __init__(self, bridge, sim, rate_hz=50, runs_dir=None):
+    def __init__(self, bridge, sim, rate_hz=50, runs_dir=None, target=None):
         self.bridge = bridge
         self.sim = sim
+        self.target = target
         self.rate_hz = float(rate_hz)
         self.dt = 1.0 / self.rate_hz
         self._scenario = SCENARIOS["square_mission"]
@@ -226,9 +244,11 @@ class FlightLoop:
         self._stress_enabled = None
 
         self._gps_override_until = None
+        self._geofence_override_until = None
         self._telem_loss_until = None
         self._comm_drop_until = None
         self._invalid_cmd_until = None
+        self._inf_cmd_until = None
         self._extreme_cmd_until = None
 
         self._faults = {
@@ -362,6 +382,9 @@ class FlightLoop:
                 latest_fields = _parse_status_fields(self.bridge.latest_status)
 
             detect_timeout, recovery_timeout = FAULT_TIMEOUTS.get(name, (2.5, 6.5))
+            rejected_frames_start = 0
+            if self.target is not None and hasattr(self.target, "_counters"):
+                rejected_frames_start = self.target._counters.get("rejected_frames", 0)
             self._fault_ctx[name] = {
                 "started_at": now,
                 "d_start": d_start,
@@ -371,6 +394,9 @@ class FlightLoop:
                 "recovery_deadline": now + recovery_timeout,
                 "dup_rej_start": latest_fields.get("dup_rej", 0),
                 "old_rej_start": latest_fields.get("old_rej", 0),
+                "crc_rej_start": latest_fields.get("crc_rej", 0),
+                "bad_rej_start": latest_fields.get("bad_rej", 0),
+                "rejected_frames_start": rejected_frames_start,
                 "rx_ok_start": latest_fields.get("rx_ok", 0),
                 "loop_seq_start": latest_fields.get("loop_seq"),
                 "state_start": self._last_state,
@@ -402,6 +428,9 @@ class FlightLoop:
         if name == "gps_degrade":
             self._gps_override_until = now + 1.8
             entry["stages"]["injected"] = "reached"
+        elif name == "geofence_breach":
+            self._geofence_override_until = now + 2.0
+            entry["stages"]["injected"] = "reached"
         elif name == "telemetry_loss":
             self._telem_loss_until = now + 0.85
             entry["stages"]["injected"] = "reached"
@@ -415,16 +444,60 @@ class FlightLoop:
             self._delayed_frame = (now + 0.15, frame)
             self.bridge.injected["delayed"] += 1
             entry["stages"]["injected"] = "reached"
+        elif name == "packet_out_of_order":
+            base = self.bridge.telemetry_seq
+            t = self.bridge.t_us
+            telemetry = self._last_telemetry
+            if telemetry is None:
+                raise RuntimeError("no telemetry available to reorder")
+            frame_a = self.bridge.send_telemetry(telemetry, t_us=t, seq=base + 2)
+            frame_b = self.bridge.send_telemetry(telemetry, t_us=t, seq=base + 1)
+            if not frame_a or not frame_b:
+                raise RuntimeError("failed to send out-of-order telemetry")
+            entry["stages"]["injected"] = "reached"
         elif name == "packet_duplicate":
             frame = self.bridge.inject_duplicate()
             if frame is None:
                 raise RuntimeError("no proposal frame to duplicate")
+            entry["stages"]["injected"] = "reached"
+        elif name == "bad_version":
+            frame = self.bridge.send_proposal(Proposal(vx=1.0), send=False)
+            if frame is None:
+                raise RuntimeError("failed to build proposal frame")
+            self.bridge.inject_bad_version(frame)
+            entry["stages"]["injected"] = "reached"
+        elif name == "bad_crc":
+            frame = self.bridge.send_proposal(Proposal(vx=1.0), send=False)
+            if frame is None:
+                raise RuntimeError("failed to build proposal frame")
+            self.bridge.inject_bad_crc(frame)
+            entry["stages"]["injected"] = "reached"
+        elif name == "truncated_frame":
+            self.bridge.inject_truncated()
+            entry["stages"]["injected"] = "reached"
+        elif name == "duplicate_proposal":
+            base = self.bridge.proposal_seq
+            t = self.bridge.t_us
+            frame = self.bridge.send_proposal(Proposal(vx=1.0), t_us=t, seq=base)
+            if not frame:
+                raise RuntimeError("failed to send duplicate proposal")
+            self.bridge.send_frame(frame)
             entry["stages"]["injected"] = "reached"
         elif name == "invalid_command":
             self._invalid_cmd_until = now + 0.30
             frame = self.bridge.inject_nonfinite()
             if not frame:
                 raise RuntimeError("failed to send NaN proposal")
+            # The on-target estimator also emits proposals; inject there too
+            # (same path as host.tests.fault_runner) so detection is reliable.
+            self.bridge.send_fault("estimator_nan")
+            entry["stages"]["injected"] = "reached"
+        elif name == "inf_command":
+            self._inf_cmd_until = now + 0.30
+            frame = self.bridge.inject_inf()
+            if not frame:
+                raise RuntimeError("failed to send Inf proposal")
+            self.bridge.send_fault("estimator_inf")
             entry["stages"]["injected"] = "reached"
         elif name == "extreme_command":
             self._extreme_cmd_until = now + 0.30
@@ -448,9 +521,11 @@ class FlightLoop:
     def operator_reset(self):
         with self._lock:
             self._gps_override_until = None
+            self._geofence_override_until = None
             self._telem_loss_until = None
             self._comm_drop_until = None
             self._invalid_cmd_until = None
+            self._inf_cmd_until = None
             self._extreme_cmd_until = None
             self._delayed_frame = None
             self.bridge.send_fault("operator_reset")
@@ -617,12 +692,24 @@ class FlightLoop:
             self._consume_target_updates(now)
             latest_decision = self.bridge.latest_decision
 
-            telemetry = self.sim.step(latest_decision)
+            # Link lost (no decision for 500 ms): the vehicle must not keep
+            # flying the last command; step(None) runs the HOLD fallback.
+            decision_stale = (
+                not self._decision_rx_times
+                or now - self._decision_rx_times[-1] > 0.5
+            )
+            telemetry = self.sim.step(None if decision_stale else latest_decision)
             if self._gps_override_until is not None:
                 if now < self._gps_override_until:
                     telemetry.gps_quality = 20
                 else:
                     self._gps_override_until = None
+            if self._geofence_override_until is not None:
+                if now < self._geofence_override_until:
+                    telemetry.pos_n = 60.0
+                    telemetry.pos_e = 0.0
+                else:
+                    self._geofence_override_until = None
             self._last_telemetry = telemetry
 
             state_label = (
@@ -671,11 +758,22 @@ class FlightLoop:
                         "yaw_rate": 0.0,
                     }
                     self._record_sent_proposal(frame, self._last_proposed)
+                elif self._inf_cmd_until is not None and now < self._inf_cmd_until:
+                    self._invalid_cmd_until = None
+                    frame = self.bridge.inject_inf()
+                    self._last_proposed = {
+                        "vx": None,
+                        "vy": 0.0,
+                        "vz": 0.0,
+                        "yaw_rate": 0.0,
+                    }
+                    self._record_sent_proposal(frame, self._last_proposed)
                 elif (
                     self._extreme_cmd_until is not None
                     and now < self._extreme_cmd_until
                 ):
                     self._invalid_cmd_until = None
+                    self._inf_cmd_until = None
                     frame = self.bridge.inject_extreme()
                     self._last_proposed = {
                         "vx": 50.0,
@@ -686,6 +784,7 @@ class FlightLoop:
                     self._record_sent_proposal(frame, self._last_proposed)
                 else:
                     self._invalid_cmd_until = None
+                    self._inf_cmd_until = None
                     self._extreme_cmd_until = None
                     scen_tick = self._scenario.at(self.sim.tick)
                     proposal = Proposal(
@@ -1080,22 +1179,46 @@ class FlightLoop:
         self._add_event("error", f"{entry['code']} {entry['name']}: {reason}")
 
     def _has_detected(self, name, new_decs, new_stats, ctx=None):
-        if name == "invalid_command":
+        if name in ("invalid_command", "inf_command"):
             return any(d.reason == R_NONFINITE for d in new_decs)
         if name == "extreme_command":
             return any(d.reason == R_SPEED for d in new_decs)
-        if name == "packet_duplicate":
+        if name in ("packet_duplicate", "duplicate_proposal"):
             dup_start = (ctx or {}).get("dup_rej_start", 0)
             return any(
                 _parse_status_fields(s).get("dup_rej", dup_start) > dup_start
                 for s in new_stats
             )
-        if name == "packet_delay":
+        if name in ("packet_delay", "packet_out_of_order"):
             old_start = (ctx or {}).get("old_rej_start", 0)
             return any(
                 _parse_status_fields(s).get("old_rej", old_start) > old_start
                 for s in new_stats
             )
+        if name == "bad_crc":
+            crc_start = (ctx or {}).get("crc_rej_start", 0)
+            if any(
+                _parse_status_fields(s).get("crc_rej", crc_start) > crc_start
+                for s in new_stats
+            ):
+                return True
+            target = self.target
+            if target is not None and hasattr(target, "_counters"):
+                start = (ctx or {}).get("rejected_frames_start", 0)
+                return target._counters.get("rejected_frames", 0) > start
+            return False
+        if name in ("bad_version", "truncated_frame"):
+            bad_start = (ctx or {}).get("bad_rej_start", 0)
+            if any(
+                _parse_status_fields(s).get("bad_rej", bad_start) > bad_start
+                for s in new_stats
+            ):
+                return True
+            target = self.target
+            if target is not None and hasattr(target, "_counters"):
+                start = (ctx or {}).get("rejected_frames_start", 0)
+                return target._counters.get("rejected_frames", 0) > start
+            return False
         if name == "gps_degrade":
             if any(d.state == ST_DEGRADED or d.reason == R_GPS for d in new_decs):
                 return True
@@ -1106,6 +1229,10 @@ class FlightLoop:
         if name in ("telemetry_loss", "comm_interrupt"):
             return any(
                 d.state == ST_FAILSAFE or d.reason == R_TELEM_STALE for d in new_decs
+            ) or any("state=FAILSAFE" in s for s in new_stats)
+        if name == "geofence_breach":
+            return any(
+                d.state == ST_FAILSAFE or d.reason == R_GEOFENCE for d in new_decs
             ) or any("state=FAILSAFE" in s for s in new_stats)
         if name in ("estimator_freeze", "estimator_startup_hang"):
             return any(
@@ -1132,19 +1259,33 @@ class FlightLoop:
                 for s in new_stats
             )
         if name in ("safety_rm_crash", "safety_rm_stall"):
-            seq_start = (ctx or {}).get("loop_seq_start")
+            # A new safety_rm instance restarts loop_seq, so any drop
+            # between consecutive STATUS lines (or below the start) is it.
+            prev = (ctx or {}).get("loop_seq_start")
             for s in new_stats:
                 fields = _parse_status_fields(s)
                 if "state=INIT" in s:
                     return True
-                if seq_start is not None and fields.get("loop_seq") is not None:
-                    if fields["loop_seq"] < seq_start:
+                seq = fields.get("loop_seq")
+                if seq is not None:
+                    if prev is not None and seq < prev:
                         return True
-            return any(d.state == ST_INIT for d in new_decs)
+                    prev = seq
+            # The respawned instance starts in INIT or FAILSAFE; either one
+            # after the injection is the target reacting to the stall.
+            return any(d.state in (ST_INIT, ST_FAILSAFE) for d in new_decs)
         return False
 
     def _find_response(self, name, new_decs, new_stats=None, ctx=None):
-        if name in ("packet_duplicate", "packet_delay"):
+        if name in (
+            "packet_duplicate",
+            "packet_delay",
+            "packet_out_of_order",
+            "bad_version",
+            "bad_crc",
+            "truncated_frame",
+            "duplicate_proposal",
+        ):
             state_start = (ctx or {}).get("state_start", ST_NORMAL)
             if self._has_detected(name, new_decs, new_stats or [], ctx) and all(
                 d.state == state_start for d in new_decs
@@ -1154,19 +1295,21 @@ class FlightLoop:
         if name in ("safety_rm_crash", "safety_rm_stall"):
             seq_start = (ctx or {}).get("loop_seq_start")
             for i, d in enumerate(new_decs):
-                if d.state == ST_INIT:
+                if d.state in (ST_INIT, ST_FAILSAFE):
                     return i
+            prev = seq_start
             for s in (new_stats or []):
                 fields = _parse_status_fields(s)
+                seq = fields.get("loop_seq")
                 if "state=INIT" in s or (
-                    seq_start is not None
-                    and fields.get("loop_seq") is not None
-                    and fields["loop_seq"] < seq_start
+                    prev is not None and seq is not None and seq < prev
                 ):
                     return len(new_decs)
+                if seq is not None:
+                    prev = seq
             return None
         for i, d in enumerate(new_decs):
-            if name == "invalid_command" and d.action == ACT_HOLD:
+            if name in ("invalid_command", "inf_command") and d.action == ACT_HOLD:
                 return i
             if name == "extreme_command" and d.action == ACT_CLAMP:
                 return i
@@ -1178,6 +1321,7 @@ class FlightLoop:
                 "estimator_freeze",
                 "estimator_crash",
                 "estimator_startup_hang",
+                "geofence_breach",
             ) and d.state == ST_FAILSAFE and d.action == ACT_HOLD:
                 return i
             if name == "worker_restart" and d.action == ACT_HOLD:
@@ -1185,7 +1329,7 @@ class FlightLoop:
         return None
 
     def _has_recovered(self, name, after_resp):
-        if name in ("invalid_command", "extreme_command"):
+        if name in ("invalid_command", "inf_command", "extreme_command"):
             return any(d.action == ACT_PASS for d in after_resp)
         return any(d.state == ST_NORMAL for d in after_resp)
 
@@ -1205,16 +1349,26 @@ class FlightLoop:
     def _add_gate_event(self, base_text, display_base=None, state=None, severity="WARN"):
         t_s = round(time.monotonic() - self._t_start, 1)
         disp = display_base or base_text
-        if (
-            self._events
-            and self._events[0]["kind"] == "gate"
-            and self._events[0].get("base_text") == base_text
-        ):
-            ev = self._events[0]
-            ev["count"] += 1
-            ev["t_s"] = t_s
-            ev["text"] = f"{base_text} x{ev['count']}"
-            ev["display"] = f"{disp} x{ev['count']}"
+        # Collapse into the most recent same-reason gate event. A non-gate event
+        # (e.g. a state/telemetry line emitted between two decisions processed in
+        # different loop ticks) must not split a burst; distinct gate reasons do.
+        match = None
+        for ev in self._events:
+            if ev.get("kind") == "gate":
+                if ev.get("base_text") == base_text and abs(t_s - float(ev.get("t_s", t_s))) <= 1.0:
+                    match = ev
+                break
+            # Non-gate event: keep scanning for the nearest gate event.
+        if match is not None:
+            match["count"] += 1
+            match["t_s"] = t_s
+            match["text"] = f"{base_text} x{match['count']}"
+            match["display"] = f"{disp} x{match['count']}"
+            try:
+                self._events.remove(match)
+            except ValueError:
+                pass
+            self._events.appendleft(match)
         else:
             self._events.appendleft(
                 {

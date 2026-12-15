@@ -60,6 +60,9 @@ RECOVERY_HOLD_NS = 1_000_000_000
 # qnx/common/ng_config.h NG_STALE_SENDER_US: a sender clock more than 500 ms
 # behind the last accepted packet is stale (microseconds; equal is fresh).
 STALE_SENDER_US = 500_000
+FENCE_RADIUS_M = 40.0
+FENCE_ALT_MAX_M = 30.0
+FENCE_REENTRY_MARGIN_M = 5.0
 
 # Values copied from qnx/safety_rm/command_gate.c (+ ng_config.h).
 LIMITS = {
@@ -77,6 +80,8 @@ class Health:
     estimator_health: int = EST_OK
     worker_alive: bool = True
     restarts_in_window: int = 0
+    fence_dist_m: float = 0.0
+    alt_m: float = 0.0
 
 
 @dataclass
@@ -152,6 +157,27 @@ class SafetyStateMachine:
         self.state = ST_INIT
         self.healthy_since_ns = 0
         self.healthy = False
+        self.geofence_breach = False
+
+    @staticmethod
+    def _fence_bad(health):
+        if not math.isfinite(health.fence_dist_m) or not math.isfinite(health.alt_m):
+            return True
+        if health.fence_dist_m > FENCE_RADIUS_M:
+            return True
+        if health.alt_m > FENCE_ALT_MAX_M:
+            return True
+        return False
+
+    @staticmethod
+    def _fence_inside_margin(health):
+        if not math.isfinite(health.fence_dist_m) or not math.isfinite(health.alt_m):
+            return False
+        if health.fence_dist_m > (FENCE_RADIUS_M - FENCE_REENTRY_MARGIN_M):
+            return False
+        if health.alt_m > (FENCE_ALT_MAX_M - FENCE_REENTRY_MARGIN_M):
+            return False
+        return True
 
     def _enter(self, to_state, reason, now_ns):
         self.healthy = False
@@ -191,6 +217,12 @@ class SafetyStateMachine:
         if not alive:
             return self._enter(ST_FAILSAFE, R_WORKER_CRASH, now_ns)
 
+        fence_bad = self._fence_bad(health)
+        fence_inside_margin = self._fence_inside_margin(health)
+        if fence_bad:
+            self.geofence_breach = True
+            return self._enter(ST_FAILSAFE, ngproto.R_GEOFENCE, now_ns)
+
         fully_healthy = (
             health.gps_quality >= GPS_DEGRADED_BELOW
             and health.nav_confidence >= CONF_DEGRADED_BELOW
@@ -214,7 +246,9 @@ class SafetyStateMachine:
             return None
 
         if self.state == ST_FAILSAFE:
-            if self._hold_ok(True, now_ns):
+            ok = fence_inside_margin if self.geofence_breach else True
+            if self._hold_ok(ok, now_ns):
+                self.geofence_breach = False
                 return self._enter(ST_DEGRADED, R_NONE, now_ns)
             return None
 
@@ -231,6 +265,7 @@ class SafetyStateMachine:
             return None
         if not health.worker_alive:
             return None
+        self.geofence_breach = False
         return self._enter(ST_FAILSAFE, R_OPERATOR, now_ns)
 
 
@@ -297,6 +332,9 @@ class FakeTarget:
         self._gps = 0
         self._conf = 0
         self._est = EST_OK
+        self._pos_n = 0.0
+        self._pos_e = 0.0
+        self._alt_m = 0.0
 
         self.peer = None
         self.last_transition = None
@@ -419,6 +457,9 @@ class FakeTarget:
         self._gps = 0
         self._conf = 0
         self._est = EST_OK
+        self._pos_n = 0.0
+        self._pos_e = 0.0
+        self._alt_m = 0.0
         self.worker_alive = True
         self.restarts_in_window = 0
         self._pending_restarts = 0
@@ -531,6 +572,9 @@ class FakeTarget:
         self.last_now_us = header.t_us
         self._gps = telemetry.gps_quality
         self._conf = telemetry.nav_confidence
+        self._pos_n = telemetry.pos_n
+        self._pos_e = telemetry.pos_e
+        self._alt_m = telemetry.alt_m
         if self._frozen_until_us is not None:
             if header.t_us < self._frozen_until_us:
                 self._est = EST_FAILED
@@ -700,6 +744,7 @@ class FakeTarget:
             hb_age_ns = 10 ** 12
         else:
             hb_age_ns = max(0, now_us - self.last_proposal_us) * 1000
+        fence_dist_m = math.sqrt(self._pos_n * self._pos_n + self._pos_e * self._pos_e)
         return Health(
             telem_age_ns=telem_age_ns,
             hb_age_ns=hb_age_ns,
@@ -708,6 +753,8 @@ class FakeTarget:
             estimator_health=self._est,
             worker_alive=self.worker_alive,
             restarts_in_window=self.restarts_in_window,
+            fence_dist_m=fence_dist_m,
+            alt_m=self._alt_m,
         )
 
     def _advance_state(self, t_us, addr):

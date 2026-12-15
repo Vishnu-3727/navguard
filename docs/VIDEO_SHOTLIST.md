@@ -36,7 +36,7 @@ licence keys or serial numbers.
 | 1:35-2:00 | Supervisor kill (`guardian`) | Terminal A: `slay -s KILL supervisor`, while dashboard stays visible | `guardian` respawns `supervisor` in ~200 ms, new `supervisor` adopts the surviving `safety_rm` without dropping `/dev/navguard/control`, and replaces the orphaned `estimator` with `restarts=0`. |
 | 2:00-2:25 | Invalid commands and link loss | FAULTS tab: invalid cmd (`NaN`), then comm drop | `NaN` proposal rejected (`HOLD / NONFINITE`) with the state still `NORMAL`; link loss goes to `FAILSAFE / TELEM_STALE` after 500 ms and recovers when the link returns. |
 | 2:25-2:40 | Recovery and logs | Terminal A: `slog2info \| grep navguard_ \| tail -15` | The same transitions, kills and respawns, logged on the target by slog2 with target-clock timestamps. |
-| 2:40-2:55 | Architecture and repo | Show the diagram in `README.md` and `docs/RESULTS.md` | Measured on the Pi: 21/21 fault suite (`F01`–`F21`, including `F21` `safety_rm_stall`), `6/6` authz check, detection latencies, and 0 deadline misses under CPU stress (quote only numbers that are in `docs/RESULTS.md`). |
+| 2:40-2:55 | Architecture and repo | Show the diagram in `README.md` and `docs/RESULTS.md` | Measured on the Pi: 22/22 fault suite (`F01`-`F22`, including `F21` `safety_rm_stall` and `F22` `geofence_breach`), `6/6` authz check, detection latencies, and 0 deadline misses under CPU stress (quote only numbers that are in `docs/RESULTS.md`). |
 
 ## After recording
 

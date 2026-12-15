@@ -4,6 +4,7 @@
  * lockout and the operator reset.
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "ng_config.h"
@@ -21,6 +22,8 @@ static void health_healthy(ng_health_t *h)
     h->estimator_health = 0;
     h->worker_alive = 1;
     h->restarts_in_window = 0;
+    h->fence_dist_m = 0.0f;
+    h->alt_m = 0.0f;
 }
 
 /* Run a fresh machine from INIT to NORMAL using fully healthy input. */
@@ -452,6 +455,142 @@ static void test_estimator_health_strict_est_ok(void)
     NG_CHECK(sm.state == NG_ST_LOCKOUT);
 }
 
+
+static void test_geofence_breach_radius(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.fence_dist_m = 40.0f; /* exactly at radius: not a breach */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    h.fence_dist_m = 40.1f; /* outside radius */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1002), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.from == NG_ST_NORMAL);
+    NG_CHECK(tr.to == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+}
+
+static void test_geofence_breach_altitude(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.alt_m = 30.0f; /* exactly at ceiling: not a breach */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+
+    h.alt_m = 30.1f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1002), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+}
+
+static void test_geofence_breach_nonfinite(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.fence_dist_m = NAN;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.alt_m = INFINITY;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.fence_dist_m = -INFINITY;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+}
+
+static void test_geofence_no_recovery_without_margin(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.fence_dist_m = 60.0f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+
+    /* Back inside fence but NOT by the 5 m margin (radius-margin = 35 m). */
+    health_healthy(&h);
+    h.fence_dist_m = 38.0f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0); /* hold blocked */
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(2001), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(5000), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+
+    /* Altitude margin also required. */
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.alt_m = 31.0f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    health_healthy(&h);
+    h.alt_m = 28.0f; /* inside ceiling but not by 5 m margin (30-5=25) */
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(5000), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+}
+
+static void test_geofence_recovery_after_margin_and_hold(void)
+{
+    ng_sm_t sm;
+    ng_health_t h;
+    ng_transition_t tr;
+
+    drive_to_normal(&sm);
+    health_healthy(&h);
+    h.fence_dist_m = 60.0f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(tr.reason == NG_R_GEOFENCE);
+
+    /* Inside by margin (<= 35 m) and hold for 1000 ms. */
+    health_healthy(&h);
+    h.fence_dist_m = 35.0f;
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(1001), &tr) == 0); /* hold starts */
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(2000), &tr) == 0);
+    NG_CHECK(sm.state == NG_ST_FAILSAFE);
+
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(2001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_DEGRADED);
+    NG_CHECK(tr.from == NG_ST_FAILSAFE);
+    NG_CHECK(tr.to == NG_ST_DEGRADED);
+    NG_CHECK(tr.reason == NG_R_NONE);
+
+    /* Then normal recovery after another 1000 ms of full health. */
+    health_healthy(&h);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(2001), &tr) == 0);
+    NG_CHECK(ng_sm_step(&sm, &h, NG_MS_TO_NS(3001), &tr) == 1);
+    NG_CHECK(sm.state == NG_ST_NORMAL);
+}
 int main(void)
 {
     test_init_requires_hold();
@@ -470,5 +609,10 @@ int main(void)
     test_operator_reset();
     test_operator_reset_refuses_max_restarts();
     test_estimator_health_strict_est_ok();
+    test_geofence_breach_radius();
+    test_geofence_breach_altitude();
+    test_geofence_breach_nonfinite();
+    test_geofence_no_recovery_without_margin();
+    test_geofence_recovery_after_margin_and_hold();
     return ng_test_summary("test_state_machine");
 }

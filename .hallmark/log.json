@@ -1,5 +1,26 @@
 [
   {
+    "date": "2026-12-15",
+    "macrostructure": "instrument console with pinned state rail and central live schematic",
+    "theme": "glass/warm graphite-violet",
+    "enrichment": "none",
+    "brief": "Glassy visual restyle: warm graphite-violet OKLCH tokens, frosted glass surfaces (blur + translucent fill + edge), radial violet washes, teal advisory, lime lockout; layout unchanged"
+  },
+  {
+    "date": "2026-12-15",
+    "macrostructure": "instrument console with pinned state rail and central live schematic",
+    "theme": "custom (existing tokens)",
+    "enrichment": "none",
+    "brief": "NavGuard dashboard layout redesign"
+  },
+  {
+    "date": "2026-12-12",
+    "macrostructure": "instrument panel + live schematic",
+    "theme": "custom (existing tokens)",
+    "enrichment": "none",
+    "brief": "NavGuard dashboard redesign"
+  },
+  {
     "date": "2026-12-08",
     "macrostructure": "instrument panel (app)",
     "theme": "custom",

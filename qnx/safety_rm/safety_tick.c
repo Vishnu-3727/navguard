@@ -42,6 +42,8 @@ int ng_safety_tick(ng_sm_t *sm, const ng_tick_in_t *in, uint64_t now_ns,
     h.estimator_health = in->estimator_health;
     h.worker_alive = in->worker_alive;
     h.restarts_in_window = in->restarts_in_window;
+    h.fence_dist_m = in->fence_dist_m;
+    h.alt_m = in->alt_m;
 
     changed = ng_sm_step(sm, &h, now_ns, tr);
 

@@ -2,6 +2,23 @@
 
 Run all host commands from the repository root (`navguard/`).
 
+## One-command demo
+
+`scripts/demo.sh` builds (or reuses an existing build), deploys to the QNX target, starts NavGuard on the target, and launches the host dashboard.
+
+```sh
+./scripts/demo.sh <target-host>
+```
+
+Options:
+
+- `--skip-build` deploys the existing `build/qnx/*_aarch64le` binaries without compiling (uses `qnx/build.sh --deploy-only`).
+- `--host-planner` starts the target in host-planner mode (for PX4 SITL).
+- `--no-dashboard` skips starting the host dashboard.
+- `HTTP_PORT` (second positional argument, default `8080`) sets the local dashboard port.
+
+The script asks for the `qnxuser` SSH password during deploy, then for the `qnxuser` and `root` passwords when it starts NavGuard on the target. Set `NG_TARGET_USER` to override the SSH user.
+
 ## Prerequisites
 
 - **QNX SDP 8.0** (verified with QNX SDP 8.0.6, `qcc` wrapping GCC 12.2.0) with an active QNX developer licence, `aarch64le` (and optionally `x86_64`) target packages, and the Raspberry Pi 5 BSP (`com.qnx.qnx800.bsp.hw.raspberrypi_bcm2712_rpi5`, providing `images/ifs-rpi5.bin`).
@@ -54,10 +71,16 @@ qcc -V
 ./qnx/build.sh
 ```
 
-To build and deploy all `aarch64le` binaries (`*_aarch64le`) to `/tmp` on the Raspberry Pi 5 via `ssh` + `cat`:
+To build and deploy all `aarch64le` binaries (`*_aarch64le`) plus `scripts/run_target.sh` and `scripts/target_authz_test.sh` to `/tmp` on the Raspberry Pi 5 in a single `ssh` call (the binaries are staged without the `_aarch64le` suffix, then sent as one `tar` stream):
 
 ```sh
 ./qnx/build.sh --deploy <target-host>
+```
+
+To deploy existing `build/qnx` binaries without recompiling:
+
+```sh
+./qnx/build.sh --deploy-only <target-host>
 ```
 
 ## 3. Deploy and Run on the QNX Target
@@ -132,7 +155,7 @@ Or run from source with `python app.py` (or `python app.py --headless`).
 
 > **Important:** Both the dashboard (`host.dashboard.server`) and `host/tests/fault_runner.py` bind local UDP port `47911` to receive `DECISION` and `STATUS` frames from the target. Stop the dashboard before running `fault_runner.py`.
 
-Run the 21-scenario fault suite (`F01`–`F21`) against the local dev stand-in:
+Run the 22-scenario fault suite (`F01`-`F22`) against the local dev stand-in:
 
 ```sh
 python -m host.tests.fault_runner

@@ -24,14 +24,21 @@
     "estimator_freeze",
     "estimator_crash",
     "invalid_command",
+    "inf_command",
     "extreme_command",
     "packet_duplicate",
+    "packet_out_of_order",
     "packet_delay",
     "comm_interrupt",
     "worker_restart",
+    "bad_version",
+    "bad_crc",
+    "truncated_frame",
+    "duplicate_proposal",
     "safety_rm_crash",
     "estimator_startup_hang",
     "safety_rm_stall",
+    "geofence_breach",
   ];
 
   const FAULT_CODES = {
@@ -40,14 +47,21 @@
     estimator_freeze: "F03",
     estimator_crash: "F04",
     invalid_command: "F05",
+    inf_command: "F06",
     extreme_command: "F07",
     packet_duplicate: "F08",
+    packet_out_of_order: "F09",
     packet_delay: "F10",
     comm_interrupt: "F11",
     worker_restart: "F14",
+    bad_version: "F15",
+    bad_crc: "F16",
+    truncated_frame: "F17",
+    duplicate_proposal: "F18",
     safety_rm_crash: "F19",
     estimator_startup_hang: "F20",
     safety_rm_stall: "F21",
+    geofence_breach: "F22",
   };
 
   const FAULT_LABELS = {
@@ -56,14 +70,21 @@
     estimator_freeze: "est freeze",
     estimator_crash: "est crash",
     invalid_command: "invalid cmd",
+    inf_command: "inf cmd",
     extreme_command: "extreme cmd",
     packet_duplicate: "pkt dup",
+    packet_out_of_order: "pkt reorder",
     packet_delay: "pkt delay",
     comm_interrupt: "comm drop",
     worker_restart: "wkr restart",
+    bad_version: "bad version",
+    bad_crc: "bad crc",
+    truncated_frame: "truncated",
+    duplicate_proposal: "dup proposal",
     safety_rm_crash: "safety_rm crash",
     estimator_startup_hang: "wkr hang",
     safety_rm_stall: "safety_rm stall",
+    geofence_breach: "geofence breach",
   };
 
   const STATE_CLASS = {
@@ -124,8 +145,10 @@
     btnReplayPlay: document.getElementById("btn-replay-play"),
     replayPanelTime: document.getElementById("replay-panel-time"),
     replayScrub: document.getElementById("replay-scrub"),
+    btnVoice: document.getElementById("btn-voice"),
     btnHelp: document.getElementById("btn-help"),
     btnReset: document.getElementById("btn-reset"),
+    btnPopout: document.getElementById("btn-popout"),
     helpOverlay: document.getElementById("help-overlay"),
     btnHelpClose: document.getElementById("btn-help-close"),
     resetConfirmOverlay: document.getElementById("reset-confirm-overlay"),
@@ -143,12 +166,14 @@
     recHb: document.getElementById("rec-hb"),
     recHold: document.getElementById("rec-hold"),
     recHoldBar: document.getElementById("rec-hold-bar"),
+    recCompact: document.getElementById("rec-compact"),
     timelineBar: document.getElementById("timeline-bar"),
     timelineLabels: document.getElementById("timeline-labels"),
     gpVx: document.getElementById("gp-vx"),
     gpVy: document.getElementById("gp-vy"),
     gpVz: document.getElementById("gp-vz"),
     gpYaw: document.getElementById("gp-yaw"),
+    gpDec: document.getElementById("gp-dec"),
     gaVx: document.getElementById("ga-vx"),
     gaVy: document.getElementById("ga-vy"),
     gaVz: document.getElementById("ga-vz"),
@@ -217,6 +242,13 @@
     procsGrid: document.getElementById("procs-grid"),
     eventFilters: document.getElementById("event-filters"),
     eventLog: document.getElementById("event-log"),
+    alarmBanner: document.getElementById("alarm-banner"),
+    alarmBannerMarker: document.getElementById("alarm-banner-marker"),
+    alarmBannerText: document.getElementById("alarm-banner-text"),
+    alarmBannerCount: document.getElementById("alarm-banner-count"),
+    btnAlarmAck: document.getElementById("btn-alarm-ack"),
+    schematicContainer: document.getElementById("schematic-container"),
+    schematicSvg: document.getElementById("schematic-svg"),
   };
 
   const viewSections = Array.from(document.querySelectorAll(".view-section"));
@@ -249,6 +281,13 @@
   const MAX_REPLAY_BYTES = 50 * 1024 * 1024;
   const runSizes = new Map();
   let gaugeHistory = [];
+  const ackedAlarmKeys = new Set();
+  let lastSpokenStateKey = null;
+  let lastSpokenAtMs = 0;
+  const VOICE_KEY = "navguard.voice.enabled";
+  let voiceEnabled = false;
+  let lastSnapshotAtMs = Date.now();
+  let linkLost = false;
 
   if (typeof ResizeObserver === "function" && el.mapCanvas) {
     const ro = new ResizeObserver((entries) => {
@@ -338,11 +377,21 @@
       return;
     }
     const hzStr = `${Math.round(stream.hz || 0)} Hz`;
+    const ageSpan = document.createElement("span");
+    ageSpan.className = "stream-ms";
+    ageSpan.textContent = `${stream.age_ms} ms`;
+    valEl.replaceChildren();
     if (stream.stale || stream.age_ms > 500) {
-      valEl.textContent = `STALE ${stream.age_ms} ms`;
+      const stale = document.createElement("span");
+      stale.textContent = "STALE ";
+      valEl.appendChild(stale);
+      valEl.appendChild(ageSpan);
       pillEl.classList.add("is-stale");
     } else {
-      valEl.textContent = `${hzStr} ${stream.age_ms} ms`;
+      const hz = document.createElement("span");
+      hz.textContent = `${hzStr} `;
+      valEl.appendChild(hz);
+      valEl.appendChild(ageSpan);
       pillEl.classList.remove("is-stale");
     }
   }
@@ -417,18 +466,21 @@
 
   async function triggerFault(name) {
     if (isReplaying) return;
+    const ui = faultRows.get(name);
     try {
       const resp = await fetch(`/fault/${encodeURIComponent(name)}`, { method: "POST" });
       if (!resp.ok) {
-        const ui = faultRows.get(name);
         if (ui) {
           ui.btn.dataset.state = "error";
           ui.err.textContent = `HTTP ${resp.status}`;
           ui.err.hidden = false;
         }
+      } else if (ui) {
+        ui.err.textContent = "";
+        ui.err.hidden = true;
+        delete ui.btn.dataset.state;
       }
     } catch (e) {
-      const ui = faultRows.get(name);
       if (ui) {
         ui.btn.dataset.state = "error";
         ui.err.textContent = String(e);
@@ -488,6 +540,10 @@
   if (el.btnHelp) {
     el.btnHelp.addEventListener("click", () => openModal(el.helpOverlay, el.btnHelpClose));
   }
+  if (el.btnAlarmAck) {
+    el.btnAlarmAck.addEventListener("click", () => ackAllAlarms());
+  }
+  initVoice();
   if (el.btnHelpClose) {
     el.btnHelpClose.addEventListener("click", () => closeModal(el.helpOverlay));
   }
@@ -686,6 +742,9 @@
     if (ev.key === "?") {
       ev.preventDefault();
       openModal(el.helpOverlay, el.btnHelpClose);
+    } else if (ev.key === "a" || ev.key === "A") {
+      ev.preventDefault();
+      ackAllAlarms();
     } else if (ev.key >= "1" && ev.key <= "9") {
       if (activeView !== "faults" || isReplaying) return;
       const idx = Number(ev.key) - 1;
@@ -712,10 +771,11 @@
     }
   });
 
-  function drawMap(path, drone) {
+  function drawMap(path, drone, reasonCode) {
     const canvas = el.mapCanvas;
     const ctx = canvas.getContext("2d");
     const dpr = window.devicePixelRatio || 1;
+    const FENCE_RADIUS_M = 40;
     let cssW = mapWidth;
     let cssH = mapHeight;
     if (cssW <= 0 || cssH <= 0) {
@@ -760,13 +820,20 @@
       if (drone.n < minN) minN = drone.n;
       if (drone.n > maxN) maxN = drone.n;
     }
+    // Include geofence bounds (radius 40 m around home).
+    minE = Math.min(minE, -FENCE_RADIUS_M);
+    maxE = Math.max(maxE, FENCE_RADIUS_M);
+    minN = Math.min(minN, -FENCE_RADIUS_M);
+    maxN = Math.max(maxN, FENCE_RADIUS_M);
 
-    const rawSpanE = Math.max(10, maxE - minE);
-    const rawSpanN = Math.max(10, maxN - minN);
+    const spanE = Math.max(20, maxE - minE);
+    const spanN = Math.max(20, maxN - minN);
     const midE = (minE + maxE) * 0.5;
     const midN = (minN + maxN) * 0.5;
-    const margin = 1.25;
-    const scale = Math.min(w / (rawSpanE * margin), h / (rawSpanN * margin));
+    const pad = 0.1;
+    const usableW = w * (1 - pad * 2);
+    const usableH = h * (1 - pad * 2);
+    const scale = Math.min(usableW / spanE, usableH / spanN);
     const toX = (east) => w * 0.5 + (east - midE) * scale;
     const toY = (north) => h * 0.5 - (north - midN) * scale;
 
@@ -796,12 +863,27 @@
       ctx.stroke();
     }
 
+    // Geofence circle (40 m radius around home)
+    ctx.save();
+    ctx.strokeStyle = reasonCode === "GEOFENCE" ? COLORS.state.FAILSAFE : COLORS.muted;
+    ctx.lineWidth = 1 * dpr;
+    ctx.globalAlpha = 0.7;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(toX(0), toY(0), FENCE_RADIUS_M * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
     // Home marker at (0, 0)
     const hx = toX(0);
     const hy = toY(0);
     ctx.fillStyle = COLORS.muted;
     ctx.font = `${Math.round(13 * dpr)}px sans-serif`;
     ctx.fillText("⌂", hx - 5 * dpr, hy + 4 * dpr);
+
+    ctx.fillStyle = COLORS.muted;
+    ctx.font = `${Math.round(12 * dpr)}px sans-serif`;
+    ctx.fillText("grid 10 m  |  fence 40 m", 8 * dpr, h - 8 * dpr);
 
     // Path segments: NORMAL in neutral ink, others in their state colour
     if (path && path.length > 1) {
@@ -941,7 +1023,7 @@
     const card = valEl.closest(".gauge-card");
     if (value === null || value === undefined) {
       valEl.textContent = EM_DASH;
-      barEl.style.width = "0%";
+      barEl.style.transform = "scaleX(0)";
       barEl.style.background = COLORS.state.INIT;
       if (card) card.classList.remove("is-warn", "is-fault");
       return;
@@ -950,7 +1032,7 @@
     if (isUpperBound) {
       const pct = Math.max(0, Math.min(100, (value / limit) * 100));
       const ok = value <= limit;
-      barEl.style.width = `${pct.toFixed(0)}%`;
+      barEl.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
       barEl.style.background = ok ? COLORS.muted : COLORS.state.FAILSAFE;
       if (card) {
         card.classList.toggle("is-fault", !ok);
@@ -959,7 +1041,7 @@
     } else {
       const pct = Math.max(0, Math.min(100, value));
       const ok = value >= limit;
-      barEl.style.width = `${pct.toFixed(0)}%`;
+      barEl.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
       barEl.style.background = ok ? COLORS.muted : COLORS.state.DEGRADED;
       if (card) {
         card.classList.toggle("is-warn", !ok);
@@ -1112,7 +1194,7 @@
     downloadBlob(jsonBlob, `navguard_${stamp}.json`);
     if (el.mapCanvas && typeof el.mapCanvas.toBlob === "function") {
       if (activeView !== "map") {
-        drawMap(lastSnap.path, lastSnap.drone);
+        drawMap(lastSnap.path, lastSnap.drone, lastSnap.decision?.reason);
       }
       el.mapCanvas.toBlob((pngBlob) => {
         if (pngBlob) downloadBlob(pngBlob, `navguard_${stamp}.png`);
@@ -1401,7 +1483,7 @@
     if (el.rtMaxLabel) el.rtMaxLabel.textContent = isQnx ? "exec max" : "max";
     if (el.rtMissesLabel) el.rtMissesLabel.textContent = isQnx ? "deadline misses" : "misses";
 
-    const rowCols = isQnx ? "108px 104px minmax(0, 1fr)" : "";
+    const rowCols = isQnx ? "max-content 104px minmax(0, 1fr)" : "";
     if (el.rtP99Row) el.rtP99Row.style.gridTemplateColumns = rowCols;
     if (el.rtMaxRow) el.rtMaxRow.style.gridTemplateColumns = rowCols;
     if (el.rtLateRow) el.rtLateRow.style.gridTemplateColumns = rowCols;
@@ -1678,6 +1760,155 @@
     return low === "qnx" || low.startsWith("qnx-");
   }
 
+  function eventKey(ev) {
+    const t = ev && ev.t_s !== undefined && ev.t_s !== null ? String(ev.t_s) : "";
+    const text = (ev && (ev.display || ev.text)) || "";
+    return `${t}|${text}`;
+  }
+
+  function isAlarmEvent(ev) {
+    const sev = ev && ev.severity;
+    return sev === "ALARM" || sev === "WARN";
+  }
+
+  function alarmSeverityRank(sev) {
+    if (sev === "ALARM") return 0;
+    if (sev === "WARN") return 1;
+    return 2;
+  }
+
+  function getUnackedAlarms(snap) {
+    const events = snap && Array.isArray(snap.events) ? snap.events : [];
+    return events.filter((ev) => isAlarmEvent(ev) && !ackedAlarmKeys.has(eventKey(ev)));
+  }
+
+  function renderAlarmBanner(snap) {
+    if (!el.alarmBanner) return;
+    const unacked = getUnackedAlarms(snap);
+    const sorted = unacked.slice().sort((a, b) => {
+      const sr = alarmSeverityRank(a.severity) - alarmSeverityRank(b.severity);
+      if (sr !== 0) return sr;
+      const ta = a.t_s === null || a.t_s === undefined ? Number.POSITIVE_INFINITY : Number(a.t_s);
+      const tb = b.t_s === null || b.t_s === undefined ? Number.POSITIVE_INFINITY : Number(b.t_s);
+      return ta - tb;
+    });
+    const top = sorted[0] || null;
+    el.alarmBanner.classList.toggle("is-unacked", unacked.length > 0);
+    el.alarmBanner.classList.toggle("is-alarm", Boolean(top && top.severity === "ALARM"));
+    el.alarmBanner.classList.toggle("is-warn", Boolean(top && top.severity === "WARN"));
+    if (!top) {
+      el.alarmBannerText.textContent = "no unacknowledged alarms";
+      el.alarmBannerText.className = "alarm-banner-text muted";
+      el.alarmBannerCount.textContent = "";
+      if (el.btnAlarmAck) el.btnAlarmAck.disabled = true;
+      return;
+    }
+    const time = fmtTime(top.t_s);
+    const text = (top.display || top.text || "").replace(/\s+NONE$/, "");
+    el.alarmBannerText.textContent = `${time}  ${text}`;
+    el.alarmBannerText.className = `alarm-banner-text ${top.severity === "ALARM" ? "state-failsafe" : "state-degraded"}`;
+    el.alarmBannerCount.textContent = `${unacked.length} unacknowledged`;
+    el.alarmBannerCount.className = "alarm-banner-count muted";
+    if (el.btnAlarmAck) el.btnAlarmAck.disabled = false;
+  }
+
+  function ackAllAlarms() {
+    if (!lastSnap) return;
+    const unacked = getUnackedAlarms(lastSnap);
+    unacked.forEach((ev) => ackedAlarmKeys.add(eventKey(ev)));
+    renderAlarmBanner(lastSnap);
+  }
+
+  function initVoice() {
+    if (!el.btnVoice) return;
+    const supported = typeof window !== "undefined" && "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function";
+    if (!supported) {
+      el.btnVoice.hidden = true;
+      return;
+    }
+    try {
+      voiceEnabled = window.localStorage.getItem(VOICE_KEY) === "1";
+    } catch (_) {
+      voiceEnabled = false;
+    }
+    syncVoiceButton();
+    el.btnVoice.addEventListener("click", () => {
+      voiceEnabled = !voiceEnabled;
+      try {
+        window.localStorage.setItem(VOICE_KEY, voiceEnabled ? "1" : "0");
+      } catch (_) {
+        // ignore storage failures
+      }
+      syncVoiceButton();
+    });
+  }
+
+  function syncVoiceButton() {
+    if (!el.btnVoice) return;
+    el.btnVoice.setAttribute("aria-pressed", voiceEnabled ? "true" : "false");
+    el.btnVoice.textContent = voiceEnabled ? "VOICE ON" : "VOICE OFF";
+    el.btnVoice.setAttribute("aria-label", voiceEnabled ? "Voice callouts on" : "Voice callouts off");
+    el.btnVoice.title = voiceEnabled ? "Voice callouts (on)" : "Voice callouts (off)";
+  }
+
+  function maybeSpeakStateTransition(snap) {
+    if (!voiceEnabled || !("speechSynthesis" in window)) return;
+    const st = snap && snap.state ? snap.state : {};
+    const name = st.name || "UNKNOWN";
+    const reason = st.reason_text || st.reason || "";
+    const key = `${name}|${reason}`;
+    if (lastSpokenStateKey === null) {
+      lastSpokenStateKey = key;
+      return;
+    }
+    if (key === lastSpokenStateKey) return;
+    lastSpokenStateKey = key;
+    const nowMs = Date.now();
+    if (nowMs - lastSpokenAtMs < 1000) return;
+    const stateWords = String(name).toLowerCase().replace(/_/g, " ");
+    let reasonWords = String(reason).toLowerCase().replace(/_/g, " ").trim();
+    if (reasonWords === "none") reasonWords = "";
+    const line = reasonWords ? `NavGuard ${stateWords}, ${reasonWords}` : `NavGuard ${stateWords}`;
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new window.SpeechSynthesisUtterance(line);
+      utter.rate = 1;
+      utter.pitch = 1;
+      utter.volume = 1;
+      lastSpokenAtMs = nowMs;
+      window.speechSynthesis.speak(utter);
+    } catch (_) {
+      // ignore speech errors
+    }
+  }
+
+  function updateLinkLostDisplay() {
+    if (!linkLost) return;
+    const lastKnown = currentStateName ? currentStateName.replace(/_/g, " ") : EM_DASH;
+    const sec = lastSnapshotAtMs !== null ? Math.max(0, (Date.now() - lastSnapshotAtMs) / 1000) : null;
+    const secText = sec !== null ? `${sec.toFixed(1)} s since last snapshot` : "no snapshot received";
+
+    const label = document.createElement("span");
+    label.textContent = "NO DATA";
+    el.stateWord.replaceChildren(createStateGlyph(null, "state-glyph"), label);
+    el.stateWord.className = "state-word state-failsafe";
+
+    const known = document.createElement("span");
+    known.className = "muted";
+    known.textContent = `last known: ${lastKnown}`;
+    const sep = document.createTextNode("  \u00b7  ");
+    const since = document.createElement("span");
+    since.className = "muted";
+    since.textContent = secText;
+    el.stateReason.replaceChildren(known, sep, since);
+
+    if (el.topTarget) {
+      el.topTarget.textContent = "LINK LOST";
+      el.topTarget.className = "state-failsafe";
+      el.topTarget.title = "Link lost";
+    }
+  }
+
   function renderTopBar(liveSnap) {
     const data = liveSnap || {};
     const src = typeof data.source === "string" ? data.source : "";
@@ -1712,8 +1943,15 @@
       el.topStateBadge.className = `top-state-badge mono ${STATE_CLASS[stName] || "state-init"}`;
     }
 
-    el.topTarget.textContent = data.target_addr || data.source || EM_DASH;
-    el.topTarget.title = data.target_labeled ? "Target" : "Target address";
+    if (linkLost && !isReplaying) {
+      el.topTarget.textContent = "LINK LOST";
+      el.topTarget.className = "state-failsafe";
+      el.topTarget.title = "Link lost";
+    } else {
+      el.topTarget.textContent = data.target_addr || data.source || EM_DASH;
+      el.topTarget.title = data.target_labeled ? "Target" : "Target address";
+      el.topTarget.className = "ink";
+    }
     const streams = data.streams || {};
     renderStreamPill(el.streamTelem, streams.telem);
     renderStreamPill(el.streamDecision, streams.decision);
@@ -1737,20 +1975,225 @@
     positionReplayPanel();
   }
 
-  function renderOverview(snap) {
-    const stName = (snap.state && snap.state.name) || null;
-    const stateLabel = document.createElement("span");
-    stateLabel.textContent = stName ? stName.replace(/_/g, " ") : EM_DASH;
-    el.stateWord.replaceChildren(createStateGlyph(stName, "state-glyph"), stateLabel);
-    el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
+  function renderSchematic(snap) {
+    if (!el.schematicSvg) return;
+    const ns = "http://www.w3.org/2000/svg";
+    const streams = (snap && snap.streams) || {};
+    const telem = streams.telem || null;
+    const decision = streams.decision || null;
+    const status = streams.status || null;
+    const workerAlive = snap && Object.prototype.hasOwnProperty.call(snap, "worker_alive") ? snap.worker_alive : (snap && snap.recovery ? snap.recovery.worker_alive : null);
+    const restarts = snap && (snap.restarts !== undefined ? snap.restarts : (snap.metrics && snap.metrics.restarts));
+    const estRestarting = typeof restarts === "number" && restarts > 0;
+    const estAlive = workerAlive === true;
+    const estDead = workerAlive === false;
+    const telemStale = !telem || telem.age_ms === null || telem.age_ms === undefined || telem.stale || telem.age_ms > 500;
+    const statusStale = !status || status.age_ms === null || status.age_ms === undefined || status.stale || status.age_ms > 500;
+    const decisionStale = !decision || decision.age_ms === null || decision.age_ms === undefined || decision.stale || decision.age_ms > 500;
 
-    const rawReason = snap.state && snap.state.reason;
-    const reasonText = snap.state && snap.state.reason_text;
-    const reason = !rawReason || rawReason === "NONE" ? "all checks met" : (reasonText || rawReason);
-    const sinceVal = snap.state && snap.state.since_s !== null && snap.state.since_s !== undefined
-      ? `${Number(snap.state.since_s).toFixed(1)} s`
-      : EM_DASH;
-    el.stateReason.textContent = `${reason} · for ${sinceVal}`;
+    function nodeHealth(kind) {
+      if (kind === "estimator") {
+        if (estDead) return { tone: "alarm", suffix: "dead" };
+        if (estRestarting) return { tone: "warn", suffix: "restarting" };
+        if (estAlive) return { tone: "ok", suffix: "alive" };
+        return { tone: "unknown", suffix: "-" };
+      }
+      if (kind === "telemetry_rx") {
+        if (telemStale) return { tone: "warn", suffix: "stale" };
+        return { tone: "ok", suffix: "ok" };
+      }
+      if (kind === "safety_rm") {
+        if (statusStale) return { tone: "warn", suffix: "stale" };
+        return { tone: "ok", suffix: "ok" };
+      }
+      return { tone: "ok", suffix: "" };
+    }
+
+    function toneColor(tone) {
+      if (tone === "alarm") return COLORS.state.FAILSAFE;
+      if (tone === "warn") return COLORS.state.DEGRADED;
+      if (tone === "unknown") return COLORS.muted;
+      return COLORS.ink;
+    }
+
+    function hzLabel(stream) {
+      if (!stream || stream.hz === null || stream.hz === undefined) return "- Hz";
+      return `${Math.round(stream.hz)} Hz`;
+    }
+
+    const nodes = [
+      { id: "host", label: "host planner", sub: "untrusted", x: 5, y: 142, w: 124, h: 40, health: { tone: "ok", suffix: "" } },
+      { id: "telem", label: "telemetry_rx", sub: "FIFO 30", x: 136, y: 142, w: 124, h: 40, health: nodeHealth("telemetry_rx") },
+      { id: "safety", label: "safety_rm", sub: "FIFO 50 cpu 3", x: 268, y: 142, w: 124, h: 40, health: nodeHealth("safety_rm") },
+      { id: "act", label: "actuators", sub: "output", x: 400, y: 142, w: 124, h: 40, health: { tone: "ok", suffix: "" } },
+      { id: "est", label: "estimator", sub: "uid 1000", x: 268, y: 216, w: 124, h: 40, health: nodeHealth("estimator") },
+      { id: "sup", label: "supervisor", sub: "FIFO 20", x: 268, y: 72, w: 124, h: 40, health: { tone: "ok", suffix: "" } },
+      { id: "guard", label: "guardian", sub: "FIFO 22", x: 268, y: 12, w: 124, h: 40, health: { tone: "ok", suffix: "" } },
+    ];
+    const byId = {};
+    nodes.forEach((n) => { byId[n.id] = n; });
+    function midRight(n){ return {x:n.x+n.w, y:n.y+n.h/2}; }
+    function midLeft(n){ return {x:n.x, y:n.y+n.h/2}; }
+    function midTop(n){ return {x:n.x+n.w/2, y:n.y}; }
+    function midBottom(n){ return {x:n.x+n.w/2, y:n.y+n.h}; }
+
+    const edges = [
+      { from:"host", to:"telem", label: hzLabel(telem), kind:"data", stale: telemStale },
+      { from:"telem", to:"safety", label:"", kind:"data", stale: telemStale },
+      { from:"est", to:"safety", label:"proposals", kind:"data", stale: estDead },
+      { from:"safety", to:"act", label: hzLabel(decision), kind:"data", stale: decisionStale },
+      { from:"safety", to:"host", label:`${hzLabel(status)} STATUS`, kind:"back", stale: statusStale },
+      { from:"guard", to:"sup", label:"", kind:"supervise", stale:false },
+      { from:"sup", to:"safety", label:"", kind:"supervise", stale:false },
+      { from:"sup", to:"est", label:"supervises", kind:"supervise", stale:false },
+    ];
+
+    const frag = document.createDocumentFragment();
+    const defs = document.createElementNS(ns, "defs");
+    function makeMarker(id, color) {
+      const m = document.createElementNS(ns, "marker");
+      m.setAttribute("id", id);
+      m.setAttribute("viewBox", "0 0 10 10");
+      m.setAttribute("refX", "9");
+      m.setAttribute("refY", "5");
+      m.setAttribute("markerWidth", "7");
+      m.setAttribute("markerHeight", "7");
+      m.setAttribute("orient", "auto-start-reverse");
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", "M 1 1 L 9 5 L 1 9 z");
+      p.setAttribute("fill", color);
+      m.appendChild(p);
+      defs.appendChild(m);
+    }
+    makeMarker("arr-ink", COLORS.ink);
+    makeMarker("arr-muted", COLORS.muted);
+    makeMarker("arr-warn", COLORS.state.DEGRADED);
+    frag.appendChild(defs);
+
+    function addText(x, y, text, fill, size, anchor, bg) {
+      if (bg) {
+        const approxW = String(text).length * size * 0.62;
+        const padX = 3;
+        const padY = 2;
+        let rx = x - padX;
+        if (anchor === "middle") rx = x - approxW / 2 - padX;
+        else if (anchor === "end") rx = x - approxW - padX;
+        const rect = document.createElementNS(ns, "rect");
+        rect.setAttribute("x", String(rx));
+        rect.setAttribute("y", String(y - size - padY + 2));
+        rect.setAttribute("width", String(approxW + padX * 2));
+        rect.setAttribute("height", String(size + padY * 2));
+        rect.setAttribute("fill", bg);
+        rect.setAttribute("rx", "2");
+        rect.setAttribute("ry", "2");
+        frag.appendChild(rect);
+      }
+      const t = document.createElementNS(ns, "text");
+      t.setAttribute("x", String(x));
+      t.setAttribute("y", String(y));
+      t.setAttribute("fill", fill);
+      t.setAttribute("font-size", String(size));
+      t.setAttribute("font-family", "JetBrains Mono, ui-monospace, monospace");
+      t.setAttribute("text-anchor", anchor || "middle");
+      t.textContent = text;
+      frag.appendChild(t);
+    }
+    function addPath(d, color, dashed, markerEnd) {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", d);
+      p.setAttribute("fill", "none");
+      p.setAttribute("stroke", color);
+      p.setAttribute("stroke-width", "1.5");
+      if (dashed) p.setAttribute("stroke-dasharray", "5 4");
+      if (markerEnd) p.setAttribute("marker-end", markerEnd);
+      frag.appendChild(p);
+    }
+
+    edges.forEach((e) => {
+      const a = byId[e.from];
+      const b = byId[e.to];
+      let d = "";
+      let lx = 0; let ly = 0; let anchor = "middle";
+      const isSuper = e.kind === "supervise";
+      const color = isSuper ? COLORS.muted : (e.stale ? COLORS.state.DEGRADED : COLORS.ink);
+      const dashed = isSuper || e.stale;
+      const marker = isSuper ? "url(#arr-muted)" : (e.stale ? "url(#arr-warn)" : "url(#arr-ink)");
+      const labelBg = COLORS.paper2;
+      if (e.from === "host" && e.to === "telem") {
+        const s = midRight(a), t = midLeft(b); d = `M ${s.x} ${s.y} L ${t.x-8} ${t.y}`; lx = (s.x+t.x)/2; ly = a.y - 12;
+      } else if (e.from === "telem" && e.to === "safety") {
+        const s = midRight(a), t = midLeft(b); d = `M ${s.x} ${s.y} L ${t.x-8} ${t.y}`; lx = (s.x+t.x)/2; ly = a.y - 12;
+      } else if (e.from === "est" && e.to === "safety") {
+        const s = midTop(a), t = midBottom(b); d = `M ${s.x} ${s.y} L ${t.x} ${t.y+8}`; lx = s.x + 8; ly = (s.y+t.y)/2 + 4; anchor = "start";
+      } else if (e.from === "safety" && e.to === "act") {
+        const s = midRight(a), t = midLeft(b); d = `M ${s.x} ${s.y} L ${t.x-8} ${t.y}`; lx = (s.x+t.x)/2 - 30; ly = a.y - 12;
+      } else if (e.from === "safety" && e.to === "host") {
+        const y = 282;
+        d = `M ${a.x + 20} ${a.y + a.h} L ${a.x + 20} ${y} L ${b.x + b.w - 20} ${y} L ${b.x + b.w - 20} ${b.y + b.h + 8}`;
+        lx = (a.x + b.x + b.w) / 2; ly = y - 8;
+      } else if (e.from === "guard" && e.to === "sup") {
+        const s = midBottom(a), t = midTop(b); d = `M ${s.x} ${s.y} L ${t.x} ${t.y+8}`;
+      } else if (e.from === "sup" && e.to === "safety") {
+        const s = midBottom(a), t = midTop(b); d = `M ${s.x} ${s.y} L ${t.x} ${t.y+8}`;
+      } else if (e.from === "sup" && e.to === "est") {
+        const s = {x: a.x + a.w, y: a.y + a.h/2};
+        const t = {x: b.x + b.w, y: b.y + b.h/2};
+        const x = a.x + a.w + 18;
+        d = `M ${s.x} ${s.y} L ${x} ${s.y} L ${x} ${t.y} L ${t.x+8} ${t.y}`;
+        lx = x + 6; ly = (s.y + t.y) / 2 + 38; anchor = "start";
+      }
+      if (d) addPath(d, color, dashed, marker);
+      if (e.label) {
+        const labelColor = isSuper ? COLORS.muted : (e.stale ? COLORS.state.DEGRADED : COLORS.muted);
+        addText(lx, ly, e.label, labelColor, 11, anchor, labelBg);
+      }
+    });
+
+    nodes.forEach((n) => {
+      const h = n.health || {tone:"ok", suffix:""};
+      const stroke = toneColor(h.tone);
+      const rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", String(n.x));
+      rect.setAttribute("y", String(n.y));
+      rect.setAttribute("width", String(n.w));
+      rect.setAttribute("height", String(n.h));
+      rect.setAttribute("rx", "4");
+      rect.setAttribute("ry", "4");
+      rect.setAttribute("fill", COLORS.paper2);
+      rect.setAttribute("stroke", stroke);
+      rect.setAttribute("stroke-width", "1.5");
+      frag.appendChild(rect);
+      addText(n.x + n.w/2, n.y + 16, n.label, COLORS.ink, 13, "middle");
+      const subText = h.suffix && h.suffix !== "ok" && h.suffix !== "" ? `${n.sub} \u00b7 ${h.suffix}` : n.sub;
+      addText(n.x + n.w/2, n.y + 30, subText, h.tone === "ok" ? COLORS.muted : stroke, 11, "middle");
+    });
+
+    el.schematicSvg.replaceChildren(frag);
+  }
+
+  function renderRail(snap) {
+    const stName = (snap.state && snap.state.name) || null;
+    const lastKnown = stName ? stName.replace(/_/g, " ") : EM_DASH;
+    if (linkLost) {
+      const label = document.createElement("span");
+      label.textContent = "NO DATA";
+      el.stateWord.replaceChildren(createStateGlyph(null, "state-glyph"), label);
+      el.stateWord.className = "state-word state-failsafe";
+      updateLinkLostDisplay();
+    } else {
+      const stateLabel = document.createElement("span");
+      stateLabel.textContent = lastKnown;
+      el.stateWord.replaceChildren(createStateGlyph(stName, "state-glyph"), stateLabel);
+      el.stateWord.className = `state-word ${STATE_CLASS[stName] || "state-init"}`;
+
+      const rawReason = snap.state && snap.state.reason;
+      const reasonText = snap.state && snap.state.reason_text;
+      const reason = !rawReason || rawReason === "NONE" ? "all checks met" : (reasonText || rawReason);
+      const sinceVal = snap.state && snap.state.since_s !== null && snap.state.since_s !== undefined
+        ? `${Number(snap.state.since_s).toFixed(1)} s`
+        : EM_DASH;
+      el.stateReason.textContent = `${reason} \u00b7 for ${sinceVal}`;
+    }
 
     const activeFault = snap.faults
       ? Object.values(snap.faults).find((f) => f && f.active)
@@ -1816,35 +2259,45 @@
       if (!hasHold) {
         el.recHold.textContent = EM_DASH;
         el.recHold.className = "muted";
-        el.recHoldBar.style.width = "0%";
+        el.recHoldBar.style.transform = "scaleX(0)";
         el.recHoldBar.style.background = COLORS.state.INIT;
       } else {
         el.recHold.textContent = `met · ${rec.hold_ms} / ${holdTarget} ms`;
         el.recHold.className = "muted";
-        el.recHoldBar.style.width = "100%";
+        el.recHoldBar.style.transform = "scaleX(1)";
         el.recHoldBar.style.background = COLORS.muted;
       }
     } else if (stName === "FAILSAFE" || stName === "DEGRADED") {
       if (!hasHold) {
         el.recHold.textContent = EM_DASH;
         el.recHold.className = "muted";
-        el.recHoldBar.style.width = "0%";
+        el.recHoldBar.style.transform = "scaleX(0)";
         el.recHoldBar.style.background = COLORS.state.INIT;
       } else {
         const holdMs = rec.hold_ms;
         const pct = Math.max(0, Math.min(100, (holdMs / holdTarget) * 100));
         el.recHold.textContent = `${holdMs} / ${holdTarget} ms`;
         el.recHold.className = "state-degraded";
-        el.recHoldBar.style.width = `${pct.toFixed(0)}%`;
+        el.recHoldBar.style.transform = `scaleX(${(pct / 100).toFixed(4)})`;
         el.recHoldBar.style.background = COLORS.state.DEGRADED;
       }
     } else {
       el.recHold.textContent = stName === "RECOVERY_LOCKOUT" ? "operator reset required" : EM_DASH;
       el.recHold.className = stName === "RECOVERY_LOCKOUT" ? "state-lockout" : "muted";
-      el.recHoldBar.style.width = "0%";
+      el.recHoldBar.style.transform = "scaleX(0)";
       el.recHoldBar.style.background = COLORS.state.INIT;
     }
 
+    if (el.recCompact) {
+      const telemMark = rec.telem_ok === true ? "ok" : rec.telem_ok === false ? "fail" : EM_DASH;
+      const workerMark = rec.worker_alive === true ? "ok" : rec.worker_alive === false ? "fail" : EM_DASH;
+      const hbMark = rec.hb_ok === true ? "ok" : rec.hb_ok === false ? "fail" : EM_DASH;
+      const holdMark = stName === "NORMAL" ? "ok" : (stName === "RECOVERY_LOCKOUT" ? "lockout" : (rec.hold_ms !== null && rec.hold_ms !== undefined ? `${rec.hold_ms}/${holdTarget}` : EM_DASH));
+      el.recCompact.textContent = `telem ${telemMark} · worker ${workerMark} · hb ${hbMark} · hold ${holdMark}`;
+    }
+  }
+
+  function renderOverview(snap) {
     renderTimeline(snap.timeline, snap.uptime_ms, snap.fault_ticks);
 
     const g = snap.gate || {};
@@ -1853,15 +2306,17 @@
     const decCls = decisionClass(g.action);
 
     if (prop && prop.label) {
-      el.gpVx.textContent = prop.label;
+      el.gpVx.textContent = EM_DASH;
       el.gpVy.textContent = EM_DASH;
       el.gpVz.textContent = EM_DASH;
       el.gpYaw.textContent = EM_DASH;
+      el.gpDec.textContent = `from ${prop.label}`;
     } else {
       el.gpVx.textContent = prop ? fmtNum2(prop.vx, "NaN") : EM_DASH;
       el.gpVy.textContent = prop ? fmtNum2(prop.vy, "NaN") : EM_DASH;
       el.gpVz.textContent = prop ? fmtNum2(prop.vz, "NaN") : EM_DASH;
       el.gpYaw.textContent = prop ? fmtNum2(prop.yaw_rate, "NaN") : EM_DASH;
+      el.gpDec.textContent = "from host planner";
     }
 
     const setAccCell = (cell, aVal, pVal) => {
@@ -1894,7 +2349,7 @@
       el.gaDecBadge.textContent = badgeLabel;
       el.gaDecBadge.className = `gate-badge ${badgeCls}`;
       el.gaDecBadge.hidden = false;
-      el.gaDecText.textContent = gReason ? `${g.action} · ${gReason}` : g.action;
+      el.gaDecText.textContent = gReason || "";
     } else {
       el.gaDecBadge.hidden = true;
       el.gaDecText.textContent = EM_DASH;
@@ -1910,6 +2365,7 @@
     renderSparkline(el.gHbSpark, "hb", 250, 350, true, COLORS.state.FAILSAFE);
     renderSparkline(el.gGpsSpark, "gps", 50, 100, false, COLORS.state.DEGRADED);
     renderSparkline(el.gConfSpark, "conf", 60, 100, false, COLORS.state.DEGRADED);
+    renderSchematic(snap);
   }
 
   function renderFaultsView(snap) {
@@ -2008,7 +2464,7 @@
     } else {
       el.mapCoords.textContent = `N ${EM_DASH} · E ${EM_DASH} · ALT ${EM_DASH}`;
     }
-    drawMap(snap.path, snap.drone);
+    drawMap(snap.path, snap.drone, snap.decision?.reason);
   }
 
   function render(snap) {
@@ -2018,6 +2474,9 @@
     currentStateName = (snap.state && snap.state.name) || null;
     lastSnap = snap;
     pushGaugeHistory(snap);
+    renderRail(snap);
+    renderAlarmBanner(snap);
+    maybeSpeakStateTransition(snap);
 
     if (activeView === "overview") {
       renderOverview(snap);
@@ -2134,26 +2593,18 @@
     }
   }
 
-  function wirePywebviewPopouts() {
-    if (!window.pywebview || !window.pywebview.api || typeof window.pywebview.api.open_view !== "function") {
+  function openCurrentViewPopout() {
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.open_view === "function") {
+      window.pywebview.api.open_view(activeView);
       return;
     }
-    document.querySelectorAll(".nav-popout").forEach((anchor) => {
-      if (anchor.dataset.pywebviewWired === "1") return;
-      anchor.dataset.pywebviewWired = "1";
-      anchor.removeAttribute("target");
-      anchor.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        const view = (anchor.getAttribute("href") || "#overview").replace(/^#/, "");
-        window.pywebview.api.open_view(view);
-      });
-    });
+    const url = `${window.location.pathname}${window.location.search}#${activeView}`;
+    window.open(url, "_blank", "noopener");
   }
 
-  if (window.pywebview) {
-    wirePywebviewPopouts();
+  if (el.btnPopout) {
+    el.btnPopout.addEventListener("click", openCurrentViewPopout);
   }
-  window.addEventListener("pywebviewready", wirePywebviewPopouts);
 
   window.addEventListener("hashchange", () => {
     setActiveView(parseHashView(), false);
@@ -2162,17 +2613,66 @@
   renderSuiteSummary(null);
 
   const sse = new EventSource("/events");
+  let lastSseErrorLogKey = null;
+  sse.addEventListener("error", (ev) => {
+    // Named SSE "error" event from server (snapshot failure). Ignore
+    // transport errors here (those have no data) — handled by onerror.
+    if (!ev || typeof ev.data !== "string") return;
+    let key = ev.data;
+    try {
+      const parsed = JSON.parse(ev.data);
+      key = (parsed && parsed.error) ? String(parsed.error) : key;
+    } catch (_) {
+      // keep raw key
+    }
+    if (key !== lastSseErrorLogKey) {
+      lastSseErrorLogKey = key;
+      console.error("SSE snapshot error event:", ev.data);
+    }
+  });
   sse.onmessage = (ev) => {
     try {
       const parsed = JSON.parse(ev.data);
+      if (parsed && parsed.type === "error") {
+        return;
+      }
+      lastSnapshotAtMs = Date.now();
+      if (linkLost) {
+        linkLost = false;
+      }
       lastLiveSnap = parsed;
       if (isReplaying) {
         renderTopBar(parsed);
       } else {
         render(parsed);
       }
-    } catch (_) {
-      // ignore malformed frame
+    } catch (err) {
+      const key = (err && err.message) ? err.message : String(err);
+      if (key !== lastSseErrorLogKey) {
+        lastSseErrorLogKey = key;
+        console.error("SSE render error:", err);
+      }
     }
   };
+  sse.onerror = (ev) => {
+    // Ignore named SSE error events from server (they carry data); only
+    // treat transport-level failures as link loss.
+    if (ev && typeof ev.data === "string") return;
+    if (isReplaying) return;
+    if (!linkLost) {
+      linkLost = true;
+      updateLinkLostDisplay();
+    }
+  };
+
+  setInterval(() => {
+    if (isReplaying) return;
+    const stale = lastSnapshotAtMs !== null && (Date.now() - lastSnapshotAtMs) > 2000;
+    if (stale && !linkLost) {
+      linkLost = true;
+    }
+    if (linkLost) {
+      updateLinkLostDisplay();
+    }
+  }, 500);
 })();

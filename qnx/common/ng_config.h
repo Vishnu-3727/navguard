@@ -19,6 +19,11 @@
 /* Telemetry older than 500 ms -> FAILSAFE. */
 #define NG_TELEM_STALE_NS NG_MS_TO_NS(500u)
 
+/* Geofence (horizontal distance from home origin 0,0 and altitude ceiling). */
+#define NG_FENCE_RADIUS_M        40.0f
+#define NG_FENCE_ALT_MAX_M       30.0f
+#define NG_FENCE_REENTRY_MARGIN_M 5.0f
+
 /* Sender timestamp freshness: a packet whose sender clock is more than
  * 500 ms behind the last accepted packet is stale (microseconds, because the
  * wire header carries t_us). Exactly 500 ms is still fresh. */

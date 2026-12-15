@@ -36,6 +36,8 @@ typedef struct {
     uint8_t  estimator_health;  /* 0 OK, 1 DEGRADED, 2 FAILED */
     uint8_t  worker_alive;      /* 0 = process gone */
     uint8_t  restarts_in_window;
+    float    fence_dist_m;      /* horizontal distance from home origin (0,0) */
+    float    alt_m;             /* altitude above home (m) */
 } ng_health_t;
 
 typedef struct {
@@ -50,6 +52,7 @@ typedef struct {
     uint64_t     healthy_since_ns;
     int          healthy;
     ng_action_t  fallback;      /* action the vehicle executes in FAILSAFE */
+    uint8_t      geofence_breach; /* latched: FAILSAFE exit needs margin reentry */
 } ng_sm_t;
 
 /* Start in INIT with the given fallback action. */

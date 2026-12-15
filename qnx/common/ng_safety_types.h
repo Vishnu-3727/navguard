@@ -39,7 +39,8 @@ typedef enum {
     NG_R_EST_FAILED,
     NG_R_WORKER_CRASH,
     NG_R_LOCKOUT,
-    NG_R_OPERATOR
+    NG_R_OPERATOR,
+    NG_R_GEOFENCE
 } ng_reason_t;
 
 /* Command limits for one safety state: horizontal speed, vertical speed,

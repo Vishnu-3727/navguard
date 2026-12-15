@@ -21,7 +21,7 @@ SUPERVISOR_SRC := ../supervisor/restart_policy.c
 
 ALL_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(notdir $(COMMON_SRC) $(TELEMETRY_SRC) $(SAFETY_SRC) $(ESTIMATOR_SRC) $(SUPERVISOR_SRC)))
 
-TESTS     := test_protocol test_validation test_gate test_state_machine test_safety_tick test_estimator test_restart_policy
+TESTS     := test_protocol test_validation test_gate test_state_machine test_safety_tick test_estimator test_restart_policy test_seqlock
 TEST_BINS := $(addprefix $(BUILD)/,$(TESTS))
 
 # Golden vectors for the cross-language check in host/tests/test_ngproto.py.

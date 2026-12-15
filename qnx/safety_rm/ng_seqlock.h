@@ -7,17 +7,21 @@
  * Each slot MUST have exactly one writer thread. Readers never block and never
  * spin forever: ng_seq_read retries at most 8 times and returns 0 if the
  * writer stayed active, so the caller can keep its previous snapshot.
+ *
+ * The payload is copied 32-bit word by word with __atomic_load_n /
+ * __atomic_store_n (__ATOMIC_RELAXED). The sequence counter provides the
+ * acquire/release ordering and fences; the atomic word copies avoid C11 data
+ * races on the payload bytes.
  */
 
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 #define NG_SEQLOCK_MAX_RETRIES 8u
 
 typedef struct {
-    _Atomic uint32_t seq;
+    _Alignas(4) _Atomic uint32_t seq;
 } ng_seqlock_t;
 
 static inline void ng_seq_init(ng_seqlock_t *l)
@@ -39,6 +43,17 @@ static inline void ng_seq_write_end(ng_seqlock_t *l)
     atomic_store_explicit(&l->seq, s + 1u, memory_order_release);
 }
 
+static inline void ng_seq_copy_words(void *dst, const void *src, size_t n)
+{
+    uint32_t *d = (uint32_t *)dst;
+    const uint32_t *s = (const uint32_t *)src;
+    size_t words = n / 4u;
+    for (size_t i = 0; i < words; i++) {
+        uint32_t w = __atomic_load_n(&s[i], __ATOMIC_RELAXED);
+        __atomic_store_n(&d[i], w, __ATOMIC_RELAXED);
+    }
+}
+
 /*
  * Copy n bytes from src to dst under seqlock l.
  * Retries at most NG_SEQLOCK_MAX_RETRIES times while the writer is active (seq
@@ -58,7 +73,7 @@ static inline int ng_seq_read(const ng_seqlock_t *l, void *dst,
         if ((s1 & 1u) != 0u)
             continue;
 
-        memcpy(dst, src, n);
+        ng_seq_copy_words(dst, src, n);
 
         /* Order the payload reads before the closing sequence load. */
         atomic_thread_fence(memory_order_acquire);
@@ -67,6 +82,23 @@ static inline int ng_seq_read(const ng_seqlock_t *l, void *dst,
             return 1;
     }
     return 0;
+}
+
+/*
+ * Write n bytes from src into dst while holding the seqlock. The slot's first
+ * 4-byte word is the sequence counter and is not copied from src; it is managed
+ * by begin/end. The copy is done word by word with relaxed atomics.
+ */
+static inline void ng_seq_write(ng_seqlock_t *l, void *dst_slot,
+                                const void *src_slot, size_t n)
+{
+    ng_seq_write_begin(l);
+    if (n > 4u) {
+        uint32_t *d = (uint32_t *)dst_slot;
+        const uint32_t *s = (const uint32_t *)src_slot;
+        ng_seq_copy_words(d + 1u, s + 1u, n - 4u);
+    }
+    ng_seq_write_end(l);
 }
 
 #endif /* NG_SEQLOCK_H */

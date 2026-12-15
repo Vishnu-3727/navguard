@@ -63,6 +63,7 @@ static const char *reason_name(uint16_t r)
     case NG_R_WORKER_CRASH:   return "WORKER_CRASH";
     case NG_R_LOCKOUT:        return "LOCKOUT";
     case NG_R_OPERATOR:       return "OPERATOR";
+    case NG_R_GEOFENCE:       return "GEOFENCE";
     default:                  return "UNKNOWN";
     }
 }

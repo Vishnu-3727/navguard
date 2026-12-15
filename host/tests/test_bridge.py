@@ -155,9 +155,9 @@ class BridgeCase(unittest.TestCase):
 
     def test_fault_runner_labels_from_status(self):
         results = fault_runner.run_faults(self.bridge, self.target)
-        self.assertEqual(len(results), 21)
+        self.assertEqual(len(results), 22)
         ids = [r["id"] for r in results]
-        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 22)])
+        self.assertEqual(ids, [f"F{i:02d}" for i in range(1, 23)])
         counter_ids = {"F08", "F09", "F10", "F15", "F16", "F17", "F18"}
         for result in results:
             self.assertEqual(result["target"], "dev-stand-in")
@@ -170,7 +170,7 @@ class BridgeCase(unittest.TestCase):
             else:
                 self.assertIsInstance(result["detect_ms"], float)
         by_id = {r["id"]: r for r in results}
-        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19", "F20", "F21"):
+        for fault_id in ("F05", "F08", "F09", "F10", "F18", "F19", "F20", "F21", "F22"):
             self.assertEqual(by_id[fault_id]["outcome"], "pass", fault_id)
         self.assertEqual(
             [r["id"] for r in results if r["outcome"] == "pass"], ids
@@ -221,6 +221,25 @@ class BridgeCase(unittest.TestCase):
         self.assertLessEqual(res["recovery_ms"], 6000.0)
         self.assertIsInstance(res.get("stall_to_new_instance_ms"), float)
         self.assertGreaterEqual(res["stall_to_new_instance_ms"], 250.0)
+
+    def test_f22_geofence_breach_passes_on_stand_in(self):
+        f22 = [f for f in fault_runner.FAULTS if f.id == "F22"]
+        self.assertEqual(len(f22), 1)
+        self.assertEqual(f22[0].name, "geofence_breach")
+        self.assertEqual(f22[0].expected_reason, "GEOFENCE")
+        results = fault_runner.run_faults(self.bridge, self.target, faults=f22)
+        self.assertEqual(len(results), 1)
+        res = results[0]
+        self.assertEqual(res["id"], "F22")
+        self.assertEqual(res["outcome"], "pass", res)
+        self.assertEqual(res["observed"]["state"], "FAILSAFE")
+        self.assertEqual(res["observed"]["action"], "HOLD")
+        self.assertEqual(res["observed"]["reason"], "GEOFENCE")
+        self.assertTrue(res["recovery"]["ok"], res["recovery"])
+
+    def test_geofence_reason_text_mapping(self):
+        self.assertEqual(ngproto.R_GEOFENCE, 15)
+        self.assertEqual(ngproto.reason_name(ngproto.R_GEOFENCE), "GEOFENCE")
 
     def test_safety_rm_stall_stand_in_silence_then_init_loop_seq_zero(self):
         import time
@@ -379,14 +398,15 @@ class BridgeCase(unittest.TestCase):
         with self.assertRaises(SystemExit):
             fault_runner.main(["--dry-list", "--label", "lies"])
 
-    def test_dry_list_prints_f01_to_f21(self):
+    def test_dry_list_prints_f01_to_f22(self):
         text = fault_runner.format_dry_list()
-        for i in range(1, 22):
+        for i in range(1, 23):
             self.assertIn(f"F{i:02d}", text)
         self.assertIn("NONFINITE", text)
         self.assertIn("SIGKILLs safety_rm", text)
         self.assertIn("hung worker fails heartbeat", text)
         self.assertIn("safety_rm SIGSTOPped", text)
+        self.assertIn("GEOFENCE", text)
 
     def test_concurrent_send_proposal_unique_seqs(self):
         barrier = threading.Barrier(2)

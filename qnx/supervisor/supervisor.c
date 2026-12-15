@@ -929,8 +929,14 @@ int main(int argc, char **argv)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_signal;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGTERM, &sa, NULL);
-    sigaction(SIGINT, &sa, NULL);
+    if (sigaction(SIGTERM, &sa, NULL) != 0) {
+        fprintf(stderr, "sigaction(SIGTERM): %s\n", strerror(errno));
+        return 1;
+    }
+    if (sigaction(SIGINT, &sa, NULL) != 0) {
+        fprintf(stderr, "sigaction(SIGINT): %s\n", strerror(errno));
+        return 1;
+    }
 
     name_attach_t *attach = name_attach(NULL, NG_SUP_NAME, 0);
     if (attach == NULL) {

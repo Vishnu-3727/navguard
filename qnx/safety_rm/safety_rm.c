@@ -11,6 +11,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sched.h>
@@ -102,6 +103,14 @@ typedef struct {
     ng_seqlock_t    lock;
     ng_rm_rxstats_t stats;
 } rxstats_slot_t;
+
+_Static_assert(sizeof(telem_slot_t) % 4u == 0u, "telem_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(hb_slot_t) % 4u == 0u, "hb_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(worker_slot_t) % 4u == 0u, "worker_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(proposal_slot_t) % 4u == 0u, "proposal_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(output_slot_t) % 4u == 0u, "output_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(peer_slot_t) % 4u == 0u, "peer_slot_t payload must be multiple of 4 bytes");
+_Static_assert(sizeof(rxstats_slot_t) % 4u == 0u, "rxstats_slot_t payload must be multiple of 4 bytes");
 
 static telem_slot_t    g_telem_slot;
 static hb_slot_t       g_hb_slot;
@@ -201,6 +210,7 @@ static const char *reason_name(uint16_t r)
     case NG_R_WORKER_CRASH:   return "WORKER_CRASH";
     case NG_R_LOCKOUT:        return "LOCKOUT";
     case NG_R_OPERATOR:       return "OPERATOR";
+    case NG_R_GEOFENCE:       return "GEOFENCE";
     default:                  return "UNKNOWN";
     }
 }
@@ -500,12 +510,12 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
         return EINVAL;
 
     uint64_t rx_ns = monotonic_ns();
-    ng_seq_write_begin(&g_prop_slot.lock);
-    g_prop_slot.has_proposal = 1u;
-    g_prop_slot.rx_ns = rx_ns;
-    g_prop_slot.write_seq++;
-    g_prop_slot.proposal = prop;
-    ng_seq_write_end(&g_prop_slot.lock);
+    static uint32_t prop_write_seq = 0u; /* single writer (devctl thread) */
+    prop_write_seq++;
+    ng_seq_write(&g_prop_slot.lock, &g_prop_slot,
+                 &(proposal_slot_t){ .has_proposal = 1u, .rx_ns = rx_ns,
+                                     .write_seq = prop_write_seq, .proposal = prop },
+                 sizeof(proposal_slot_t));
 
     _IO_SET_WRITE_NBYTES(ctp, sizeof prop);
     return EOK;
@@ -651,12 +661,12 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         }
         uint64_t rx_ns = monotonic_ns();
-        ng_seq_write_begin(&g_telem_slot.lock);
-        g_telem_slot.has_telem = 1u;
-        g_telem_slot.rx_ns = rx_ns;
-        g_telem_slot.telem = t.telem;
-        g_telem_slot.count++;
-        ng_seq_write_end(&g_telem_slot.lock);
+        static uint32_t telem_count = 0u; /* single writer (devctl thread) */
+        telem_count++;
+        ng_seq_write(&g_telem_slot.lock, &g_telem_slot,
+                     &(telem_slot_t){ .has_telem = 1u, .rx_ns = rx_ns,
+                                      .telem = t.telem, .count = telem_count },
+                     sizeof(telem_slot_t));
         return EOK;
     }
 
@@ -689,9 +699,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
         }
 
         uint64_t rx_ns = monotonic_ns();
-        ng_seq_write_begin(&g_hb_slot.lock);
-        g_hb_slot.hb_ns = rx_ns;
-        ng_seq_write_end(&g_hb_slot.lock);
+        ng_seq_write(&g_hb_slot.lock, &g_hb_slot,
+                     &(hb_slot_t){ .hb_ns = rx_ns }, sizeof(hb_slot_t));
         return EOK;
     }
 
@@ -703,11 +712,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         ng_rm_worker_t w;
         memcpy(&w, data, sizeof w);
-        ng_seq_write_begin(&g_worker_slot.lock);
-        g_worker_slot.alive = w.alive;
-        g_worker_slot.restarts_in_window = w.restarts_in_window;
-        g_worker_slot.worker_pid = w.worker_pid;
-        ng_seq_write_end(&g_worker_slot.lock);
+        ng_seq_write(&g_worker_slot.lock, &g_worker_slot,
+                     &(worker_slot_t){ .alive = w.alive,
+                                       .restarts_in_window = w.restarts_in_window,
+                                       .worker_pid = w.worker_pid },
+                     sizeof(worker_slot_t));
         return EOK;
     }
 
@@ -719,10 +728,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         ng_rm_peer_t p;
         memcpy(&p, data, sizeof p);
-        ng_seq_write_begin(&g_peer_slot.lock);
-        g_peer_slot.has_peer = 1u;
-        g_peer_slot.peer = p;
-        ng_seq_write_end(&g_peer_slot.lock);
+        ng_seq_write(&g_peer_slot.lock, &g_peer_slot,
+                     &(peer_slot_t){ .has_peer = 1u, .peer = p },
+                     sizeof(peer_slot_t));
         return EOK;
     }
 
@@ -734,9 +742,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
             return EINVAL;
         ng_rm_rxstats_t rs;
         memcpy(&rs, data, sizeof rs);
-        ng_seq_write_begin(&g_rxstats_slot.lock);
-        g_rxstats_slot.stats = rs;
-        ng_seq_write_end(&g_rxstats_slot.lock);
+        ng_seq_write(&g_rxstats_slot.lock, &g_rxstats_slot,
+                     &(rxstats_slot_t){ .stats = rs }, sizeof(rxstats_slot_t));
         return EOK;
     }
 
@@ -773,6 +780,18 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     default:
         return ENOSYS;
     }
+}
+
+static void hr_timer_fail(timer_t *timer, int *hr_ok, const char *op, int err)
+{
+    fprintf(stderr, "safety_loop: %s failed: %s\n", op, strerror(err));
+    if (g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING,
+               "safety_loop: high-resolution timer failed: %s; falling back to clock_nanosleep",
+               strerror(err));
+    }
+    timer_delete(*timer);
+    *hr_ok = 0;
 }
 
 /* --- Safety Loop Thread (SCHED_FIFO) --- */
@@ -859,12 +878,63 @@ static void *safety_loop_thread(void *arg)
     uint8_t  prev_action = 0u;
     uint16_t prev_reason = 0u;
 
+    /* QNX 8 fires normal timers on the 1 ms tick; a timer whose tolerance is
+     * set below the tick (TIMER_TOLERANCE) is high-resolution (needs
+     * PROCMGR_AID_HIGH_RESOLUTION_TIMER, allowed for root by default). We wait
+     * on its signal so releases are not tick-aligned. */
+    sigset_t hr_set;
+    sigemptyset(&hr_set);
+    sigaddset(&hr_set, SIGRTMIN);
+    (void)pthread_sigmask(SIG_BLOCK, &hr_set, NULL);
+    timer_t hr_timer;
+    int hr_ok = 0;
+    {
+        struct sigevent ev;
+        SIGEV_SIGNAL_THREAD_INIT(&ev, SIGRTMIN, 0, 0);
+        if (timer_create(CLOCK_MONOTONIC, &ev, &hr_timer) == 0) {
+            struct itimerspec tol;
+            memset(&tol, 0, sizeof tol);
+            tol.it_value.tv_nsec = 1000;
+            if (timer_settime(hr_timer, TIMER_TOLERANCE, &tol, NULL) == 0)
+                hr_ok = 1;
+            else {
+                fprintf(stderr, "warning: timer tolerance failed: %s\n", strerror(errno));
+                timer_delete(hr_timer);
+            }
+        } else {
+            fprintf(stderr, "warning: timer_create failed: %s\n", strerror(errno));
+        }
+    }
+    if (!hr_ok && g_slog != NULL) {
+        slog2f(g_slog, 0, SLOG2_WARNING,
+               "safety_loop: high-resolution timer unavailable; falling back to clock_nanosleep");
+    }
     uint64_t next_ns = monotonic_ns() + NG_LOOP_PERIOD_NS;
     uint64_t prev_start_ns = 0u;
 
     while (!atomic_load(&g_stop)) {
         struct timespec req = ns_to_ts(next_ns);
-        int rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, NULL);
+        int rc;
+        if (hr_ok) {
+            struct itimerspec its;
+            memset(&its, 0, sizeof its);
+            its.it_value = req;
+            rc = timer_settime(hr_timer, TIMER_ABSTIME, &its, NULL);
+            if (rc != 0) {
+                hr_timer_fail(&hr_timer, &hr_ok, "timer_settime", errno);
+                continue;
+            }
+            if (sigwaitinfo(&hr_set, NULL) == -1) {
+                int sw_err = errno;
+                if (sw_err == EINTR)
+                    continue;
+                hr_timer_fail(&hr_timer, &hr_ok, "sigwaitinfo", sw_err);
+                continue;
+            }
+            rc = 0;
+        } else {
+            rc = clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, NULL);
+        }
         if (rc == EINTR)
             continue;
 
@@ -920,6 +990,9 @@ static void *safety_loop_thread(void *arg)
                 h.estimator_health = cur_telem.telem.estimator_health;
                 h.worker_alive = cur_worker.alive;
                 h.restarts_in_window = cur_worker.restarts_in_window;
+                h.fence_dist_m = sqrtf(cur_telem.telem.pos_n * cur_telem.telem.pos_n +
+                                       cur_telem.telem.pos_e * cur_telem.telem.pos_e);
+                h.alt_m = cur_telem.telem.alt_m;
 
                 ng_transition_t reset_tr;
                 int ok = ng_sm_operator_reset(&sm, &h, start_ns, &reset_tr);
@@ -942,6 +1015,9 @@ static void *safety_loop_thread(void *arg)
         in.has_proposal = cur_prop.has_proposal;
         in.proposal_rx_ns = cur_prop.rx_ns;
         in.proposal = cur_prop.proposal;
+        in.fence_dist_m = sqrtf(cur_telem.telem.pos_n * cur_telem.telem.pos_n +
+                                cur_telem.telem.pos_e * cur_telem.telem.pos_e);
+        in.alt_m = cur_telem.telem.alt_m;
 
         loop_seq++;
         ng_decision_t dec;
@@ -981,25 +1057,27 @@ static void *safety_loop_thread(void *arg)
         uint64_t exec_ns = (end_ns > start_ns) ? (end_ns - start_ns) : 0u;
         ng_timing_record(&timing, period_ns, lateness_ns, exec_ns);
 
-        ng_seq_write_begin(&g_out_slot.lock);
-        g_out_slot.decision = dec;
-        g_out_slot.sm = sm;
-        g_out_slot.timing = timing;
-        g_out_slot.faults = faults;
-        g_out_slot.telem_rx_ns = cur_telem.rx_ns;
-        g_out_slot.hb_rx_ns = cur_hb.hb_ns;
-        g_out_slot.proposal_rx_ns = cur_prop.rx_ns;
-        g_out_slot.has_telem = cur_telem.has_telem;
-        g_out_slot.has_proposal = cur_prop.has_proposal;
-        g_out_slot.gps_quality = cur_telem.telem.gps_quality;
-        g_out_slot.nav_confidence = cur_telem.telem.nav_confidence;
-        g_out_slot.estimator_health = cur_telem.telem.estimator_health;
-        g_out_slot.worker_alive = cur_worker.alive;
-        g_out_slot.restarts = cur_worker.restarts_in_window;
-        g_out_slot.proposals_accepted = proposals_accepted;
-        g_out_slot.proposals_rejected = proposals_rejected;
-        g_out_slot.telem_accepted = cur_telem.count;
-        ng_seq_write_end(&g_out_slot.lock);
+        ng_seq_write(&g_out_slot.lock, &g_out_slot,
+                     &(output_slot_t){
+                         .decision = dec,
+                         .sm = sm,
+                         .timing = timing,
+                         .faults = faults,
+                         .telem_rx_ns = cur_telem.rx_ns,
+                         .hb_rx_ns = cur_hb.hb_ns,
+                         .proposal_rx_ns = cur_prop.rx_ns,
+                         .has_telem = cur_telem.has_telem,
+                         .has_proposal = cur_prop.has_proposal,
+                         .gps_quality = cur_telem.telem.gps_quality,
+                         .nav_confidence = cur_telem.telem.nav_confidence,
+                         .estimator_health = cur_telem.telem.estimator_health,
+                         .worker_alive = cur_worker.alive,
+                         .restarts = cur_worker.restarts_in_window,
+                         .proposals_accepted = proposals_accepted,
+                         .proposals_rejected = proposals_rejected,
+                         .telem_accepted = cur_telem.count,
+                     },
+                     sizeof(output_slot_t));
 
         next_ns += NG_LOOP_PERIOD_NS;
         if (end_ns > next_ns) {
@@ -1011,6 +1089,9 @@ static void *safety_loop_thread(void *arg)
             next_ns += skips * NG_LOOP_PERIOD_NS;
         }
     }
+
+    if (hr_ok)
+        timer_delete(hr_timer);
 
     return NULL;
 }

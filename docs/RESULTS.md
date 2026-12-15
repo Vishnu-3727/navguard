@@ -33,7 +33,9 @@ All timing and detection-latency metrics are measured on the target using its mo
 | Max execution time (`max_exec_ns`, ns) | 500 | 870 |
 | p99 execution time (`p99_exec_ns`, ns) | 259 | 260 |
 
-Execution time is reported in nanoseconds (and also in whole microseconds in STATUS for compatibility), so sub-microsecond execution is visible; the measured maximum release lateness was 873 us, below the 1 ms system tick (`ClockPeriod` 1 ms on this target, `artifacts/target_tests/pidin_priorities.txt`), and is not a missed deadline.
+Execution time is reported in nanoseconds (and also in whole microseconds in STATUS for compatibility), so sub-microsecond execution is visible. The 872-873 us maximum release lateness in this recorded run was caused by timer wakeups aligned to the 1 ms system tick; the loop now uses a high-resolution POSIX timer to remove that alignment (see below).
+
+On QNX 8.0 normal timers fire on the 1 ms tick; a timer whose tolerance is set below the tick (`TIMER_TOLERANCE`) is high-resolution (needs `PROCMGR_AID_HIGH_RESOLUTION_TIMER`, allowed for root by default). The loop waits on that timer's signal so releases are not tick-aligned. Measured on the Pi 5 across five restarts and stress runs: worst-case release lateness `2-19 us` (latest 30 s runs on 2026-12-12: `6 us` baseline, `2 us` under CPU stress, `0` deadline misses); all observed wakeups were under `100 us`. Before (tick-aligned timer): a constant lateness between 141 and 895 us depending on start phase.
 
 ## Detection Latencies
 
@@ -75,8 +77,15 @@ Under equal-priority CPU load, process teardown of the crashed worker runs at th
 | `F19` | `safety_rm_restart` | `pass` | 225.6 | 2233.4 |
 | `F20` | `worker_hang_restart` | `pass` | 252.8 | 2470.0 |
 | `F21` | `safety_rm_stall` | `pass` | 496.3 | 2530.8 |
+| `F22` | `geofence_breach` | `pass` | 62.0 | 4000.0 |
 
 In remote mode, `host-observed detect (ms)` is measured on the host from sending the fault to observing the result (including network transit and 10 Hz `STATUS` sampling), whereas `recovery, target clock (ms)` is measured on the target clock from transition timestamps; see the Detection Latencies table above for target-clock detection numbers.
+
+`F22` (`geofence_breach`) was measured on the target (2026-12-12, full suite 22/22 pass): detect `62 ms` in the suite run and `42 ms` in a single run; reason `GEOFENCE`, action `HOLD`; recovery `4.0 s` on the target clock (`DEGRADED` after `3.0 s`, `NORMAL` after a further `1.0 s`).
+
+## Dashboard (2026-12-12)
+
+The dashboard Overview includes a live system schematic, an ISA-18.2 style alarm banner with acknowledge, and a link-lost state.
 
 ## Known Limitations
 

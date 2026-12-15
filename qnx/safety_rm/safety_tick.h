@@ -26,6 +26,8 @@ typedef struct {
     uint8_t       has_proposal;
     uint64_t      proposal_rx_ns;
     ng_proposal_t proposal;
+    float         fence_dist_m;       /* horizontal distance from home origin */
+    float         alt_m;              /* altitude above home (m) */
 } ng_tick_in_t;
 
 typedef struct {

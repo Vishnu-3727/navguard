@@ -1,8 +1,82 @@
+<img src="docs/logo.png" alt="NavGuard logo" width="128">
+
 # NavGuard
 
-NavGuard is an independent QNX 8.0 real-time safety island for autonomous UAVs. It separates untrusted navigation and AI planning software from the authoritative vehicle safety layer, validating every proposed movement command against telemetry freshness, worker health, and state-dependent safety envelopes before any command reaches the vehicle simulator or PX4 SITL flight stack.
+NavGuard is an independent real-time safety island for autonomous UAVs, running on QNX Neutrino 8.0 on a Raspberry Pi 5. Untrusted navigation or AI planning software only proposes movement commands. NavGuard validates every proposal against telemetry freshness, worker health, a geofence and state-dependent safety envelopes in a 10 ms `SCHED_FIFO` loop, and decides what reaches the vehicle.
 
-This is a software safety demonstrator. It is not a certified flight controller and has not been flown on a physical aircraft.
+When something goes wrong, such as a planner crash, a hang, stale or corrupt telemetry, a NaN command or a geofence breach, NavGuard falls back to a safe action (hold, land or return), and recovers only after a continuous healthy hold. A self-healing QNX process tree (`guardian`, `supervisor`, `safety_rm`, unprivileged `estimator`) restarts failed components within a bounded restart budget.
+
+[![tests](https://img.shields.io/github/actions/workflow/status/Vishnu-3727/navguard/ci.yml?branch=main&label=tests&style=flat-square&color=4a6b5a)](https://github.com/Vishnu-3727/navguard/actions/workflows/ci.yml)
+[![QNX 8.0](https://img.shields.io/badge/QNX-8.0-3d3a4b?style=flat-square)](docs/BUILD_AND_RUN.md)
+[![Target](https://img.shields.io/badge/target-Raspberry%20Pi%205%20%C2%B7%20aarch64le-3d3a4b?style=flat-square)](docs/BUILD_AND_RUN.md)
+[![C11](https://img.shields.io/badge/core-C11-3d3a4b?style=flat-square)](qnx/)
+[![Python](https://img.shields.io/badge/host-Python%203%20stdlib-3d3a4b?style=flat-square)](host/)
+[![Fault suite](https://img.shields.io/badge/fault%20suite-22%2F22%20on%20target-4a6b5a?style=flat-square)](#fault-scenarios-f01-f22)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3d3a4b?style=flat-square)](LICENSE)
+
+## Quick start for judges
+
+The deliverables:
+1. **Source code**: this repository (`https://github.com/Vishnu-3727/navguard`), MIT licence.
+2. **Application**: QNX 8.0 `aarch64le` binaries built from `qnx/` with `qnx/build.sh`, plus the host ground control dashboard in `host/dashboard/` (Python 3 standard library only).
+3. **Technical report**: [docs/SUBMISSION_REPORT.md](docs/SUBMISSION_REPORT.md).
+4. **Demo video**: link to be added.
+5. **Codelab**: [docs/CODELAB.md](docs/CODELAB.md), from a blank microSD card to a fault-injection run.
+
+### Raspberry Pi 5 with QNX 8.0
+1. Boot the Pi 5 from the QNX 8.0 image and connect it to the same LAN as your computer by Ethernet ([docs/CODELAB.md](docs/CODELAB.md) covers the image and first boot).
+2. Build and deploy with QNX SDP 8.0:
+   ```bash
+   source ~/qnx800/qnxsdp-env.sh
+   ./qnx/build.sh --deploy <target-host>
+   ```
+3. Start NavGuard on the target, as `root`:
+   ```sh
+   cd /tmp && sh run_target.sh start
+   ```
+4. Open the dashboard and run the fault suite from your computer:
+   ```bash
+   python -m host.dashboard.server --target <target-host>:47910   # then open http://127.0.0.1:8080
+   python -m host.tests.fault_runner --target <target-host>:47910  # F01-F22, stop the dashboard first
+   ```
+
+### Without hardware
+```bash
+python -m host.dashboard.server --stand-in
+```
+This runs the dashboard against a Python stand-in target on your computer. It is clearly labelled `DEV STAND-IN · not QNX` and is for trying the interface only; every result in this README comes from the QNX target.
+
+## Screenshots
+
+| Overview | Faults |
+|---|---|
+| <img src="docs/images/dashboard-overview.png" alt="Overview: safety state, live process schematic, command gate, gauges"> | <img src="docs/images/dashboard-faults.png" alt="Fault bench and suite scorecard"> |
+| Overview: pinned safety state with recovery conditions, live schematic of the QNX process tree, command gate (proposed versus accepted) and health gauges. | Faults: one-click injection of each scenario and a suite scorecard with detect, response and recovery times, here 20 of 20 passing on the Pi. |
+
+| Real-time | Map |
+|---|---|
+| <img src="docs/images/dashboard-realtime.png" alt="Real-time loop statistics"> | <img src="docs/images/dashboard-map.png" alt="Flight path inside the geofence"> |
+| Real-time: execution time, release lateness, deadline misses and a lateness histogram streamed from the 10 ms QNX loop, with a CPU-stress toggle. | Map: simulated flight path inside the 40 m geofence. |
+
+| Log | |
+|---|---|
+| <img src="docs/images/dashboard-log.png" alt="Event log"> | |
+| Log: every state transition, gate decision and injected fault, timestamped and filterable by severity, with record, replay and export. | |
+
+Screenshots from the live dashboard connected to the Raspberry Pi 5 running QNX 8.0, 2026-12-15; the target address is masked.
+
+## At a glance
+
+Measured on a Raspberry Pi 5 running QNX 8.0 (Ethernet link, 2026-12-15):
+
+| | |
+|---|---|
+| Fault-injection suite | **22 / 22** scenarios pass on target (`F01`-`F22`, [run 10](artifacts/target_tests/fault_run_qnx_pi5_run10.json)) |
+| Safety loop | 10 ms `SCHED_FIFO` 50, **0** deadline misses, worst release lateness **6 µs** (2 µs under CPU stress) |
+| Detection | worker crash **9 ms**, heartbeat loss **250 ms**, telemetry loss **504 ms**, geofence breach **63 ms** |
+| Tests | **2264** C unit-test checks and **116** host tests, all passing |
+
+> This is a software safety demonstrator. It is not a certified flight controller and has not been flown on a physical aircraft.
 
 ## Problem
 
@@ -27,45 +101,43 @@ NavGuard uses native QNX Neutrino 8.0 mechanisms rather than a generic POSIX por
 - **Process Supervision & Least Privilege:** `posix_spawn`, `waitpid`, `kill`, and `procmgr_ability` (locking out `SPAWN`, `FORK`, `IO`, `MEM_LOCK`, `PRIORITY`, `REBOOT`, `POWER`, etc. for the unprivileged estimator).
 - **Structured Logging:** `slog2_register` and `slog2f` across all five QNX processes.
 
-## Architecture
+## How it works
 
-```
-Host (Windows / WSL)                         QNX 8.0 Target (Raspberry Pi 5)
-+-----------------------+                    +----------------------------------+
-| Simulator + Bridge    |--- UDP 47910 ----->| telemetry_rx (SCHED_FIFO 30)     |
-| + Ground Control UI   |                    |   CRC32, seq, freshness, range   |
-|   (HTTP/SSE :8080)    |                    +----------------+-----------------+
-+-----------------------+                                     | devctl / write
-          ^                                                   v
-          |                                  +----------------------------------+
-          +------------ UDP 47911 -----------| safety_rm (/dev/navguard/control)|
-                                             |   safety_loop (SCHED_FIFO 50)    |
-                                             |   sender_thread (FIFO 25, 20 ms) |
-                                             +-------^------------------^-------+
-                                                     | write/devctl     | devctl
-                                                     | (proposals/HB)   | (worker state)
-                                             +-------+-------+  +-------+-------+
-                                             | estimator     |<-| supervisor    |
-                                             | (uid 1000)    |  | (posix_spawn, |
-                                             |               |->|  waitpid, HB) |
-                                             +---------------+  +-------^-------+
-                                               name_attach /            | HB /
-                                               MsgSendPulse /           | waitpid
-                                               MsgSend          +-------+-------+
-                                                                | guardian      |
-                                                                | (FIFO 22)     |
-                                                                +---------------+
+```mermaid
+flowchart LR
+    subgraph HOST["Host: Windows or Linux"]
+        PL["Planner and UAV simulator<br/>(untrusted)"]
+        UI["Ground control dashboard<br/>HTTP / SSE :8080"]
+    end
+    subgraph QNX["QNX 8.0 on Raspberry Pi 5"]
+        RX["telemetry_rx<br/>FIFO 30"]
+        RM["safety_rm<br/>/dev/navguard/control<br/>loop FIFO 50, cpu 3"]
+        EST["estimator<br/>uid 1000, restricted"]
+        SUP["supervisor<br/>FIFO 20"]
+        GRD["guardian<br/>FIFO 22"]
+    end
+    PL -- "UDP 47910 telemetry" --> RX
+    RX -- "devctl / write" --> RM
+    EST -- "proposals + heartbeat" --> RM
+    RM -- "UDP 47911 decisions + STATUS" --> UI
+    SUP -- "spawn, waitpid, heartbeat" --> EST
+    SUP -- "spawn, stall kill" --> RM
+    GRD -- "spawn, heartbeat" --> SUP
 ```
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, seqlock slots, SPSC ring, and startup order.
 
 ## Features
 
-- Portable C11 safety core (`ng_protocol`, `ng_crc32`, `packet_validation`, `command_gate`, `state_machine`, `safety_tick`, `restart_policy`) compiled identically on host (`gcc`) and target (`qcc`).
-- 5-state safety state machine with 1000 ms continuous healthy recovery hold and `RECOVERY_LOCKOUT`.
-- Deterministic Python 3 stdlib UAV simulator (`square_mission`, `gps_dropout`, `estimator_drift`), UDP bridge, and verified PX4 SITL MAVLink v2 adapter (`host/sitl/px4_adapter.py`, `host/sitl/px4_demo.py`).
-- Dark-mode Ground Control dashboard (`host/dashboard/`) with live 2D path canvas, telemetry/state/fault/latency panels, and 13 fault-injection controls.
-- Automated 21-scenario fault-injection suite (`F01`–`F21`) and target-clock measurement driver (`host/tests/measure.py`).
+- **Independent safety island:** every planner command passes a 10 ms `SCHED_FIFO` gate on QNX before it reaches the vehicle.
+- **Five-state safety machine:** `NORMAL`, `DEGRADED`, `FAILSAFE`, `RECOVERY_LOCKOUT` and `INIT`, with a 1000 ms healthy hold before recovery and operator reset out of lockout.
+- **Self-healing process tree:** `guardian` supervises `supervisor`, which supervises `safety_rm` and the unprivileged estimator. Crashes, hangs and stalls are detected and restarted within a bounded restart budget.
+- **Hostile-input protocol:** CRC32, RFC 1982 sequence checks, freshness and range checks on every UDP frame.
+- **Geofence:** 40 m radius and 30 m ceiling, with a 5 m re-entry margin before recovery.
+- **Portable C11 core:** the same safety code compiles with `gcc` for host unit tests and with `qcc` for the target.
+- **22-scenario fault suite:** scripted fault injection (`F01`-`F22`) and a target-clock measurement driver.
+- **Ground control dashboard:** zero-build stdlib server with live schematic, command gate, flight map, real-time loop statistics, alarm banner and one-click fault bench.
+- **PX4 SITL ready:** MAVLink v2 adapter for a closed loop with PX4 1.16.1 SIH.
 
 ## Safety State Machine Summary
 
@@ -92,6 +164,29 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for process/thread priorities, 
 
 Full source-to-artifact mapping is in [docs/QNX_EVIDENCE_MAP.md](docs/QNX_EVIDENCE_MAP.md).
 
+## Repository layout
+
+```
+qnx/            QNX 8.0 target code (C11)
+  common/         protocol, CRC32, shared types and limits
+  telemetry/      telemetry_rx and packet validation
+  safety_rm/      resource manager, 10 ms safety loop, command gate, state machine
+  estimator/      unprivileged navigation estimator (uid 1000)
+  supervisor/     process supervision and restart policy
+  guardian/       top-level watchdog for supervisor
+  tests/          host unit tests for the portable safety core
+  build.sh        qcc build and one-call deploy
+host/           host-side Python 3 (standard library only)
+  dashboard/      ground control dashboard (HTTP + SSE)
+  bridge/         UDP bridge to the target
+  simulator/      deterministic UAV simulator
+  sitl/           PX4 SITL MAVLink adapter
+  tests/          fault runner, measurement driver, host tests
+scripts/        run, demo, QEMU and PX4 helper scripts
+artifacts/      on-target evidence: fault runs, traces, measurements
+docs/           report, codelab, build guide, safety model, results
+```
+
 ## Install & Build
 
 ### Host setup
@@ -106,8 +201,10 @@ Requires QNX SDP 8.0 (`qnxsdp-env.sh`). Builds all binaries for `aarch64le` and 
 
 ```sh
 ./qnx/build.sh
-# Or build and deploy aarch64le binaries to /tmp on the Pi 5:
+# Or build and deploy aarch64le binaries + target scripts to /tmp on the Pi 5 (one ssh call):
 ./qnx/build.sh --deploy <target-host>
+# Or deploy an existing build without recompiling:
+./qnx/build.sh --deploy-only <target-host>
 ```
 
 ### Desktop app
@@ -130,6 +227,16 @@ On first launch, settings are written to `%APPDATA%\NavGuard\settings.json` with
 When running as a frozen executable, recorded runs are saved under `Documents\NavGuard\runs`.
 
 ## Run
+
+### Quick start (one command)
+
+```sh
+./scripts/demo.sh <target-host>
+```
+
+This builds and deploys the `aarch64le` binaries and target scripts in one SSH call, starts NavGuard on the target (you will be prompted for the `qnxuser` and `root` passwords), then launches the host dashboard at `http://127.0.0.1:8080/`. Use `--skip-build` to redeploy an existing build, `--host-planner` for PX4 SITL, or `--no-dashboard` to skip the dashboard.
+
+### Manual steps
 
 On the QNX target (as `root`, in `/tmp`):
 
@@ -169,9 +276,9 @@ Then open `http://127.0.0.1:8080/`. To run closed-loop with PX4 SITL instead of 
   - Remote QNX mode: `python -m host.tests.fault_runner --target <target-host>:47910`
 - **PX4 SITL closed-loop verification:** `PX4 Release 1.16.1 SIH quadx SITL` in WSL Ubuntu 22.04 <-> `host/sitl/px4_adapter.py` + `host/sitl/px4_demo.py` <-> QNX 8.0 Raspberry Pi 5 (`host-planner` mode) recorded **8/8 phases `PASS`** in [px4_sitl_run.txt](artifacts/target_tests/px4_sitl_run.txt) ([px4_sitl_run.json](artifacts/target_tests/px4_sitl_run.json)): arm + offboard, climb to `5.07 m`, `3 m/s` square (`751` `PASS`), `15 m/s` proposal clamped to `10.00 m/s` (`CLAMP(SPEED)`), `estimator_crash` -> `FAILSAFE` (`1.26 s`, `60` `HOLD` decisions) decelerating PX4 `3.09 -> 1.00 m/s` (first `0.5 m/s` drop after `0.401 s`), `DEGRADED` (`0.94 s`, decisions capped at `2.00 m/s`), automatic recovery to `NORMAL`, and land + auto-disarm.
 
-## Fault Scenarios (F01–F21)
+## Fault Scenarios (F01-F22)
 
-Latest on-target outcomes from [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json) (21/21 passed including `F19` `safety_rm_restart`, `F20` `worker_hang_restart`, and `F21` `safety_rm_stall`; historical runs in [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json), [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json), [run4](artifacts/target_tests/fault_run_qnx_pi5_run4.json), [run5](artifacts/target_tests/fault_run_qnx_pi5_run5.json), and [run7](artifacts/target_tests/fault_run_qnx_pi5_run7.json)):
+Latest on-target outcomes from [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json) (`F01`-`F21`: 21/21 passed including `F19` `safety_rm_restart`, `F20` `worker_hang_restart`, and `F21` `safety_rm_stall`; historical runs in [run1](artifacts/target_tests/fault_run_qnx_pi5_run1.json), [run2](artifacts/target_tests/fault_run_qnx_pi5_run2.json), [run4](artifacts/target_tests/fault_run_qnx_pi5_run4.json), [run5](artifacts/target_tests/fault_run_qnx_pi5_run5.json), and [run7](artifacts/target_tests/fault_run_qnx_pi5_run7.json)). Full suite `F01`-`F22`: 22/22 passed in [fault_run_qnx_pi5_run9.json](artifacts/target_tests/fault_run_qnx_pi5_run9.json) (2026-12-12) and again in [fault_run_qnx_pi5_run10.json](artifacts/target_tests/fault_run_qnx_pi5_run10.json) (2026-12-15):
 
 | ID | Scenario | Expected State / Action / Reason | On-Target Outcome |
 |---|---|---|---|
@@ -196,6 +303,7 @@ Latest on-target outcomes from [fault_run_qnx_pi5_run8.json](artifacts/target_te
 | `F19` | `safety_rm_restart` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pass` |
 | `F20` | `worker_hang_restart` | `FAILSAFE` / `HOLD` / `HB_STALE` | `pass` |
 | `F21` | `safety_rm_stall` | `NORMAL` / `PASS\|CLAMP` / `NONE` | `pass` |
+| `F22` | `geofence_breach` | `FAILSAFE` / `HOLD` / `GEOFENCE` | `pass` |
 
 ## Results
 
@@ -204,7 +312,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
 - **Safety loop timing (`10 ms` nominal period):**
   - `baseline`: `6005` window ticks (`loop_seq` `37264` at end of window), `0` deadline misses, period `9999`–`10000 us`, max release lateness `872 us`, execution time `p99` `259 ns`, max `500 ns`.
   - `cpu_stress` (`cpu_hog` at `SCHED_RR` 10): `6005` window ticks (`loop_seq` `59597` at end of window), `0` deadline misses, period `9998`–`10001 us`, max release lateness `873 us`, execution time `p99` `260 ns`, max `870 ns`.
-  - Execution time is reported in nanoseconds (and also in whole microseconds in `STATUS` for compatibility), making sub-microsecond execution visible. Measured maximum release lateness was `873 us`, below the `1 ms` system tick (`ClockPeriod` `1000000 ns` in [artifacts/target_tests/pidin_priorities.txt](artifacts/target_tests/pidin_priorities.txt)), with `0` deadline misses. With the loop pinned to its own core, execution-time p99 fell from about 550 ns to about 260 ns and the max under `cpu_stress` from 2926 ns to 870 ns (previous measurement `20261210T144032Z`, unpinned).
+  - Execution time is reported in nanoseconds (and also in whole microseconds in `STATUS` for compatibility), making sub-microsecond execution visible. The `872-873 us` maximum release lateness in this recorded run was caused by timer wakeups aligned to the 1 ms system tick. The loop now uses a high-resolution POSIX timer (sub-tick `TIMER_TOLERANCE`, below the 1 ms tick; needs `PROCMGR_AID_HIGH_RESOLUTION_TIMER`, allowed for root by default) and waits on its signal so releases are not tick-aligned. Measured on the Pi 5 across five restarts and stress runs: worst-case release lateness `2-19 us` (latest 30 s runs on 2026-12-12: `6 us` baseline, `2 us` under CPU stress, `0` deadline misses); all observed wakeups were under `100 us`. Before (tick-aligned timer): a constant lateness between `141 us` and `895 us` depending on start phase. With the loop pinned to its own core, execution-time p99 fell from about 550 ns to about 260 ns and the max under `cpu_stress` from 2926 ns to 870 ns (previous measurement `20261210T144032Z`, unpinned).
 - **Kernel trace (`tracelogger`, 2 s windows, ~200 activations each; [summary.txt](artifacts/target_tests/kernel_trace/summary.txt)):** activation period p50 `10000.0 us` (min `9997.9 us`, max `10001.3 us`), ready-to-running scheduling latency max `1.0 us` (`baseline`) and `1.1 us` (`cpu_stress`), loop body max `6.6 us` (`baseline`) and `3.0 us` (`cpu_stress`).
 - **Detection latencies (`n = 20` per metric):**
   - `telemetry_loss`: `504.9 ms` p50 (`509.5 ms` max) in `baseline`; `504.2 ms` p50 (`508.3 ms` max) in `cpu_stress`.
@@ -214,6 +322,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
   - `F19` (`safety_rm_restart` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): `supervisor` `SIGKILL`s `safety_rm`; new instance emitted `STATUS` after `226 ms` (target clock) and returned to `NORMAL` after `2233 ms` (historical `run7`: `218 ms` / `2259 ms`; `run5`: `252 ms` / `2231 ms`; manual external `SIGKILL` respawned `safety_rm` in `101 ms` and `estimator` reconnected `10 ms` later).
   - `F20` (`worker_hang_restart` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): hung worker stops heartbeating (`estimator_startup_hang`), triggering `HB_STALE` in `253 ms`, `supervisor` `SIGKILL` + respawn (`restarts` `0 -> 1`, first healthy `STATUS` at `731.3 ms` target clock), and recovery to `NORMAL` after `2.5 s` (`2470 ms`; historical `run7`: `254 ms`, `794.2 ms`, `2480 ms`).
   - `F21` (`safety_rm_stall` in [fault_run_qnx_pi5_run8.json](artifacts/target_tests/fault_run_qnx_pi5_run8.json)): `supervisor` `SIGSTOP`s `safety_rm`, stall detection kills and respawns it; stall to new instance was `496 ms` (target clock, `status_gap` `378 ms`), returning to `NORMAL` after `2.5 s` (`2531 ms`).
+- `F22` (`geofence_breach` in [fault_run_qnx_pi5_run9.json](artifacts/target_tests/fault_run_qnx_pi5_run9.json)): host sends telemetry 60 m north of home for ~2 s; `safety_rm` enters `FAILSAFE`/`HOLD`/`GEOFENCE` (detect `62 ms` in the suite run, `42 ms` in a single run), then recovers to `DEGRADED` after `3.0 s` and `NORMAL` after a further `1.0 s` (`4.0 s` total) once the vehicle is back inside the fence by the 5 m margin for the normal 1000 ms hold.
   - `guardian` supervisor kill ([guardian_supervisor_kill.txt](artifacts/target_tests/guardian_supervisor_kill.txt)): after `slay -s KILL supervisor`, `guardian` respawned `supervisor` in `249 ms`; the new `supervisor` adopted the running `safety_rm` and replaced the orphaned `estimator` with `restarts=0`.
 
 ## Limitations
@@ -226,6 +335,7 @@ Target-clock (`CLOCK_MONOTONIC`) loop timing and detection latency measurements 
 
 ## Documentation
 
+- [docs/SUBMISSION_REPORT.md](docs/SUBMISSION_REPORT.md) — judge-facing report: block diagrams, flowcharts, state machine, QNX evidence and results.
 - [docs/RELATED_WORK.md](docs/RELATED_WORK.md) — run-time assurance role mapping (Simplex, ASTM F3269) and failsafe timing defaults.
 - [docs/VIDEO_SHOTLIST.md](docs/VIDEO_SHOTLIST.md) — demo video shot list and commands.
 

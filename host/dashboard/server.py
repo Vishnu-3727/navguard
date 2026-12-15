@@ -353,11 +353,35 @@ class DashboardHandler(BaseHTTPRequestHandler):
             loop = self.server.flight_loop
             target_label = self.server.target_label
             while not stop_event.is_set():
-                snap = _prepare_snapshot(loop.snapshot(), target_label=target_label)
-                payload = json.dumps(snap)
-                chunk = f"data: {payload}\n\n".encode("utf-8")
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                try:
+                    snap = _prepare_snapshot(loop.snapshot(), target_label=target_label)
+                    payload = json.dumps(snap)
+                    chunk = f"data: {payload}\n\n".encode("utf-8")
+                except Exception as exc:
+                    print(f"SSE snapshot error: {exc}", file=sys.stderr)
+                    try:
+                        err_payload = json.dumps({"type": "error", "error": "snapshot_error"})
+                        self.wfile.write(f"event: error\ndata: {err_payload}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    except (
+                        BrokenPipeError,
+                        ConnectionAbortedError,
+                        ConnectionResetError,
+                        OSError,
+                    ):
+                        return
+                    stop_event.wait(0.1)
+                    continue
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (
+                    BrokenPipeError,
+                    ConnectionAbortedError,
+                    ConnectionResetError,
+                    OSError,
+                ):
+                    return
                 stop_event.wait(0.1)
         except (
             BrokenPipeError,
@@ -424,7 +448,11 @@ class DashboardServer:
         self.bridge.start()
 
         self.flight_loop = FlightLoop(
-            self.bridge, self.sim, rate_hz=50, runs_dir=self.runs_dir
+            self.bridge,
+            self.sim,
+            rate_hz=50,
+            runs_dir=self.runs_dir,
+            target=self.target,
         )
         self.flight_loop.start()
 

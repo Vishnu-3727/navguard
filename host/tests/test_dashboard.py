@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import math
 import re
 import tempfile
 import time
@@ -9,7 +10,8 @@ import unittest
 import urllib.error
 import urllib.request
 
-from host.dashboard.server import DashboardServer
+from host import ngproto
+from host.dashboard.server import DashboardServer, _prepare_snapshot
 
 EXPECTED_FAULT_CODES = [
     ("gps_degrade", "F01"),
@@ -17,14 +19,21 @@ EXPECTED_FAULT_CODES = [
     ("estimator_freeze", "F03"),
     ("estimator_crash", "F04"),
     ("invalid_command", "F05"),
+    ("inf_command", "F06"),
     ("extreme_command", "F07"),
     ("packet_duplicate", "F08"),
+    ("packet_out_of_order", "F09"),
     ("packet_delay", "F10"),
     ("comm_interrupt", "F11"),
     ("worker_restart", "F14"),
+    ("bad_version", "F15"),
+    ("bad_crc", "F16"),
+    ("truncated_frame", "F17"),
+    ("duplicate_proposal", "F18"),
     ("safety_rm_crash", "F19"),
     ("estimator_startup_hang", "F20"),
     ("safety_rm_stall", "F21"),
+    ("geofence_breach", "F22"),
 ]
 
 REQUIRED_KEYS = (
@@ -100,6 +109,65 @@ class DashboardTest(unittest.TestCase):
         self.assertIn('id="source-chip"', body)
         self.assertIn('id="btn-reset"', body)
         self.assertIn('href="/icon.png"', body)
+
+    def test_dashboard_redesign_elements_present(self):
+        with urllib.request.urlopen(f"{self.base_url}/", timeout=2.0) as resp:
+            body = resp.read().decode("utf-8")
+        self.assertIn('id="alarm-banner"', body)
+        self.assertIn('id="schematic-container"', body)
+        self.assertIn('id="btn-voice"', body)
+        from pathlib import Path
+        app_js = (Path(__file__).resolve().parents[1] / "dashboard" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("function renderSchematic", app_js)
+
+    def test_sse_error_frame_does_not_end_stream(self):
+        from host.dashboard import server as dashboard_server
+
+        real_prepare = dashboard_server._prepare_snapshot
+        calls = {"n": 0}
+
+        def flaky_prepare(snapshot, target_label=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("boom")
+            return real_prepare(snapshot, target_label=target_label)
+
+        original = dashboard_server._prepare_snapshot
+        dashboard_server._prepare_snapshot = flaky_prepare
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            saw_error_event = False
+            saw_error_data = False
+            saw_snapshot = False
+            try:
+                for _ in range(60):
+                    line = resp.readline()
+                    if not line:
+                        break
+                    text = line.decode("utf-8", "replace").strip()
+                    if text == "event: error":
+                        saw_error_event = True
+                        continue
+                    if not text.startswith("data: "):
+                        continue
+                    msg = json.loads(text[6:])
+                    if isinstance(msg, dict) and msg.get("type") == "error":
+                        saw_error_data = True
+                    if isinstance(msg, dict) and "state" in msg:
+                        saw_snapshot = True
+                        if saw_error_event and saw_error_data:
+                            break
+            finally:
+                conn.close()
+        finally:
+            dashboard_server._prepare_snapshot = original
+
+        self.assertTrue(saw_error_event, "expected a named SSE error event line")
+        self.assertTrue(saw_error_data, "expected an SSE error data frame")
+        self.assertTrue(saw_snapshot, "stream ended before a normal snapshot after error")
 
     def test_sse_snapshots_have_required_keys(self):
         snaps = _read_sse_events("127.0.0.1", self.srv.port, count=3, timeout=3.0)
@@ -740,11 +808,15 @@ class DashboardTest(unittest.TestCase):
             ("target=fake state=NORMAL", "dev-stand-in"),
             ("state=NORMAL", "unknown-target"),
         ):
+            # Read the snapshot under the lock: the stand-in target keeps
+            # overwriting latest_status from the bridge thread.
             with loop._lock:
                 loop.bridge.latest_status = status_text
-            snaps = _read_sse_events("127.0.0.1", self.srv.port, count=1, timeout=2.0)
-            self.assertEqual(len(snaps), 1)
-            self.assertEqual(snaps[0]["source"], expected_source)
+                snap = _prepare_snapshot(loop.snapshot())
+            self.assertEqual(snap["source"], expected_source)
+        snaps = _read_sse_events("127.0.0.1", self.srv.port, count=1, timeout=2.0)
+        self.assertEqual(len(snaps), 1)
+        self.assertIn("source", snaps[0])
 
     def test_target_label_hides_address_in_sse_snapshots(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -815,8 +887,102 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(rt["loop_policy"], "FIFO")
             self.assertTrue(loop.set_stress(True))
             self.assertIs(loop.snapshot()["realtime"]["stress"], True)
+            # The stand-in target keeps sending STATUS on the bridge thread,
+            # so re-pin the QNX status before the second toggle.
+            loop.bridge.latest_status = qnx_status
             self.assertTrue(loop.set_stress(False))
             self.assertIs(loop.snapshot()["realtime"]["stress"], False)
+
+    def test_new_frame_faults_are_accepted_and_send_expected_frames(self):
+        self._wait_normal_snapshot(timeout=3.0)
+        target = self.srv.target
+        bridge = self.srv.flight_loop.bridge
+
+        def post_fault(name):
+            req = urllib.request.Request(
+                f"{self.base_url}/fault/{name}",
+                data=b"",
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                self.assertEqual(resp.status, 200)
+                return json.loads(resp.read().decode("utf-8"))
+
+        # F06: +Inf proposal => HOLD NONFINITE
+        payload = post_fault("inf_command")
+        self.assertTrue(payload["ok"])
+        deadline = time.monotonic() + 3.0
+        saw = False
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=3.0)
+        try:
+            conn.request("GET", "/events")
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            while time.monotonic() < deadline:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data: "):
+                    continue
+                snap = json.loads(text[6:])
+                fault = snap.get("faults", {}).get("inf_command", {})
+                stages = fault.get("stages", {})
+                gate = snap.get("gate", {})
+                if stages.get("response") == "reached" and gate.get("action") == "HOLD":
+                    saw = True
+                    break
+        finally:
+            conn.close()
+        self.assertTrue(saw, "inf_command did not reach HOLD response")
+        last = bridge.last_proposal_frame
+        self.assertIsNotNone(last)
+        _, prop = ngproto.decode(last)
+        decoded = ngproto.decode_proposal(prop)
+        self.assertTrue(math.isinf(decoded.vx))
+
+        # F09: out-of-order telemetry => old_rej rises
+        before_old = target._counters["old_rejected"]
+        post_fault("packet_out_of_order")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and target._counters["old_rejected"] <= before_old:
+            time.sleep(0.02)
+        self.assertGreater(target._counters["old_rejected"], before_old)
+
+        # F15: bad version => rejected frame counter rises, E_VERSION
+        before_bad = target._counters["rejected_frames"]
+        post_fault("bad_version")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and target._counters["rejected_frames"] <= before_bad:
+            time.sleep(0.02)
+        self.assertGreater(target._counters["rejected_frames"], before_bad)
+        self.assertEqual(target.last_reject, ngproto.E_VERSION)
+
+        # F16: bad CRC => crc_rej rises, E_CRC
+        before_crc = target._counters["crc_rejected"]
+        post_fault("bad_crc")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and target._counters["crc_rejected"] <= before_crc:
+            time.sleep(0.02)
+        self.assertGreater(target._counters["crc_rejected"], before_crc)
+        self.assertEqual(target.last_reject, ngproto.E_CRC)
+
+        # F17: truncated datagram => rejected frame counter rises, E_SHORT
+        before_short = target._counters["rejected_frames"]
+        post_fault("truncated_frame")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and target._counters["rejected_frames"] <= before_short:
+            time.sleep(0.02)
+        self.assertGreater(target._counters["rejected_frames"], before_short)
+        self.assertEqual(target.last_reject, ngproto.E_SHORT)
+
+        # F18: duplicate proposal => dup_rej rises
+        before_dup = target._counters["duplicate_rejected"]
+        post_fault("duplicate_proposal")
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and target._counters["duplicate_rejected"] <= before_dup:
+            time.sleep(0.02)
+        self.assertGreater(target._counters["duplicate_rejected"], before_dup)
 
     def test_cross_origin_and_bad_host_post_rejected_with_403(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=2.0)

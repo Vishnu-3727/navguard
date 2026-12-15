@@ -30,7 +30,7 @@ Before touching QNX hardware, verify the host Python toolchain (`Python 3.10+`, 
    python -m host.tests.fault_runner
    ```
 
-   **What you should see:** All 21 scenarios (`F01`–`F21`) report `pass`, and a JSON report is written to `artifacts/results/`.
+   **What you should see:** All 22 scenarios (`F01`-`F22`) report `pass`, and a JSON report is written to `artifacts/results/`.
 
 > **Concept — Decoupled Safety Architecture:**
 > Even in stand-in mode, the host simulator and dashboard never clamp or gate commands themselves. All validation happens inside the safety state machine ([qnx/safety_rm/state_machine.c](../qnx/safety_rm/state_machine.c)) and command gate ([qnx/safety_rm/command_gate.c](../qnx/safety_rm/command_gate.c)), which compile identically on host (`gcc`) and target (`qcc`).
@@ -324,7 +324,7 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    Watch the dashboard **Events** and **State** panels: `safety_rm` transitions immediately to `FAILSAFE` with reason `WORKER_CRASH`, `supervisor` reaps the exit and respawns `estimator` after 200 ms, and `safety_rm` steps through `FAILSAFE -> DEGRADED -> NORMAL` (1000 ms hold per step). Check `slog2info -b navguard_supervisor | tail -n 10` to see the reap and respawn entries.
 
 3. **Guided Experiment B — CPU Stress & Release Lateness Histogram:**
-   Click **CPU Stress** in the dashboard (or run `/tmp/cpu_hog -t 4` on the target). Open the dashboard **Real-time** view and watch the **Release Lateness** histogram and **Deadline Misses** counter: `safety_loop_thread` runs at `SCHED_FIFO 50` above `cpu_hog` (`SCHED_RR 10`); in the recorded run, deadline misses were `0` and maximum release lateness was `873 us` (`872 us` baseline, below the 1 ms system tick). With the loop pinned to its own core, execution-time p99 fell from about 550 ns to about 260 ns and the max under `cpu_stress` from 2926 ns to 870 ns (previous measurement `20261210T144032Z`, unpinned). Stop CPU stress before moving on.
+   Click **CPU Stress** in the dashboard (or run `/tmp/cpu_hog -t 4` on the target). Open the dashboard **Real-time** view and watch the **Release Lateness** histogram and **Deadline Misses** counter: `safety_loop_thread` runs at `SCHED_FIFO 50` above `cpu_hog` (`SCHED_RR 10`); in the recorded run, deadline misses were `0` and maximum release lateness was `873 us` (`872 us` baseline), caused by timer wakeups aligned to the 1 ms system tick. The loop now uses a high-resolution POSIX timer (sub-tick `TIMER_TOLERANCE`), so releases are not tick-aligned. Measured on the Pi 5 across five restarts and stress runs: worst-case release lateness `2-19 us` (latest 30 s runs on 2026-12-12: `6 us` baseline, `2 us` under CPU stress, `0` deadline misses); all observed wakeups were under `100 us`. Before (tick-aligned timer): a constant lateness between `141 us` and `895 us` depending on start phase. With the loop pinned to its own core, execution-time p99 fell from about 550 ns to about 260 ns and the max under `cpu_stress` from 2926 ns to 870 ns (previous measurement `20261210T144032Z`, unpinned). Stop CPU stress before moving on.
 
 4. **Guided Experiment C — Crash the Safety Monitor (`safety_rm`):**
    Trigger a `safety_rm` crash via the dashboard **`F19 safety_rm crash`** button (on `#faults`), or run `slay -s KILL safety_rm` as `root` on the target. Watch `slog2info` (`slog2info -b navguard_supervisor` and `slog2info -b navguard_estimator`) for `spawned safety_rm` and `reconnected`. Expected: `safety_rm` respawns, `estimator` reconnects, and the system returns to `NORMAL` within a few seconds with healthy telemetry.
@@ -361,7 +361,7 @@ ssh qnxuser@<target-host> "/tmp/hello && /tmp/test_protocol && /tmp/test_validat
    python -m host.tests.fault_runner --target <target-host>:47910
    ```
 
-   **What you should see:** All 21 scenarios (`F01`–`F21`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
+   **What you should see:** All 22 scenarios (`F01`-`F22`) report `pass`, writing a timestamped JSON file into `artifacts/results/`.
 
 3. Optionally collect fresh `baseline` and `cpu_stress` target-clock timing measurements (~2–3 minutes):
 
@@ -431,13 +431,13 @@ Instead of the Python simulator (`host/simulator/drone_sim.py`), you can couple 
 
 ## Success Checklist
 
-- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`21/21`) with no QNX hardware.
+- [ ] Dev stand-in dashboard and `fault_runner.py` pass (`22/22`) with no QNX hardware.
 - [ ] `qcc -V` succeeds and `./qnx/build.sh --deploy <target-host>` builds 30 binaries (15 per architecture) and deploys 15 `aarch64le` binaries to `/tmp`.
 - [ ] All 7 on-target unit-test binaries pass (`0` failures) on the Pi 5.
 - [ ] `./run_target.sh start` starts `guardian`, `supervisor`, `safety_rm`, `telemetry_rx`, and `estimator` (`uid 1000`).
 - [ ] `sh /tmp/target_authz_test.sh` passes `6/6` (`uid 1000` `EPERM` on `reset`, `timing-reset`, `telem`, `worker`, `hb`; `root` reset accepted).
 - [ ] `slay estimator` triggers `FAILSAFE` (`WORKER_CRASH`) and automatic recovery; `slay -s KILL supervisor` triggers `guardian` respawn (~200 ms) and `safety_rm` adoption; `F21` (`safety_rm_stall`) recovers from `SIGSTOP` via stall detection; CPU stress records `0` deadline misses.
-- [ ] Remote `fault_runner.py` passes `21/21` and `make_results.py` generates `docs/RESULTS.md`.
+- [ ] Remote `fault_runner.py` passes `22/22` and `make_results.py` generates `docs/RESULTS.md`.
 - [ ] *(Optional, with PX4 SITL built)* `sh run_target.sh start-host-planner` + `TARGET=<target-host>:47910 scripts/px4_sitl_run.sh` passes `8/8` phases (`artifacts/target_tests/px4_sitl_run.txt`).
 
 ## Common Mistakes

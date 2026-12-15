@@ -106,6 +106,7 @@ R_EST_FAILED = 11
 R_WORKER_CRASH = 12
 R_LOCKOUT = 13
 R_OPERATOR = 14
+R_GEOFENCE = 15
 
 STATE_NAMES = {
     ST_INIT: "INIT",
@@ -141,6 +142,7 @@ REASON_NAMES = {
     R_WORKER_CRASH: "WORKER_CRASH",
     R_LOCKOUT: "LOCKOUT",
     R_OPERATOR: "OPERATOR",
+    R_GEOFENCE: "GEOFENCE",
 }
 
 # Flight modes (enum in message_schema.md section 3)

@@ -1,4 +1,4 @@
-"""F01-F21 fault definitions, execution, recovery checks and the JSON report.
+"""F01-F22 fault definitions, execution, recovery checks and the JSON report.
 
 The definitions are data: id, injection, expected state/action/reason, the
 recovery path the design requires and a per-fault detection timeout.
@@ -154,6 +154,10 @@ FAULTS = (
           "safety_rm SIGSTOPped; supervisor stall check kills and respawns",
           "NORMAL", "PASS|CLAMP", "NONE",
           timeout_s=6.0, reason_source="restart", recovery="restart"),
+    Fault("F22", "geofence_breach",
+          "telemetry 60 m north of home for 2 s",
+          "FAILSAFE", "HOLD", "GEOFENCE",
+          reason_source="transition", recovery="failsafe"),
 )
 
 
@@ -431,6 +435,8 @@ class FaultRunner:
     def _observe_transition(self, fault, hit, inject_us, inject_mono_ns=None):
         self._fault_entry_us = None
         detect_us = self.t_us
+        if hit is not None:
+            detect_us = hit.get("detect_us", detect_us)
         if hit is None:
             return {
                 "detected": False,
@@ -1312,6 +1318,77 @@ class FaultRunner:
             },
         }
 
+    def _run_f22(self, fault):
+        inject_us = self.t_us
+        inject_mono_ns = time.monotonic_ns()
+        # Send telemetry 60 m north of home for ~2 s, then return to normal path.
+        # Detect during injection so latency is measured from the first transition,
+        # but keep sending the breach for the full 2 s so recovery starts only after
+        # the breach ends.
+        end_us = self.t_us + 2_000_000
+        want_state = ngproto.STATE_VALUES[fault.expected_state]
+        want_reason = REASON_VALUES[fault.expected_reason]
+        d_start = self._d_index
+        hit = None
+        while self.t_us < end_us:
+            t = self.tick()
+            bad = self.healthy_telemetry()
+            bad.pos_n = 60.0
+            bad.pos_e = 0.0
+            self.bridge.send_telemetry(bad, t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            decisions, transitions = self._drain()
+            if hit is None:
+                transition = None
+                for candidate in transitions:
+                    if (candidate.to_state == want_state
+                            and candidate.reason == want_reason):
+                        transition = candidate
+                        break
+                if transition is None and want_reason is not None \
+                        and self.target is not None:
+                    # Transition reason is authoritative when target exposes it.
+                    pass
+                else:
+                    decision = None
+                    for candidate in decisions:
+                        if candidate.state == want_state:
+                            decision = candidate
+                            break
+                    if transition is not None or decision is not None:
+                        detect_us = self.t_us
+                        if transition is not None and transition.t_ns is not None:
+                            detect_us = transition.t_ns // 1000
+                        hit = {
+                            "transition": transition,
+                            "decision": decision,
+                            "detect_us": detect_us,
+                            "detect_mono_ns": time.monotonic_ns(),
+                        }
+        if hit is None:
+            hit = self._detect_transition(fault, keep_telem=False)
+        elif hit["decision"] is None:
+            # The decision for the transition frame may arrive after the
+            # transition record; keep draining briefly (same as _detect_transition).
+            deadline = time.monotonic() + 0.5
+            last_keepalive = time.monotonic()
+            while time.monotonic() < deadline:
+                self._drain()
+                for decision in reversed(self.bridge.decisions[d_start:]):
+                    if decision.state == want_state:
+                        hit["decision"] = decision
+                        break
+                if hit["decision"] is not None:
+                    break
+                if self.is_remote and (time.monotonic() - last_keepalive) >= 0.02:
+                    self._keepalive()
+                    last_keepalive = time.monotonic()
+                else:
+                    time.sleep(0.005)
+        return self._observe_transition(
+            fault, hit, inject_us, inject_mono_ns=inject_mono_ns
+        )
+
     # ------------------------------------------------------------------
     # Recovery verification
     # ------------------------------------------------------------------
@@ -1922,7 +1999,7 @@ def write_results(results, label, directory=None, mode="dev"):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="NavGuard F01-F21 fault runner with recovery checks"
+        description="NavGuard F01-F22 fault runner with recovery checks"
     )
     parser.add_argument(
         "--target",
@@ -1934,7 +2011,7 @@ def main(argv=None):
     )
     parser.add_argument(
         "--dry-list", action="store_true",
-        help="print F01-F21 with expected outcomes and exit",
+        help="print F01-F22 with expected outcomes and exit",
     )
     args = parser.parse_args(argv)
 
