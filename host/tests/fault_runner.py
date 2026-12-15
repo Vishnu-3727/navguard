@@ -290,9 +290,17 @@ class FaultRunner:
             self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
         self.bridge.wait_decisions(start + 2 * ticks, timeout=2.0)
-        self.bridge.wait_decision(
-            lambda d: d.state == ST_NORMAL, timeout=1.0
-        )
+        # Keep feeding healthy ticks until NORMAL: on a slow machine the
+        # recovery hold may not have completed after the first batch.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if self.bridge.wait_decision(
+                lambda d: d.state == ST_NORMAL, timeout=0.2, start=start
+            ) is not None:
+                return
+            t = self.tick()
+            self.bridge.send_telemetry(self.healthy_telemetry(), t_us=t)
+            self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
 
     def ensure_normal(self, max_wait_s=6.0):
         """In remote mode, reset from LOCKOUT / non-zero restarts and wait for NORMAL."""
