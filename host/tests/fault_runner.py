@@ -1343,8 +1343,13 @@ class FaultRunner:
             bad = self.healthy_telemetry()
             bad.pos_n = 60.0
             bad.pos_e = 0.0
+            sent_before = len(self.bridge.decisions)
             self.bridge.send_telemetry(bad, t_us=t)
             self.bridge.send_proposal(Proposal(vx=1.0), t_us=t)
+            if not self.is_remote:
+                # Simulated time: wait for this tick's decisions so the burst
+                # cannot outrun the target and miss the first transition.
+                self.bridge.wait_decisions(sent_before + 2, timeout=0.5)
             decisions, transitions = self._drain()
             if hit is None:
                 transition = None
